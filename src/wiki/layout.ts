@@ -1,0 +1,86 @@
+/**
+ * Patchouli Knowledge - llmwiki 目录布局
+ *
+ * 与本地 `llmwiki` 仓库的基本架构逐字对齐：
+ *  - `raw/`        真理源：`raw/sessions/<entryId>.json` 存放本轮讨论的原始消息 dump，只增不改；
+ *  - `wiki/`       编译产物：`wiki/debates/<entryId>.md` 词条正文；
+ *  - 根下          `index.md`（导航层，单行索引）/ `log.md`（时间流水，追加式）；
+ *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）。
+ *
+ * 本模块只负责路径推导与目录创建，不读写任何具体文件内容。
+ */
+
+import { promises as fs } from 'node:fs';
+import * as nodePath from 'node:path';
+
+/** 未配置 `storage.wikiDir` 时的默认子目录（相对 Koishi 实例 baseDir）。 */
+export const DEFAULT_WIKI_SUBDIR = 'data/llmwiki';
+/** 原始数据（真理源）根目录名。 */
+export const RAW_DIR_NAME = 'raw';
+/** 编译产物根目录名。 */
+export const WIKI_DIR_NAME = 'wiki';
+/** 原始会话 dump 子目录（相对 `wikiDir`）。 */
+export const RAW_SESSIONS_SUBDIR = 'raw/sessions';
+/** 词条子目录（相对 `wikiDir`）。 */
+export const WIKI_DEBATES_SUBDIR = 'wiki/debates';
+/** 插件私有仓储目录名。 */
+export const PATCHOULI_DIR_NAME = '.patchouli';
+export const INDEX_FILE_NAME = 'index.md';
+export const LOG_FILE_NAME = 'log.md';
+export const STORE_FILE_NAME = 'store.json';
+/** 自定义系统提示词文件（相对 `wikiDir`，位于插件私有仓储内）。 */
+export const CUSTOM_PROMPT_FILE_NAME = 'custom-prompt.txt';
+
+export interface WikiLayout {
+  /** llmwiki 根目录（绝对路径）。 */
+  rootDir: string;
+  /** `raw/`。 */
+  rawDir: string;
+  /** `raw/sessions/`：原始会话 dump。 */
+  rawSessionsDir: string;
+  /** `wiki/`。 */
+  wikiDir: string;
+  /** `wiki/debates/`：词条 Markdown。 */
+  entryDir: string;
+  /** `.patchouli/`：插件私有仓储。 */
+  patchouliDir: string;
+  indexPath: string;
+  logPath: string;
+  storePath: string;
+  /** `.patchouli/custom-prompt.txt`：悬浮窗设置页保存的自定义系统提示词。 */
+  customPromptPath: string;
+}
+
+/** 由根目录推导完整布局（纯路径运算，不做 I/O）。 */
+export function resolveWikiLayout(rootDir: string): WikiLayout {
+  const root = nodePath.resolve(rootDir);
+  const rawDir = nodePath.join(root, RAW_DIR_NAME);
+  const wikiSubDir = nodePath.join(root, WIKI_DIR_NAME);
+  const patchouliDir = nodePath.join(root, PATCHOULI_DIR_NAME);
+  return {
+    rootDir: root,
+    rawDir,
+    rawSessionsDir: nodePath.join(root, RAW_SESSIONS_SUBDIR),
+    wikiDir: wikiSubDir,
+    entryDir: nodePath.join(root, WIKI_DEBATES_SUBDIR),
+    patchouliDir,
+    indexPath: nodePath.join(root, INDEX_FILE_NAME),
+    logPath: nodePath.join(root, LOG_FILE_NAME),
+    storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),
+    customPromptPath: nodePath.join(patchouliDir, CUSTOM_PROMPT_FILE_NAME),
+  };
+}
+
+/**
+ * 创建 llmwiki 完整骨架：`raw/sessions/`、`wiki/debates/`、`.patchouli/`。
+ * `mkdir -p` 语义，幂等；已存在的目录不会被清理或改写。
+ */
+export async function ensureWikiLayout(rootDir: string): Promise<WikiLayout> {
+  const layout = resolveWikiLayout(rootDir);
+  await Promise.all([
+    fs.mkdir(layout.rawSessionsDir, { recursive: true }),
+    fs.mkdir(layout.entryDir, { recursive: true }),
+    fs.mkdir(layout.patchouliDir, { recursive: true }),
+  ]);
+  return layout;
+}

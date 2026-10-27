@@ -1,0 +1,451 @@
+# trigger — 自适应突发与平息触发器（L2 模块声明）
+
+> 所属系统：`patchouli-knowledge`（不动的大图书馆）
+> 上游：Koishi 消息中间件（`src/plugin`）
+> 下游：知识调度器 `ModelDispatcher`（`src/dispatcher`）
+> 依赖：`src/types.ts`（唯一契约来源）、Node.js 内置 `crypto`
+> 运行形态：纯内存状态机，**不**调用模型、**不**读写磁盘、**不**主动发言
+
+---
+
+## 1. 职责边界
+
+| 负责 | 不负责 |
+| :--- | :--- |
+| 逐群维护长期日常基线（EWMA 均值 + 离散度） | 知识抽取、Prompt 构造（`src/dispatcher`） |
+| 物理层剥离（Satori/CQ）与有效速率 / 熵率 / 发言人数度量 | llmwiki 落盘、索引维护（`src/wiki`） |
+| 滑窗瞬时速率计算与双门限迟滞判定（突发侧叠加物理硬门限） | 群内任何通知/打断（迟智红线） |
+| 突发期间静默缓存讨论消息，满 120 条软切片防积压 | 判定内容是否为「纯水聊」（`DispatcherResult.discardReason`） |
+| 平息观察期（含动态语义延长）满后以 `DiscussionSession` 交付 | 进程级持久化调度（由插件层按 `CadenceStateSnapshot` 落盘） |
+| 逐群参数热更新、状态导出/恢复 | — |
+
+**核心红线（ADR-001）**：讨论峰值期间绝不向群内产出；但为防下游超时/超 token，缓冲满 `BUFFER_SOFT_SLICE_MESSAGES = 120` 时会向下游交付切片（相位不变，不发言）。
+
+### 文件清单
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `filter.ts` | 物理层滤波：Satori/CQ 码剥离、有效文本长度、窗口 `effectiveRate / uniqueSpeakers / entropyRatio / avgCharLength` |
+| `baseline.ts` | `BaselineEstimator`：逐群 EWMA 基线 / 方差 / 状态导出恢复 / 学习闸门 |
+| `detector.ts` | `BurstQuiescenceDetector`：`GroupCadenceState` 状态机、缓冲、定时器、动态平息期、软切片、回调 |
+| `README.md` | 本文件（L2 契约 + L3 状态机图 + 算法公式） |
+
+---
+
+## 2. 组件结构（L3）
+
+```mermaid
+flowchart LR
+    subgraph Plugin["src/plugin（上游）"]
+        M["ctx.on('message')"]
+    end
+
+    subgraph Trigger["src/trigger"]
+        D["BurstQuiescenceDetector"]
+        F["filter.ts<br/>（Satori/CQ 剥离 · 有效速率/熵率）"]
+        S["GroupCadenceState × N<br/>（逐群窗口/缓冲/相位）"]
+        B["BaselineEstimator<br/>（逐群 EWMA + 学习闸门）"]
+        T["Quiescence Timer<br/>（unref setTimeout，可注入）"]
+        D -->|onMessage| S
+        D -->|窗口条目| F
+        F -->|effectiveRate / uniqueSpeakers / entropyRatio| D
+        D -->|record / getRate / setLearning| B
+        S -->|COOLING 截止| T
+        T -->|tick 结算| D
+    end
+
+    subgraph Down["src/dispatcher（下游）"]
+        H["onQuiescence(session)"]
+        DS["ModelDispatcher.dispatch"]
+        H --> DS
+    end
+
+    M -->|ChatMessage| D
+    D -->|DiscussionSession| H
+    D -->|CadenceMetrics| M
+```
+
+---
+
+## 3. 状态机（L3）
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> IDLE
+
+    IDLE --> BURSTING: r_eff(t) > max(minBurstRate, b·burstMultiplier)\n且 uniqueSpeakers ≥ 2 且 entropyRatio ≥ 0.6\n[开启会话：窗口消息入缓冲]
+    BURSTING --> COOLING: r(t) ≤ b·coolingRatioThreshold\n[记录精确回落时刻 t_cool]
+    COOLING --> BURSTING: 次级突发（同一物理门限）\n[波数 +1，计时器重置，缓存延展]
+    COOLING --> SUMMARIZING: t ≥ t_cool + quiescenceSeconds × dynamicFactor\n且 buffered ≥ minDiscussionMessages
+    COOLING --> IDLE: 观察期满但 buffered < minDiscussionMessages\n[判定丢弃：onDiscard 诊断，不产生词条]
+    SUMMARIZING --> IDLE: 下一条消息 / completeSummarizing()
+    SUMMARIZING --> BURSTING: 下一条消息即再次越过突发门限\n[经 IDLE 一跳完成]
+
+    note right of IDLE
+      r_eff(t)：有效消息速率
+      b：EWMA 日常基线
+      仅 IDLE 且未越门限时学习基线
+    end note
+
+    note right of COOLING
+      迟滞区间：
+      b·coolingRatio < r(t) ≤ 突发门限
+      该区间内保持 COOLING，
+      零散心跳不重置观察期（L-02）
+    end note
+```
+
+### 相位语义
+
+| 相位 | 缓冲 | 基线学习 | 定时器 | 含义 |
+| :--- | :--- | :--- | :--- | :--- |
+| `IDLE` | 不累积 | 写入（越门限样本除外） | 无 | 日常节奏，等待突发 |
+| `BURSTING` | 持续追加；满 120 条软切片交付 | **绝对冻结** | 速率回落观察点 | 讨论高峰，静默录制 |
+| `COOLING` | 持续追加；满 120 条软切片交付 | **绝对冻结** | 平息截止点（含动态延长） | 热度已回落，等待观察期 |
+| `SUMMARIZING` | 已移交/清空 | 已解冻（下条消息即回 `IDLE`） | 无 | 交接闩锁，下条消息自动解除 |
+
+`SUMMARIZING` 是**交接闩锁**而非阻塞态：它只用于对外表达「本轮已交付」；插件无需等待调度器完成，下一条消息到达即自动回到 `IDLE`（也可显式 `completeSummarizing()`）。因此调度器异步化不会阻塞后续讨论的捕获。
+
+---
+
+## 4. 算法公式
+
+### 4.1 瞬时速率（滑动窗口）
+
+取窗口 $W$（`windowSizeSeconds`，默认 60 s）：
+
+$$
+r(t) = \frac{\left|\{\, ts_i \in W \;\middle|\; ts_i > t - W \,\right|\} \times 60}{W_{\text{seconds}}}\quad(\text{条/分})
+$$
+
+窗口未满时按固定分母折算（而非按已流逝时长），避免冷启动前几条消息被放大成天文速率（LESSONS L-01）。
+
+### 4.1.1 物理层前置滤波（`filter.ts`）
+
+先剥离 Satori 标签（`<img/>`、`<at/>` 等）与 CQ 码，再解码 HTML 实体，得到纯文本；随后统计「实质字符」（字母 / 数字 / 组合记号）：
+
+- 实质字符 < 4 的消息视为纯表情、单字回复或标点刷屏，**不计入有效速率**；
+- 有效消息参与以下物理度量：
+
+$$
+r_{\text{eff}} = \frac{n_{\text{eff}} \cdot 60}{W_{\text{seconds}}}
+\qquad
+H = \frac{\left|\{\text{prefix}_{32}(\text{text}_i)\}\right|}{n_{\text{eff}}}
+\qquad
+\bar{L} = \frac{1}{n_{\text{eff}}}\sum \text{len}(\text{text}_i)
+$$
+
+`uniqueSpeakers` 取有效消息 `userId`（缺失回落到 `userName`）的去重数。突发判定使用 $r_{\text{eff}}$，与原始 $r$ 分离：噪声再多也不会推高有效速率。
+
+### 4.2 双门限迟滞（Schmitt Trigger，ADR-002）
+
+$$
+\Theta_{\text{burst}} = \min\Bigl(\text{minBurstRate} \cdot \kappa_{\text{ceil}},\;
+\max\bigl(\text{minBurstRate},\; b \cdot \text{burstMultiplier}\bigr)\Bigr)
+\qquad
+\Theta_{\text{cool}} = b \cdot \text{coolingRatioThreshold}
+$$
+
+其中 $\kappa_{\text{ceil}} =$ `DEFAULT_MAX_BURST_CEILING_RATIO` $= 1.8$：无论基线 $b$ 被历史峰值抬到多高，
+动态门限都不得越过 `minBurstRate × 1.8`（默认 6 → 10.8 条/分），否则慢热讨论会被高位基线锁死。
+
+- 上行穿越 $\Theta_{\text{burst}}$ → 进入 `BURSTING`，但必须**同时**满足物理硬门限：
+  $r_{\text{eff}} > \Theta_{\text{burst}}$、`uniqueSpeakers ≥ 2`、`entropyRatio ≥ 0.6`；
+  单人刷屏与双人复读机在 `IDLE` 即被拦截；
+- 下行穿越 $\Theta_{\text{cool}}$ → 进入 `COOLING`（下行使用原始 $r$，避免短句回复把讨论误判为结束）；
+- 两门限之间为迟滞带，状态保持，杜绝在阈值附近抖动。
+
+`currentRate` 与 `baselineRate` 之比即 `burstRatio`：
+
+$$
+\text{burstRatio} = \frac{r(t)}{\max(b,\; 0.1)}
+$$
+
+分母下限 `0.1` 仅为防除零，度量本身不参与判定。
+
+### 4.3 EWMA 日常基线
+
+$$
+b_t = b_{t-1} + \alpha\,(x_t - b_{t-1}),
+\qquad
+v_t = (1-\alpha)\bigl(v_{t-1} + \alpha\,(x_t - b_{t-1})^2\bigr),
+\qquad
+\text{deviation}_t = \sqrt{v_t}
+$$
+
+其中 $x_t = r(t)$ 为本次样本速率（与突发判定同一滑窗口径），${v}$ 为 EWMA 方差（West 形式）。
+
+#### 静默指数衰减（Time-Aware EWMA）
+
+基线的时间轴必须与真实时间一致，否则「昨晚水了一晚、今早慢热讨论」会被历史峰值长期压制。
+每条消息到达时先按距上次基线更新的**真空档**衰减，再做常规 EWMA：
+
+$$
+\Delta t_{\text{silent}} = \max\bigl(0,\; t - t_{\text{lastBase}} - W_{\text{ms}}\bigr)
+\qquad
+b \leftarrow \max\bigl(b_{\text{floor}},\; b_{\text{floor}} + (b - b_{\text{floor}})\,e^{-\Delta t_{\text{silent}}/\tau}\bigr)
+$$
+
+- $b_{\text{floor}} =$ `MIN_BASELINE_FLOOR` $= 1.0$ 条/分，$\tau =$ `BASELINE_DECAY_HALF_LIFE_MS` $= 15$ 分钟；
+- 只有 $b > b_{\text{floor}}$ 时才向下衰减，方差按同一因子同步收缩，绝不反向拔高；
+- 空档先减去一个采样窗口 $W$：这段时间的样本已被 EWMA 吸收，重复计衰减会把正常节奏误判为静默；
+- 衰减后 $b$ 贴回底噪，$\Theta_{\text{burst}}$ 随之回到 `minBurstRate`（并受 §4.2 天花板保护）。
+
+#### 双向学习闸门
+
+仅当相位为 `IDLE` 且本条样本未构成突发时写入 EWMA：
+
+- **下行无条件学习**：$r \le b + \varepsilon$ 必定学习（$\alpha_{\text{eff}} = \alpha$）。这是解除高位死锁的
+  唯一通道——下行也被拦住，基线就只剩「只升不降」；
+- **上行严苛滞回**：$r > b + \varepsilon$ 时须同时满足 $r \le 1.3b + 0.5$ 与 $r < 0.85 \cdot \text{minBurstRate}$，
+  并按消息间隔做时间加权 $\alpha_{\text{eff}} = \alpha \cdot \min\bigl(1, \Delta t_{\text{msg}} / 15\,\text{s}\bigr)$
+  （首条样本缺省 $\Delta t_{\text{msg}} = 15$ s）——慢热爬坡只能逐级小步抬高基线，密集上行一律不学。
+
+- **突发期绝对冻结**：状态机一旦脱离 `IDLE`（`BURSTING` / `COOLING`），触发器调用
+  `BaselineEstimator.setLearning(channelId, false)`；即使调用方显式 `learn: true`，
+  `record()` 也只登记时间戳，绝不更新 $b_t$ / $v_t$。结算回 `IDLE` 时解冻。
+- **越门限样本不学习**：`IDLE` 期若本条样本速率已越过 $\Theta_{\text{burst}}$（含被物理门限
+  拦下的单人刷屏 / 复读），该样本只用于判定，不写入 EWMA——防止水群把长期底噪刷高导致后续漏检。
+- **学习闸门不落盘**：`exportState()` 不包含冻结标记；`importState()` 恢复后一律解冻，
+  与重启后状态机从 `IDLE` 起步的语义一致。
+
+### 4.4 精确回落时刻与平息截止
+
+设窗口内消息按时间升序为 $ts_0 \le \dots \le ts_{n-1}$，平息门限允许的最大条数
+
+$$
+m = \left\lfloor \frac{\Theta_{\text{cool}} \cdot W_{\text{seconds}}}{60} \right\rfloor
+$$
+
+则无新消息时，速率首次满足 $r \le \Theta_{\text{cool}}$ 的时刻为
+
+$$
+t_{\text{cool}} = t_{s_{\,n-m-1}} + W_{\text{ms}} \quad (n > m),
+\qquad
+\text{deadline} = t_{\text{cool}} + \text{quiescenceSeconds} \times \text{dynamicFactor} \times 1000
+$$
+
+该式让「冷却起点」等于**真实回落时刻**而非「被发现时刻」，即使进程在静默期没有收到任何消息也不会把平息窗口越拖越后。$n \le m$ 时视为已回落，取最后一条消息时间。
+
+### 4.5 平息判定、动态语义延长与软切片
+
+`COOLING` 期间若 $t \ge \text{deadline}$ 且缓冲区消息数 $\ge$ `minDiscussionMessages`，则交出一轮 `DiscussionSession`；否则**判定丢弃**：先调用 `DetectorConfig.onDiscard` 上报判定依据（`channelId` / `messageCount` / `minDiscussionMessages` / `peakRate` / `triggerReason`），再回到 `IDLE`（冷群/短对话保护）。诊断回调先于相位迁移执行，因此运维日志里「什么都没发生」从此有明确归因；回调抛出的异常只转交 `onError`，不影响相位。`COOLING` 内只有**次级突发**（同一物理门限）会重置观察期，零散心跳不会（LESSONS L-02）。
+
+**动态语义平息期**（`computeDynamicQuiescence`）：进入 `COOLING` 时检查缓存末尾 3 条消息的纯文本，命中以下信号即延长：
+
+| 信号 | 判定 |
+| :--- | :--- |
+| 代码块 | 文本包含 ` ``` ` |
+| URL | 包含 `http://` 或 `https://` |
+| 问号结尾 | 任一条以 `?` / `？` 收尾 |
+| 长文思考 | 末尾样本平均字符长 > 50 |
+
+$$
+\text{dynamicFactor} = \begin{cases}
+1 & \text{无信号}\\
+\min\bigl(2.2,\; 1.2 + 0.25 \times \#\text{signals}\bigr) & \text{否则}
+\end{cases}
+$$
+
+无信号的普通闲聊完全不延长；四类信号全中时按 2.2 倍延长，避免技术交锋的长思考被截断。
+
+**缓冲区软切片**：`BURSTING` / `COOLING` 期间缓冲达到 `BUFFER_SOFT_SLICE_MESSAGES = 120` 时，立即把当前缓冲作为独立 `DiscussionSession` 交付并清空，**相位保持不变**，后续消息继续累积下一段；`lastSettledTime` 推进到切片末尾，防止重复沉淀。`maxBufferMessages` 仍是硬上限兜底。
+
+**`partial` 标记**：软切片交付的会话恒带 `partial: true`，平息结算（`finalize`）交付的会话恒带 `partial: false`。软切片是进行中讨论的中间段，语义上不完整，下游（插件 AIMD 控制器）**不得**用它作为门限调节依据——否则模型必判 `FRAGMENTED`，触发 `minDiscussionMessages +2` 的自激抬升：切片越碎 → 门限越高 → 后续越难触发。
+
+---
+
+## 5. 对外接口契约
+
+### 5.1 `BaselineEstimator`（`baseline.ts`）
+
+```ts
+new BaselineEstimator(options?: Partial<BaselineEstimatorOptions>)
+
+interface BaselineEstimatorOptions {
+  alpha: number;               // EWMA 平滑系数，(0, 1]，默认 0.05
+  initialRate: number;         // 冷启动先验基线（条/分），默认 2
+  sampleWindowSeconds: number; // 内部采样窗口，默认 60
+}
+
+record(channelId: string, timestamp: number, options?: BaselineRecordOptions): BaselineObservation
+getRate(channelId: string): number
+getDeviation(channelId: string): number
+getLastTimestamp(channelId: string): number   // 最近样本时间（毫秒，未登记为 0）
+decay(channelId: string, minFloor: number, decayFactor: number): number  // 静默指数衰减，返回衰减后基线
+getSampleCount(channelId: string): number
+getSampleRate(channelId: string, at?: number): number
+getOptions(channelId: string): BaselineEstimatorOptions
+setInitialRate(channelId: string, rate: number, options?: { resetSamples?: boolean }): void
+configure(channelId: string, partial: Partial<BaselineEstimatorOptions>): BaselineEstimatorOptions
+updateDefaults(partial: Partial<BaselineEstimatorOptions>): BaselineEstimatorOptions
+reset(channelId?: string): void          // 省略 = 清空全部
+exportState(): BaselineState             // 可 JSON 序列化（深拷贝）
+importState(state: unknown): void        // 全量替换；结构非法抛 TypeError / RangeError
+size: number
+hasChannel(channelId: string): boolean
+channelIds(): string[]
+setLearning(channelId: string, enabled: boolean): void  // 学习闸门（突发期绝对冻结）
+isLearning(channelId: string): boolean
+```
+
+`BaselineRecordOptions`：`{ sampleRate?, learn?, alphaScale? }`
+
+- `sampleRate`：外部已算好的速率（触发器传入自己的滑窗速率，保证口径一致）；
+- `learn: false`：只登记时间戳、不更新 EWMA；若该群被 `setLearning(false)` 冻结，`learn: true` 同样不写入；
+- `alphaScale`：α 缩放，触发器用消息间隔时间加权（`min(1, Δt/15s)`）实现上行慢学；下行学习恒为 1；
+- 时间戳被归一化为单调不降；非法/负数时间戳直接被拒绝（`RangeError`/`TypeError`）。
+
+导出常量：`DEFAULT_BASELINE_ALPHA = 0.05`、`DEFAULT_INITIAL_RATE = 2`、
+`DEFAULT_SAMPLE_WINDOW_SECONDS = 60`、`MIN_BASELINE_FLOOR = 1.0`、
+`BASELINE_DECAY_HALF_LIFE_MS = 15 * 60_000`。
+
+### 5.2 `BurstQuiescenceDetector`（`detector.ts`）
+
+```ts
+new BurstQuiescenceDetector(config: DetectorConfig)
+
+interface DetectorConfig {
+  options?: Partial<TriggerOptions>;      // 缺省取 DEFAULT_TRIGGER_OPTIONS
+  onQuiescence: (session: DiscussionSession) => void | Promise<void>; // 必填
+  onDiscard?: (info: DetectorDiscardInfo) => void;  // 判定不足丢弃时的诊断口（纯观测，可选）
+  onError?: (error: unknown) => void;     // 默认 console.error
+  baseline?: BaselineEstimator;           // 可注入共享估算器
+  now?: () => number;                     // 可注入时钟（毫秒）
+  scheduler?: (callback: () => void, delayMs: number) => () => void;  // 可注入定时器
+}
+
+onMessage(message: ChatMessage): CadenceMetrics
+getStatus(channelId: string, at?: number): CadenceMetrics
+updateOptions(channelId: string, options: Partial<TriggerOptions>): CadenceMetrics
+tick(at?: number): void
+completeSummarizing(channelId?: string): void
+getState(channelId: string): GroupCadenceState | undefined
+hasChannel(channelId: string): boolean
+channelIds(): string[]
+reset(channelId?: string): void
+dispose(): void
+readonly baseline: BaselineEstimator
+size: number
+```
+
+`GroupCadenceState` 相对初版新增只读字段 `quiescenceFactor: number`：本轮平息期实际采用的动态倍率（未延长为 `1`，延长为 `1.2 ~ 2.2`），供 UI / 诊断读取。
+
+模块级导出：`DEFAULT_TRIGGER_OPTIONS`、`BUFFER_SOFT_SLICE_MESSAGES`、`DYNAMIC_QUIESCENCE_SAMPLE`、`QUIESCENCE_EXTENSION_BASE / STEP / MAX`、`LONG_MESSAGE_THRESHOLD`、`DEFAULT_MAX_BURST_CEILING_RATIO`、`normalizeTriggerOptions()`、`burstThreshold()`、`computeDynamicQuiescence()`；并再导出 `filter.ts` 的 `evaluateWindow()` / `evaluateWindowEntries()` / `stripMessageMarkup()` / `effectiveTextLength()` / `codePointLength()` 以及 `MIN_EFFECTIVE_TEXT_LENGTH` / `ENTROPY_PREFIX_LENGTH` / `MIN_UNIQUE_SPEAKERS` / `MIN_ENTROPY_RATIO`。
+
+类型导出：`GroupCadenceState | WindowEntry | DetectorConfig | DetectorDiscardInfo | QuiescenceHandler | TriggerScheduler | CancelTimer | QuiescenceSignals | DynamicQuiescence | WindowEvaluation | WindowMessage`。
+
+`DetectorDiscardInfo`：`{ channelId: string; messageCount: number; minDiscussionMessages: number; peakRate: number; triggerReason: string }`——缓冲不足丢弃时的完整判定依据（`messageCount` 为实际被丢弃的缓冲条数，`triggerReason` 含次级突发波数）。
+
+### 5.3 回调契约
+
+| 项 | 约定 |
+| :--- | :--- |
+| 调用时机 | ① `COOLING → SUMMARIZING` 跨越平息截止点；② 缓冲达到 `BUFFER_SOFT_SLICE_MESSAGES = 120` 的软切片（此时相位仍为 `BURSTING` / `COOLING`）。每个交付片段恰好一次 |
+| 调用上下文 | 同步调用（定时器回调 / `onMessage` / `tick` / `getStatus` 调用栈内） |
+| 返回值 | 若返回 thenable，其 rejection 交给 `onError`；同步 throw 亦交给 `onError` |
+| 异常隔离 | 回调异常不会中断消息主循环，也不会破坏状态机 |
+| 会话内容 | `messages` 为按时间升序的缓冲副本（已从内部清空）；`peakRate` 为条/分；`triggerReason` 为人类可读判定依据 |
+| 会话完备性 | `partial: true` = 软切片（进行中讨论的中间段，不得用于门限调节）；`partial: false` = 平息结算交付的完整一轮讨论 |
+
+`onDiscard`（可选，纯观测口）：
+
+| 项 | 约定 |
+| :--- | :--- |
+| 调用时机 | `COOLING` 观察期满但缓冲条数 `< minDiscussionMessages` 时，**先于** `phase = 'IDLE'` 恰好调用一次 |
+| 入参 | `DetectorDiscardInfo`（判定依据全量，不含消息正文） |
+| 异常隔离 | 同步 throw 转交 `onError`；相位照常回到 `IDLE`，状态机不受影响 |
+| 用途 | 让「缓冲不足未沉淀」在运维日志里可见，用于区分「未触发」与「插件故障」 |
+
+### 5.4 与本地仓储的对接（`CadenceStateSnapshot`）
+
+`src/types.ts` 的 `CadenceStateSnapshot` 由插件层组装，触发器**不重复定义**该类型：
+
+```ts
+// 落盘：状态机参数 + 最近一次度量
+const state = detector.getState(channelId);
+if (state) {
+  const snapshot: CadenceStateSnapshot = {
+    channelId,
+    options: state.options,          // 已含 AIMD 控制器回灌的校准结果
+    metrics: detector.getStatus(channelId),
+    updatedAt: Date.now(),
+  };
+  await store.saveCadenceState(snapshot);
+}
+
+// 回灌：参数 + 已学习到的基线
+detector.updateOptions(channelId, snapshot.options);
+detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { resetSamples: true });
+```
+
+`updateOptions` 会同步把 `baselineEwmaAlpha` / `windowSizeSeconds` 下发到基线估算器，两处口径不会漂移。
+
+---
+
+## 6. 参数表（`TriggerOptions`）
+
+| 字段 | 默认 | 合法域 | 语义 |
+| :--- | ---: | :--- | :--- |
+| `windowSizeSeconds` | 60 | [1, 86400] | 瞬时速率滑窗（秒） |
+| `burstMultiplier` | 2.5 | [1, 1000] | 突发倍率门限 |
+| `minBurstRate` | 6 | [0, 100000] | 突发绝对速率保底（条/分，L-01） |
+| `quiescenceSeconds` | 300 | [0, 604800] | 平息观察期（秒） |
+| `coolingRatioThreshold` | 1.1 | [0, 1000] 且 < `burstMultiplier` | 回落门限倍率 |
+| `minDiscussionMessages` | 12 | 数值 [0, 100000] | 有效沉淀的最低消息数（允许小数：11.5 ≡ 至少 12 条） |
+| `maxBufferMessages` | 500 | 整数 [1, 100000] | 缓冲上限（防 OOM） |
+| `baselineEwmaAlpha` | 0.05 | [1e-4, 1] | 基线学习平滑系数 |
+
+越界、非数值、`maxBufferMessages` 非整数、以及 `coolingRatioThreshold >= burstMultiplier`（迟滞带消失）一律抛 `RangeError`，不做静默纠正。
+
+---
+
+## 7. 时序与运行语义
+
+- **逻辑时间**：`逻辑 now = 最后消息逻辑时间 + 距上次观测的墙钟流逝`。静默期间时间继续流动，因此「没有消息也要结算」在逻辑上成立；离线仿真可用 `tick(at)` / `getStatus(id, at)` 直接喂入逻辑时间。
+- **乱序与重投**：时间戳倒流会被夹紧到逻辑 now（不回溯）；窗口内重复的 `message.id` 只重算度量、不重复计数。
+- **定时器**：`BURSTING` 期按 §4.4 的回落时刻预约一次求值；`COOLING` 期按 deadline 预约。定时器一律 `unref()`，不阻止进程退出；可经 `scheduler` 注入假定时器做确定性测试。
+- **兜底**：`tick()` / `getStatus()` / `updateOptions()` 都会先结算再重排定时器，因此即便定时器被宿主休眠暂停，状态机仍会在下一次访问时收敛到正确相位。
+- **防重复沉淀**：每轮结算记录 `lastSettledTime`，新会话从该时刻之后的消息开始播种，避免同一批消息被两轮词条重复消费。
+- **内存**：`window` 只保留窗口内消息；`buffer` 达到 120 条立即软切片交付并清空（相位不变），`maxBufferMessages` 作为硬上限兜底，溢出丢弃最旧消息并计入 `droppedMessages`。
+
+---
+
+## 8. 验收映射（`tests/test-suite.md`）
+
+| 用例 | 覆盖点 | 断言要点 |
+| :--- | :--- | :--- |
+| **BURST-01** | 常态闲聊不误触 | 20 条 / 10 分钟：相位恒 `IDLE`，无回调 |
+| **BURST-02** | 激烈讨论触发录制 | 多发言人密集消息进入 `BURSTING`；静默越过 deadline 后交付 ≥ 15 条 |
+| **BURST-03** | 静默度过迟滞期 | 平息后回调 1 次、`peakRate ≥ 10` |
+| **BURST-04** | 冷却期次级突发 | 第二波回弹 `BURSTING`，两波合并交付 ≥ 18 条 |
+| **FILTER-01** | 物理层剥离 | Satori/CQ/表情/单字/标点全部剔除，仅 2 条有效纯文本 |
+| **FILTER-02** | 速率与熵率 | 30 s 内 6 条有效消息 → `effectiveRate = 12`、复读熵率 `1/6` |
+| **GATE-01** | 单人刷屏拦截 | 高速单人消息始终 `IDLE` |
+| **GATE-02** | 复读机拦截 | 双人同文刷屏因熵率不足始终 `IDLE` |
+| **DYNQ-01** | 动态平息期纯函数 | 单问号 1.45×；代码 + URL + 问号 + 长文 2.2× |
+| **DYNQ-02** | 动态截止生效 | 基础 60 s × 2.2：80 s 不结算、140 s 结算 |
+| **FREEZE-01** | 基线绝对冻结 | 突发期 `isLearning = false` 且 `getRate` 不变；结算后解冻 |
+| **SLICE-01** | 软切片 | 缓冲达 120 条交付一次切片，相位仍为 `BURSTING`，缓冲重新累积 |
+| **DISCARD-01** | 缓冲不足诊断 | `onDiscard` 恰好 1 次且五字段与实际缓冲/峰值一致；无沉淀回调；相位回 `IDLE` |
+| **DISCARD-02** | 完备性标记 | 正常 `finalize` 交付 `partial === false` |
+| **DISCARD-03** | 软切片标记 | `flushSlice` 交付 `partial === true`、`triggerReason` 含「软切片」、相位不变 |
+| **DISCARD-04** | 回调异常隔离 | `onDiscard` 抛错仅转交 `onError`；相位仍回 `IDLE`，随后可再次进入 `BURSTING` |
+| **DECAY-A** | 静默衰减 + 慢热爬坡 | 基线 4.0、静默 3 小时后首条消息使基线回落至 ~`MIN_BASELINE_FLOOR`；慢热递增流在 01:28~01:30 进入 `BURSTING`，触发速率 ≤ `minBurstRate × 1.8` |
+| **DECAY-B** | 下行学习收敛 | 基线 4.5、持续 3 条/分 5 分钟：基线单调不增并跌破 4.0，相位恒 `IDLE`，无高位死锁 |
+
+```
+node node_modules/typescript/bin/tsc --noEmit   # 0 error
+```
+
+---
+
+## 9. 变更记录（CDC）
+
+| 日期 | 变更 |
+| :--- | :--- |
+| 2026-10-25 | 初版：`BaselineEstimator` + `BurstQuiescenceDetector` + 本 L2/L3 声明；确立双门限迟滞、精确回落时刻、降速学习与 `SUMMARIZING` 闩锁语义 |
+| 2026-10-26 | 诊断与反馈隔离：新增 `DetectorDiscardInfo` 与 `DetectorConfig.onDiscard`（缓冲不足丢弃不再静默）；`DiscussionSession.partial` 区分软切片（`true`）与平息结算（`false`），软切片片段不得作为 AIMD 门限调节依据 |
+| 2026-10-26 | 物理层重构：新增 `filter.ts`（Satori/CQ 剥离、有效速率、独立发言人数、信息熵率、平均字符长）；突发判据叠加 `uniqueSpeakers ≥ 2` 与 `entropyRatio ≥ 0.6`；新增动态语义平息期（1.2~2.2×）；基线改为脱离 IDLE 绝对冻结；缓冲满 120 条软切片；`minDiscussionMessages` 放宽为连续值以支持 AIMD |
+| 2026-10-27 | 三层正交加固（修复高位基线锁死慢热讨论）：① 基线按真实时间差指数衰减（`BaselineEstimator.decay` / `getLastTimestamp`，`MIN_BASELINE_FLOOR = 1.0`、`BASELINE_DECAY_HALF_LIFE_MS = 15 min`），静默越长基线越贴底噪；② 突发门限加绝对天花板 `DEFAULT_MAX_BURST_CEILING_RATIO = 1.8`；③ 学习闸门重构为双向：下行无条件学习（解高位死锁），上行严苛滞回 + 消息间隔时间加权 α |

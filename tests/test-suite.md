@@ -1,0 +1,160 @@
+# Patchouli Knowledge - 行为规格表 (L4 Test Suite)
+
+| 用例 ID | 场景描述 | 前置条件 | 操作序列 / 刺激事件 | 预期状态流转与结果 | 底层判定机制 (Why) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **BURST-01** | 常态闲聊不误触 | 群处于 IDLE，基线 2 条/分 | 每 30 秒进入 1 条闲聊消息，持续 10 分钟 | 状态恒为 `IDLE`，缓冲区不累积讨论事件 | 瞬时速率 2 条/分 <= 触发门限，突发比率维持在 1.0 附近 |
+| **BURST-02** | 激烈讨论触发录制 | 群处于 IDLE，基线 2 条/分 | 1 分钟内密集涌入 15 条长短观点消息 | 状态由 `IDLE` 转移至 `BURSTING`，开启滑动讨论缓存 | 瞬时速率 15 条/分 > max(6, 2*2.5)=6，满足突发条件 |
+| **BURST-03** | 讨论平息度过迟滞期 | 状态处于 `BURSTING`，累计消息 20 条 | 频率骤降至 0~1 条/分，持续 300 秒无次级突发 | 状态由 `BURSTING` -> `COOLING` -> 触发 `SUMMARIZING` | 速率回落且静默观察期满，满足迟智沉淀条件 |
+| **BURST-04** | 冷却期次级突发重置 | 状态处于 `COOLING`，已观察 120 秒 | 突然再次涌入 10 条反驳消息（第二波争论） | 状态从 `COOLING` 回退至 `BURSTING`，延长缓存周期 | 次级突发证明争论未结束，避免半途截断上下文 |
+| **DISPATCH-01**| 知识提炼与格式化 | 收集到 25 条关于技术选型的激烈争论 | 调度器调用模型处理并解析结构化输出 | 成功生成符合 `WikiEntry` 契约的对象，包含观点碰撞矩阵；同时恒返回 0~1 的 `qualityScore` 与 `discardReason: null` | Prompt 引导提取论点、支持者、反驳与共识；质量分用于 AIMD 闭环 |
+| **DISPATCH-02**| 质量信号与运行时失败分离 | 模型返回中文别名舍弃原因 / 输出缺 `qualityScore` / 网络失败 / 会话为空 | 逐类调用 `dispatch` | 主动舍弃 → `discardReason` 归一化为三选一（`NOISE_SPAM`/`LOW_DENSITY`/`FRAGMENTED`）、`failureReason` 缺省；成功 → `qualityScore` 恒存在（缺失/非法按 0.5）；运行时失败 → `qualityScore=0`、`discardReason=null` 且 `failureReason` 有值；任何路径都不再出现 `parameterFeedback` | `parseModelOutput` + `dispatch` 返回值断言 |
+| **WIKI-01** | llmwiki 文件与索引写入 | 调度器输出有效 `WikiEntry` + 本轮 `DiscussionSession` | 写入指定 wiki 根目录 | 生成 `wiki/debates/<id>.md` 与 `raw/sessions/<id>.json`，更新 `index.md` 单行索引，追加 `log.md` | 严格遵守 llmwiki 单行索引、真理源只增不改与 `Source:` 可追溯规范 |
+| **STORE-01** | 本地数据持久化与查询 | 沉淀完成并持久化 | 调用 `search` 或 `getRecent` API | 能够按关键词搜索到标题/摘要，并按时间倒序查阅 | 本地存储保证离线与群指令高效检索 |
+
+### Web UI / Console 组件补充用例 (WEBUI-01 ~ WEBUI-22)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **WEBUI-01** | 独立页面渲染 | 标题为 `LLMWiki 知识阅读器`，恰好两个核心页签（词条 / 监控），含观点碰撞矩阵与群号 854365377，零外部字体/资源 | 渲染结果字符串断言 |
+| **WEBUI-02** | 路由与 API 交互 | `/patchouli` 及 `entries`/`status`/`tune` 三个 API 均注册并可用 | 模拟 Router 注册表调用 |
+| **WEBUI-03** | 内嵌组件与拖拽收回 | 含 `ptx-window`、`ptx-rail`、`ptx-pill`、两个 `ptx-tab` 图标按键（词条 / 监控）、`clampPosition` 钳制引擎、`floatWindow` 浮动层与 5 秒收回常量 | 结构字符串断言 |
+| **WEBUI-04** | Console 组件注入 | `addEntry` 收到绝对路径且目录内存在 `index.js`，仅可能出现 node_modules 403 风险提示 | 模拟 `ctx.console` 捕获入参 |
+| **WEBUI-05** | 控制台缺失降级 | 无 console 服务或 `addEntry` 非函数时不注入、不抛错 | 无 console 的 ctx 调用 |
+| **WEBUI-06** | 配置表单清洁 | `Config.toJSON()` 序列化结果无 `_preview`、无 `iframe` | Schema 序列化检查 |
+| **WEBUI-11** | 极简 UI 契约 | 长段口号与 Hero 宣传块已清除；说明全部由 `[data-tip]:hover::after` 承载；零 Emoji | 渲染结果 + 源码断言 |
+| **WEBUI-15** | 内联运行时语法自洽 | 页面 / 内嵌组件的 `<script>` 与客户端产物均可被 `new Function` 编译 | 语法编译断言 |
+| **WEBUI-16** | 图标规格统一 | 三端图标均为 Lucide（24px 网格 / 2px 圆头描边 / `currentColor` 内联），且无任何外链或图标字体 | 图标属性与红线断言 |
+| **WEBUI-18** | 真实时间轴流量绘线 | 空采样不画线、不伪造基线；已监测无消息落在基线 0；X 按真实时间戳定位、Y 按条数/满刻度（峰值不拉满）；缺桶与 NaN 采样断开不跨线；窗口外采样不绘制（过期点不堆积在左边界）；单点画短横线 | 数值坐标断言 |
+| **WEBUI-19** | 卡片 / 列表视图切换 | 词条索引标题行右端渲染 `ptx-view-mode` 分段胶囊，两枚按钮各带 `data-mode` 与 `aria-pressed`，图标为 Lucide `grid` / `list`；模式以 `patchouli-view-mode` 落库并容错收敛到 `card` \| `list`；列表模式给 `.ptx-spores` 挂 `is-list`（单列 / 最小 46px / 标题单行省略 / 隐藏大摘要）；页面、内嵌组件与客户端三端结构与样式同步 | 渲染结果 + 客户端源码断言 |
+| **WEBUI-20** | 双槽位轮播 / 群聊记忆 / 索引视图 / 页签收敛 | 长轨道 `ptx-ticker-track` 与 `TICKER_ROW` 彻底移除，容器自身为唯一裁切槽位；`.ptx-trow` 绝对定位，`is-active` 归位 0、`is-entering` 自下方 100% 滑入、`is-leaving` 向上 100% 滑出，`TICKER_SWAP_MS = 400` 后移出 DOM；群聊选择写入 `patchouli-channel-scope` 并在 `pickChannel` 落库；设置页「索引视图」复用同一枚 `renderViewToggle()`；`data-stage="matrix"` / `data-stage="quotes"` 已从侧栏消失而详情页仍展示矩阵与引用 | 渲染结果 + 客户端源码断言 |
+| **WEBUI-21** | 系统提示词原生编辑器（双端同步） | 设置页提示词区复用原生 `ptx-editor` 卡片：`ptx-editor-field` / `ptx-editor-label`（帕秋莉系统提示词 (SYSTEM PROMPT)）/ `textarea.ptx-input.ptx-editor-area.ptx-editor-md[data-role="system-prompt"]` / `ptx-editor-foot` / `ptx-editor-hint` / 恢复默认 + 保存并应用（Lucide `check`）；旧 `.ptx-prompt`、`.ptx-prompt-desc`、`.ptx-prompt-editor`、`.ptx-prompt-actions` 彻底消失，只保留 `.ptx-prompt-status(.is-custom)`；页面、内嵌组件与客户端三端一致 | 渲染结果 + 客户端源码断言 |
+| **WEBUI-22** | 拖拽合成层平移 / 主题原语顺序 | 拖拽帧只写 `translate3d(dx, dy, 0)`（`applyDrag` 体内不出现 `style.left` / `style.top`），`.ptx-window.is-dragging` 带 `will-change: transform` 而 `.is-resizing` 不提升合成层；手势态仍零材质重写；几何经 `snapPx`（`round(v·dpr)/dpr`）对齐设备像素；`DARK_TOKENS` / `LIGHT_TOKENS` / `THEME_KEY` 声明在 `state` 的 `detectHostDark()` 调用之前（var 提升会让数组为 undefined 并抛 TypeError 使运行时停摆） | 三端源码断言 + DPR 1.25 真机拖动实测（拖动中 left/top 不变、抬手后 rect 与 left 逐位一致且无回弹） |
+| **TRAFFIC-01..03** | 采样与静默群 | 墙钟对齐5秒桶，按接受消息计数；静默为真实0，未监测历史缺失；60点上限、读取副本、启动半桶不丢真实消息 | 虚拟时钟与真实触发器 |
+| **LATEST-01..03** | 当前群消息预览 | 仅接受群缓存、无消息null、去除markup、无raw/userId、返回副本、长度上限且不切断代理对；`elements` 恒为非空 JSON 安全 AST 且不含 userId/原始 attrs | 真实系统消息入口与API读取 |
+| **LATEST-04** | 最新词条轮播源 | 真实存储按最新排序，限制1–20条，独立于关键词与群筛选 | 真实LocalStore与API查询 |
+| **RICH-01..09** | 富消息解析与媒体安全 | OneBot / Koishi 元素归一化为安全 AST；支持图片、引用、合并转发、卡片、视频、语音、文件、@与表情；只读 action 白名单、逐层切片与跨层预算、异步旧消息隔离；仅子资源媒体代理，卡片/文件导航直链保留；媒体正文超时、IPv6 与 Range 安全边界；前端仅构造安全 DOM、不自动播放，同指纹不重建媒体节点 | 真实解析器、API 副本、媒体代理与浏览器 DOM 行为 |
+| **MEDIA-01..02** | 同源媒体代理边界 | 收到首包后若响应体停滞仍会超时并中止上游；公网 IPv6 字面地址固定解析并保持 Range/字节流，解析阶段不触发 DNS | 可控 readable stream 与固定 IP 抓取器 |
+| **QUOTE-UNAVAILABLE** | 引用原消息不可读 | OneBot `get_msg` 返回 1200（撤回 / 过期 / 查无此消息）时不写 warning 日志，预览显示「引用消息不可用」并保留引用者名字与原消息 id；真正的通道故障仍然告警并标记解析失败 | 真实解析器 + 注入 resolver 的成败对照 |
+| **FORWARD-UNAVAILABLE** | 合并转发不可读 | OneBot `get_forward_msg` 返回 1200（撤回 / 过期 / 内存表冲掉）时不写 warning 日志，返回 `[合并转发不可用]`；真正的通道故障仍然告警并标记解析失败 | 真实解析器 + 注入 resolver 的成败对照 |
+| **WINDOW-RESIZE** | 自定义窗口尺寸 | 八方向边缘/角拖动可缩放；最小尺寸按视口约束、对边锚定、视口内边界；最大化时禁用手柄，还原自定义尺寸并根据容器宽度重排 | 实际浏览器 Pointer Events 操作 |
+| **WINDOW-GESTURE** | 手势期间材质恒定 | 拖拽与缩放期间背景与投影保持不变（不切换表面），只关闭过渡；窗口内不存在任何全窗装饰图层（`ptx-film` / `ptx-field` 已彻底移除，缩放不再需要临时隐藏图层）；缩放光标在整个手势内钉住不闪动；`pointerup` / `pointercancel` / `lostpointercapture` 均先撤销排队帧并落定最终几何再结束手势，无旧帧回放；窗口本体不使用背板模糊 | 浏览器计算样式与帧时序对比 |
+| **PANEL-SETTINGS** | 设置页与轮播 | 侧栏齿轮就地切换设置页；自动收纳、轮播数量/间隔本地持久化；最新词条轮播与搜索筛选独立；关闭与最小化可分别重开 | 多 surface 浏览器状态与路由交互 |
+| **TUNING-01..03** | 自校准边界（已被 AIMD 取代） | 旧「模型给绝对值 + 单向带宽夹紧」实现已删除；边界语义改由下方「AIMD 调节维用例」的 `AIMD-01..07` 覆盖（时间衰减 + 非对称步进 + 硬限幅） | 纯函数边界断言 + SYSTEM-E2E 参数回写断言 |
+
+### 可观测性 AOP 补充用例 (TELEMETRY-01 ~ TELEMETRY-08)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **TELEMETRY-01** | 定容环形缓冲 | 默认容量 300；写满后 FIFO 覆盖最旧条目且容量恒定；`toArray()` 按「最旧 → 最新」返回副本（外部修改不回写内部）；非法容量抛 `RangeError` | 容量 / 顺序 / 副本隔离断言 |
+| **TELEMETRY-02** | 差分动量与 RSI | 首个样本只建基线；样本不足 14 步时 `rsi === null`；单调上行 `rsi > 99`、单调下行 `rsi === 0`、完全平直 `rsi === 50`（除零安全）；NaN / 负值 / Infinity 输入被忽略且输出恒有限 | `MomentumTracker` 纯函数断言 |
+| **TELEMETRY-03** | 基线账本聚合 | 上行 / 下行 / 平直 / 衰减 / 两类拒绝分别计数与累加；非法输入不落账；1 小时窗口 `(since, now]` 外的旧事件被裁剪；窗口内事件数超过容量时 FIFO 覆盖 | `BaselineLedger` 纯函数断言 |
+| **TELEMETRY-04** | 生命周期端到端拦截 | IDLE 期基线账本即有已接受样本 → 密集讨论产生 `PHASE_CHANGE(IDLE→BURSTING)`（含瞬态向量）→ 平息产生 `SESSION_FINALIZED` → 调度回执 `DISPATCH_RESULT` → `AIMD_TUNED`；四者共享同一 `traceId` 且 `eventId` 各不相同；`minDiscussionMessages` 被硬下界夹回写入 `clamped` | 真实系统 + mock 模型 + 事件链断言 |
+| **TELEMETRY-05** | 擦肩而过与频控 | 有效速率 ≥ 0.7 × 突发门限且 ≥ 2 名发言人时在 IDLE 记录 `NEAR_MISS`；3 分钟（逻辑时间）内只累加 `nearMissSuppressed` 不重复落 trace；越过频控后再次上报且两次间隔 ≥ 180s | 真实系统 + 合成时间戳 |
+| **TELEMETRY-06** | 补丁 100% 还原 | 挂载后 9 个织入点均为自有属性；`dispose()` 后自有属性全部消失、方法恒等于原型方法、`attachedTo === null`；还原后 `onMessage` / `baseline.record` 照常工作且不再产出遥测；重复 `dispose()` 幂等；重新挂载再卸下同样干净 | `hasOwnProperty` + 原型同一性 + 功能回归 |
+| **TELEMETRY-07** | 挂载语法糖与可注入阈值 | `attachTelemetry(system)` 与 `new PatchouliInspector().attachTelemetry(system)` 等价且重复挂载幂等；`nearMissRatio=0.5` 时 3 条/分即判定擦肩而过（默认 0.7 需 4.2 条/分），`nearMissCooldownMs` 原样透出到 trace | 自定义 Inspector 行为断言 |
+| **TELEMETRY-08** | `GET <base>/api/telemetry` 契约 | 已挂载时回 `attached: true` + 频道快照（闸门 / 动量 / 基线账本 / traces / counters）+ 全局 totals，可 JSON 序列化；宿主替身无 inspector 时回基础空结构（`attached: false`、空 channels/traces），载荷形状恒定 | 注册模拟 Router 后调用处理器 |
+
+### 配置联动与发言人链路补充用例 (CONFIG-01 ~ CONFIG-05 / API-PROMPT-01 ~ API-PROMPT-04 / DISPATCH-03 ~ DISPATCH-04 / API-ENTRY-01)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **CONFIG-01** | 全新安装默认配置 | `dispatcher.provider='chatluna'`；解析结果**不含** `chatlunaPreset` / `systemPromptPreset` / `customSystemPrompt` / `baseURL` / `apiKey` / `responseFormat`；表单字段集恒为 `provider` / `model` / `temperature` / `maxTokens` / `enableAutoTuning` | `Config({})` 解析断言 + 分支 `dict` 键集断言 |
+| **CONFIG-02** | chatluna 分支字段集 | chatluna 分支只声明 `provider/model`（ChatLuna 角色预设彻底移除）；`apiKey`、`baseURL` 仅存在于 standalone 分支 | 遍历 `Schema.intersect`/`union` 分支 `dict` |
+| **CONFIG-03** | standalone 默认值与必填 | `baseURL='https://api.openai.com/v1'`、`model='gpt-4o-mini'`、`responseFormat='json_object'`；缺 `apiKey` 抛 `ValidationError` | `Config(...)` 解析 / `assert.throws` |
+| **CONFIG-04** | 响应协议三态 | `json_object` / `structured` / `text` 均通过；非法值被拒绝 | 枚举解析断言 |
+| **CONFIG-05** | Schema 序列化契约 | 序列化 JSON 含 `role:"dynamic"` 的 `model` 键、`chatluna`/`standalone` 分支、`json_object`/`structured`、`enableAutoTuning`，且**不含** `systemPromptPreset` / `customSystemPrompt` / `role:"textarea"`、无 `preset` 动态键、`auto` 与 `_preview` | `Config.toJSON()` 字符串断言 |
+| **API-PROMPT-01** | 提示词查阅接口 | `GET <base>/api/prompt` 回传 `defaultPrompt` / `concisePrompt` 全文、`customPrompt=''`、`isCustom=false`，且 `effectivePrompt === defaultPrompt`；载荷不再含 `preset`；GET 纯读：不写配置、不创建落盘文件 | 注册模拟 Router 后调用处理器 + 文件存在性断言 |
+| **API-PROMPT-02** | 提示词热更新与落盘 | `POST <base>/api/prompt` 写入 `customPrompt` 后回传 `isCustom=true` 并自动补齐输出契约，同时原子写入 `<wikiDir>/.patchouli/custom-prompt.txt`（内容与提交逐字一致）；共享同一份配置对象的 `ModelDispatcher` 下一轮请求的系统消息即为新提示词；`customPrompt:''` 一键恢复：清空内存、删除落盘文件、回落内置提示词 | 捕获 `fetch` 请求体 + 真实临时文件断言 |
+| **API-PROMPT-03** | 缺省与非法载荷 | 未提供 `customPrompt` 收敛为空串（恢复默认）；非对象请求体返回 400 且不改动现有配置 | 处理器返回码与配置快照断言 |
+| **API-PROMPT-04** | 重启回灌与删除 | 预置 `.patchouli/custom-prompt.txt` 后构造 `PatchouliKnowledgeSystem`，`await ready` 即把全文（含换行缩进）回灌到 `config.dispatcher.customSystemPrompt` 并立即生效；`saveCustomPrompt('')` 删除文件并清空内存；文件缺失 / 仅含空白一律收敛为内置提示词 | 真实临时目录 + `ready` 屏障断言 |
+| **DISPATCH-03** | Markdown 降级保留发言人 | `## 参与者` → `participants`；`- 质疑者：X` → `opponents`；`buildWikiEntry` 合并会话发言人后不丢人 | `parseMarkdownAnalysis` + `buildWikiEntry` 断言 |
+| **DISPATCH-04** | 响应协议与自动降级 | `json_object` 发送 `{type:'json_object'}`；`structured` 发送 `json_schema`（`strict:true`，`required` 含 `participants` 与 `opponents`）；`text` 不发送；端点 400 时自动去掉 `response_format` 重发 | 捕获 `fetch` 请求体断言 |
+| **API-ENTRY-01** | 词条详情 API 发言人回传 | `/api/entries/:id` 返回 `participants[]`、`debateMatrix[].proponents/opponents/counterArguments`、共识/未决/引用，且 `markdown` 含 `Participants: [[...]]` | 注册模拟 Router 后调用详情处理器 |
+
+### 词条编辑 / 删除 / 清空补充用例 (API-EDIT-00 ~ API-EDIT-08)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **API-EDIT-00** | 旧宿主路由能力 | 宿主 Router 只有 `get` / `post` 时不抛错，既有详情路由照常注册，`PUT` / `DELETE` 绝不伪造注册 | 精简 Router 替身注册断言 |
+| **API-EDIT-01** | 仅改元数据 | `PUT` 校验后调用 `LocalStore.updateEntry`（`tags` 去空白去重），响应与 `GET` 同构：带 `markdown`、`debateMatrix`、`consensus`、`openQuestions`、`keyQuotes` 与解析后的 `participants` | 模拟 Router + 内存仓储替身 |
+| **API-EDIT-02** | 正文编辑与索引同步 | 带 `markdown` 时交给 `WikiEngine.updateEntryMarkdown(id, markdown)`（正文以换行收尾）；同时改标题时第三参只带真正改动的字段；只改正文不传索引元数据 | 捕获 `updateEntryMarkdown` 入参断言 |
+| **API-EDIT-03** | 请求体与 id 校验 | 非对象 / `status` 越界 / `tags` 含非字符串 / 空标题 / 空补丁 / 空正文一律 400；空 id 400；词条不存在 404；非法请求绝不落库 | 处理器状态码与错误文案断言 |
+| **API-EDIT-04** | 旧宿主能力回退 | 无 `updateEntryMarkdown` 时直接覆写推导出的正文路径；无 `updateEntry` 时回退 `saveEntry` 并回填 `record.path`，随后详情即能解析矩阵 | 真实临时文件 + 仓储替身调用断言 |
+| **API-EDIT-05** | 删除优先系统层 | 宿主提供 `system.deleteEntry` 时只调用它，不重复调用 `LocalStore.deleteEntry`，响应 `{ ok: true, id }` | 调用序列断言 |
+| **API-EDIT-06** | 删除回退链 | 无 `system.deleteEntry` 时先 `WikiEngine.deleteEntry(id, title)` 再 `LocalStore.deleteEntry(id)` | 调用入参断言 |
+| **API-EDIT-07** | 删除校验 | 空 id 400、词条不存在 404、宿主无任何删除能力时 500 且 `ok: false` | 状态码与错误文案断言 |
+| **API-EDIT-08** | 清空知识库 | 优先 `system.clearKnowledgeBase()`；回退顺序为 `WikiEngine.clearAllEntries()` → `LocalStore.clearEntries()`；均缺失时 500。成功恒回 `{ ok: true, message: '知识库已清空，保留默认骨架' }` | 调用顺序与文案断言 |
+
+### 存储布局补充用例 (LAYOUT-01 ~ LAYOUT-04)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **LAYOUT-01** | 未配置 `wikiDir` | 解析为 `path.resolve(baseDir \|\| cwd, 'data/llmwiki')`；空白串等价于未配置 | `resolveWikiDir(undefined, baseDir)` 断言 |
+| **LAYOUT-02** | 相对/绝对路径 | 相对路径（`data/llmwiki` / `./wiki-store` / `../shared/llmwiki`）一律基于 `baseDir` 锚定；绝对路径原样使用、不被二次拼接 | `resolveWikiDir` 枚举断言 |
+| **LAYOUT-03** | Config 默认值 | `Config({}).storage.wikiDir === 'data/llmwiki'`，配合 baseDir 解析为 `<baseDir>/data/llmwiki` | `Config({})` 解析断言 |
+| **LAYOUT-04** | 骨架创建 | `ensureWikiLayout` 建全 `raw/sessions/`、`wiki/debates/`、`.patchouli/`，幂等且不破坏既有文件；`storePath` 指向 `.patchouli/store.json`，`customPromptPath` 指向 `.patchouli/custom-prompt.txt` | `stat` 目录存在性 + 覆写后内容不变断言 |
+
+### 富消息预览与同源媒体代理补充用例 (RICH-01 ~ RICH-09)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **RICH-01** | 元素归一化全覆盖 | 原始 OneBot 段（text/at/face/img/record/video/file/reply/forward/json/xml/share/music/location/contact/dice/rps/poke/markdown）各自映射到契约内类型；CQ 实体反转义；只有 QQ 号时不得暴露 userId；无输入时 `elements` 仍为非空数组且 `content` 摘要保留 | 真实 `onIncomingMessage` + 元素 AST 断言与 JSON 往返 |
+| **RICH-02** | 媒体地址安全 | 仅放行公网 http(s)：`javascript:` / `data:` / `blob:` / `file:` / Windows 与 POSIX 本地路径 / 相对路径 / 私网与 link-local（含云 metadata 地址）/ `localhost` 与单标签内网名 / `.local`·`.lan` 后缀 / 非 80·443 端口 / 带 userinfo 的 URL 全部拒绝；`image/svg+xml`、`text/html` 等 active content 不在媒体白名单内 | `sanitizeMediaUrl` / `isAllowedMediaType` / `MediaRegistry.register` 枚举断言 |
+| **RICH-03** | 只读 resolver | `get_image` 解析 file → 真实 URL；`get_msg` 补齐引用（标题/正文/targetMessageId）；`get_forward_msg` 展开为 `items[]`；只调用白名单内只读 action（`_get` 优先，参数用标准 `id`）；resolver 抛错时保留元素类型 + 可见 error 文本且记录日志，绝不造假 URL | 假只读通道捕获调用序列 + 元素断言 |
+| **RICH-03b** | 只读边界 | 写操作（`send_msg`）绝不被调用；`_request` 回退必须校验 `retcode`，非 0 视为失败而非假成功 | 捕获调用 + retcode 断言 |
+| **RICH-04** | 上限明示截断 | 转发节点超限追加「共 N 条转发，仅展开前 M 条」；递归深度超限标注「层级过深，未展开」；顶层元素超限追加「已截断，共 N 段元素」；元素文本按码点截断到上限 | `maxForwardNodes`/`maxForwardDepth`/`maxElements`/`textLimit` 注入断言 |
+| **RICH-05** | ark 合并转发展开 | `com.tencent.multimsg` 的 `resid` 走 `get_forward_msg` 展开为 forward 元素并保留 `source`；普通 `structmsg` 卡片不得被误判为合并转发 | 捕获 `get_forward_msg` 入参 + 元素断言 |
+| **RICH-06** | 同源媒体代理 | 仅服务已登记 opaqueId（非法 id 400 / 未登记或已失效 404 / 消息覆盖后旧 id 立即失效）；上游连接固定到已校验 IP；Range 透明（206 + `Content-Range`，非法 Range 不透传）；重定向到私网 403、重定向环 502；HTML 415 且不透传；DNS 解析到私网 IP 403；响应恒带 `nosniff`、`inline` 与流式 body；被拒绝的上游立即 abort | 注入 `mediaFetch`/`mediaLookup` 的模拟上游 + 路由处理器断言 |
+| **RICH-06b** | 登记表频道隔离 | opaqueId 按 `(频道, URL)` 派生：两群引用同一张图各持独立 id，覆盖一群只失效该群 id，他群仍可继续代理；`register` 拒绝非公网地址；`clearChannel` 后立即失效 | 登记表单元 + 两群端到端路由断言 |
+| **RICH-07** | 竞态与浏览器就绪副本 | 晚到的富解析（旧消息）不得覆盖新消息；`/api/status` 元素为浏览器就绪副本（http → 同源代理路径、https → 真实直链） | 慢 resolver 交错 + API 断言 |
+| **RICH-08** | 导航字段 vs 子资源字段 | 只有子资源字段（image/video 的 `url`、video/card 的 `imageUrl`、face 的 `emojiUrl`、record 的 `url`）参与代理改写与登记；`card.url`（网页导航）与 `file.url`（下载）保留 `sanitizeMediaUrl` 后的原始安全直链，绝不改写、绝不登记为媒体 | `/api/status` 元素字段断言 + `collectMediaUrls` 集合断言 |
+| **RICH-09** | 逐层切片与跨层预算 | 每次遍历前先按元素上限切片（转发条目内 100 段只解析上限内 + 可见截断提示，上限外的段绝不进入结果）；顶层同样先切片；跨层转发节点总数受总预算约束（第二层剩余预算用尽时只展开 1 条 + 提示） | `maxElements` / `maxForwardItems` / `maxForwardNodes` 注入断言 |
+
+### 四维闭环 / AIMD 调节维用例 (AIMD-01 ~ AIMD-07 / SYSTEM-AIMD-01 / TUNE-API-01 ~ TUNE-API-02 / DISCARD-01 ~ DISCARD-04 / PLUGIN-DISCARD-01)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **AIMD-01** | 时间向心力（无新反馈） | 传入 `current` 偏离锚点且 `lastUpdated` 停摆 $h$ 小时，反馈为 `null` | 两个门限按 $0.85^{h}$ 向配置锚点回落，`action='NEUTRAL'`、`decayFactor=0.85^{h}`；即使历史被推到上限，停手后也会自己走回基线 | 纯函数定点断言（无反馈 → 永不单向漂移） |
+| **AIMD-02** | `LOW_DENSITY` 收紧门限 | `{ shouldDiscard: true, discardReason: 'LOW_DENSITY' }` | `minBurstRate +0.25`、`minDiscussionMessages +1`，`action='LOW_DENSITY'` | `updateParameters` 步进断言 |
+| **AIMD-03** | `FRAGMENTED` 要求完整度 | `{ shouldDiscard: true, discardReason: 'FRAGMENTED' }` | `minDiscussionMessages +2`、`minBurstRate -0.2`（容忍慢节奏但要求会话完整） | 同上 |
+| **AIMD-04** | `NOISE_SPAM` 物理零步进 | `{ shouldDiscard: true, discardReason: 'NOISE_SPAM' }` | 两个物理门限零步进（仅时间衰减生效），`action='NOISE_SPAM'`；刷屏交给确定性噪声清洗 | 同上 |
+| **AIMD-05** | 高价值讨论放宽 | 未舍弃且 `qualityScore >= 0.8` | `minBurstRate -0.15`、`minDiscussionMessages -0.5`，`action='HIGH_QUALITY'` | 同上 |
+| **AIMD-06** | 硬限幅与未知输入 | 连续同向反馈把参数推出边界 / 锚点越界 / 评分越界或非有限 / `current === undefined` | 输出恒在 `minBurstRate ∈ [3,8]`、`minDiscussionMessages ∈ [6,16]`（两个门限均为**连续值**，统一保留 3 位小数；例如 12 经 `HIGH_QUALITY` 得 11.5、经 `FRAGMENTED` 得 14、经 `LOW_DENSITY` 得 13）；越界键进入 `clamped`；非有限评分按「无信号」处理；缺失 `current` 以锚点为起点 | 边界枚举断言 |
+| **AIMD-07** | 运行时失败不抬门限 | `{ shouldDiscard: false, qualityScore: 0 }` 或 `null` | `action='NEUTRAL'`，两闸门不增（至多时间衰减）——网络故障绝不能把「本轮没沉淀成功」翻译成「门限太松」 | 纯函数 + SYSTEM-E2E 断言 |
+| **SYSTEM-AIMD-01** | 主流程闭环接线与持久化 | 真实 `PatchouliKnowledgeSystem` 跑一轮平息结算（成功 / 主动舍弃 / 网络失败三类），另一轮设置 `enableAutoTuning=false` | 三轮都写入 `detector` 新门限并 `saveCadenceState`（`updatedAt === tuning.lastUpdated`，重启回灌为时间基准）；关闭开关时完全不调参；成功 / 舍弃 / 失败分别按 `qualityScore` / `discardReason` / `failureReason` 记录日志，绝不混淆 | 假调度器 + 真实 detector / LocalStore |
+| **TUNE-API-01** | `/api/status` 的 `tuning` 契约 | 任意群（含无历史快照的群） | 回传 `tuning.parameters`（AIMD 写入后恒在硬限幅内，从未校准的群等于配置值）、`limits`、`decayFactor`、`highQualityThreshold`、`lastUpdated`（无快照为 `null`）；`options` 仍保留完整 `TriggerOptions`，旧字段不缺失 | 路由处理器断言 |
+| **TUNE-API-02** | `/api/tune` 夹紧与时间基准 | 提交越界 `minBurstRate` / 小数 `minDiscussionMessages` / 非闸门键 | 两个闸门均夹进 `[3,8]` / `[6,16]` 并保留 3 位小数（`minDiscussionMessages` 是连续值，`11.5` 原样下发、`5.9999` 夹到 `6`），越界键列入响应 `clamped`；非闸门键原样透传；快照 `updatedAt` 同步为该群 AIMD 时间基准，响应回传新的 `tuning` | 路由处理器 + 系统时钟断言 |
+| **DISCARD-01** | 缓冲不足不再静默（诊断口） | 平息观察期满时缓冲条数 `< minDiscussionMessages`（如 15 < 25） | `onDiscard` 恰好调用 1 次且 `channelId` / `messageCount`（等于实际缓冲条数）/ `minDiscussionMessages` / `peakRate`（等于本轮峰值）/ `triggerReason`（含「触发门限」口径）全部正确；沉淀回调零调用；相位回到 `IDLE` | 真实 detector + 隐式时钟推进 |
+| **DISCARD-02** | 完备会话标记 | 缓冲条数 `≥ minDiscussionMessages` 的正常平息结算 | 交付的 `DiscussionSession.partial === false` | `finalize` 交付对象断言 |
+| **DISCARD-03** | 软切片标记 | 缓冲达 `BUFFER_SOFT_SLICE_MESSAGES`（120 条）触发强制交付 | 交付的 `DiscussionSession.partial === true`、`messages.length ≥ 120`、`triggerReason` 含「软切片」，相位仍非 `IDLE` | `flushSlice` 交付对象断言 |
+| **DISCARD-04** | 诊断回调异常隔离 | `onDiscard` 同步抛错 | 异常不外溢（`onMessage` 不抛），仅转交 `onError`；相位仍回 `IDLE`，随后新一轮突发可正常进入 `BURSTING` | try/catch + 状态机续跑断言 |
+| **PLUGIN-DISCARD-01** | 软切片不参与 AIMD（反馈隔离） | 真实 `PatchouliKnowledgeSystem`：① 121 条密集消息触发软切片；② 14 条讨论 + 越过平息期触发完整结算；③ 缓冲不足 8 < 12 的丢弃轮 | ① `minBurstRate` / `minDiscussionMessages` 保持 `6` / `12`，`loadCadenceState` 仍为 `undefined`，无「AIMD 调节」日志但有「软切片交付不参与 AIMD 门限调节」info 日志；② 高质量完整会话照常放宽为 `5.85` / `11.5` 并落盘快照；③ 仅产生「讨论不足未沉淀：缓冲 N 条 < 下限 12 条（峰值 R/m）」日志，不写快照 | 假模型通道 + 真实 detector / LocalStore / logger 断言 |
+
+
+### 基线静默衰减与门限天花板补充用例 (DECAY-A ~ DECAY-B)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **DECAY-A** | 高位基线 + 长静默 + 慢热讨论 | 基线 4.0、静默 3 小时后首条消息使基线回落至 `MIN_BASELINE_FLOOR`（~1.0）；随后 20s → 10s → 7s 的递增消息流在 01:28~01:30（偏移 60~180 s）进入 `BURSTING`，触发速率 `> 6` 且 `<= minBurstRate × 1.8`，爬坡期基线始终 `< 1.5`（上行不污染） | 真实 `BurstQuiescenceDetector` + 注入时钟 / 惰性调度器 / 预言基线 |
+| **DECAY-B** | 速率长期低于基线 | 基线 4.5、每 20 秒一条（3 条/分）持续 5 分钟：基线逐步单调不增，5 分钟后至少回落 0.5 条/分并 `< 4.0`；相位恒 `IDLE`，无沉淀回调 | 同上（下行无条件学习不得被闸门拦住） |
+
+---
+
+## 定性验收期望检查清单 (Acceptance Checklist)
+
+> 复核基准：线上运行 24 小时后重新发起校验。
+
+### 一、触发感知维（前端漏斗）
+1. **长静默零残留**：连续静默 $\ge 30\text{min}$ 后的首波多人群聊（$\ge 3$ 人、短句交替），状态机必须在 $\le 90\text{s}$ 内由 `IDLE` 切入 `BURSTING`，不得因前序高基线阻断。
+2. **慢热讨论无漏检**：消息速率从 $2\text{/m}$ 梯级递增至 $6\sim 8\text{/m}$ 的渐进式争论，必须在突破物理门限（$\approx 6\text{/m}$）时捕获，不得出现基线同步跟涨导致门限溢出至 $>11\text{/m}$。
+3. **极端峰值防穿透**：高频讨论（$\ge 11\text{/m}$）期间，突发触发门限强约束在天花板 $\le 10.8\text{/m}$，严禁出现 $15\sim 28\text{/m}$ 的脱轨阈值。
+4. **低频单调收敛**：日间峰值回落后的闲聊期（$\le 3\text{/m}$），基线必须在 15 分钟内单调下降至 $<3.5\text{/m}$，无滞回死锁。
+
+### 二、迟智与交付维（状态机周期）
+5. **讨论完整性与软切片**：单次沉淀消息量稳定落在 $15\sim 120$ 条区间；超长讨论每满 120 条触发软切片交付，相位不重置，无消息截断与丢包。
+6. **平息判定准确性**：群聊真正静止后，必须在 $300\sim 660\text{s}$（基础 300s + 动态语义加权）内触发 `onQuiescence`，不得出现永久卡在 `COOLING` 的悬停死锁。
+
+### 三、沉淀与存储维（知识落盘）
+7. **双轨数据自洽**：每次成功沉淀必须同时生成 `raw/sessions/<id>.json`（只读可信源）与 `wiki/debates/<id>.md`（双链词条），二者消息 ID 与时间戳严格对齐。
+8. **索引增量闭环**：`data/llmwiki/index.md` 必须增量写入单行摘要，`data/llmwiki/log.md` 必须追加流水，且不破坏存量格式。
+9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），不得静默吞没。

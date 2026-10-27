@@ -1,0 +1,377 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
+
+import { Config, ModelDispatcher, PatchouliKnowledgeSystem, PATCHOULI_SYSTEM_PROMPT, PATCHOULI_SYSTEM_PROMPT_CONCISE, registerWebUi, resolveSystemPrompt, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS, WikiEngine } from '../lib/index.js';
+
+const TEST_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-api-wiki');
+
+test('API-ENTRY-01: 词条详情接口回传 participants 与反驳方发言人', async () => {
+  await fs.rm(TEST_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(TEST_WIKI_DIR, { recursive: true });
+
+  const engine = new WikiEngine({ wikiDir: TEST_WIKI_DIR });
+  const entry = {
+    id: '2026-10-25-speaker-chain',
+    title: '发言人链路完整性之辩',
+    channelId: 'qq-group-9001',
+    date: '2026-10-25',
+    status: 'tentative',
+    tags: ['发言人', '记录链路'],
+    summary: '群友检验词条是否完整记录支持者与质疑者。',
+    background: '测试背景。',
+    participants: ['Yellow A', 'Yellow B', 'Yellow D'],
+    debateMatrix: [
+      {
+        viewpoint: '词条必须记录完整发言人',
+        proponents: ['Yellow A', 'Yellow B'],
+        opponents: ['Yellow D'],
+        arguments: ['只写观点而不写人，词条就无法追溯'],
+        counterArguments: ['完整记录会提高生成成本'],
+      },
+    ],
+    consensus: ['发言人名单必须写入词条头部'],
+    openQuestions: ['如何在长讨论中控制人名噪声'],
+    keyQuotes: [{ author: 'Yellow D', quote: '没有署名的观点等于没有发生过。' }],
+    metadata: { messageCount: 12, participantCount: 3, durationMinutes: 5, peakRate: 3.2 },
+  };
+  const written = await engine.saveEntry(entry);
+
+  const record = {
+    id: entry.id,
+    title: entry.title,
+    channelId: entry.channelId,
+    date: entry.date,
+    status: entry.status,
+    tags: [...entry.tags],
+    summary: entry.summary,
+    participants: [...entry.participants],
+    metadata: { ...entry.metadata },
+    path: written.entryPath,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+
+  const routes = new Map();
+  const router = {
+    get: (route, handler) => routes.set(`GET ${route}`, handler),
+    post: (route, handler) => routes.set(`POST ${route}`, handler),
+  };
+  const system = {
+    config: { channels: [] },
+    localStore: { getEntry: async (id) => (id === entry.id ? record : undefined) },
+    detector: { getStatus: () => ({}), getOptions: () => ({}) },
+    dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+  };
+  registerWebUi({ router }, system, '/patchouli');
+
+  const handler = routes.get('GET /patchouli/api/entries/:id');
+  assert.ok(handler, '详情路由必须注册');
+
+  const kCtx = { params: { id: entry.id }, query: {}, request: {}, status: 200, body: undefined, set: () => {} };
+  await handler(kCtx);
+
+  assert.equal(kCtx.status, 200);
+  const payload = kCtx.body;
+  assert.deepEqual(payload.participants, ['Yellow A', 'Yellow B', 'Yellow D']);
+  assert.equal(payload.debateMatrix.length, 1);
+  assert.deepEqual(payload.debateMatrix[0].proponents, ['Yellow A', 'Yellow B']);
+  assert.deepEqual(payload.debateMatrix[0].opponents, ['Yellow D']);
+  assert.deepEqual(payload.debateMatrix[0].counterArguments, ['完整记录会提高生成成本']);
+  assert.deepEqual(payload.consensus, ['发言人名单必须写入词条头部']);
+  assert.deepEqual(payload.openQuestions, ['如何在长讨论中控制人名噪声']);
+  assert.equal(payload.keyQuotes[0].author, 'Yellow D');
+  assert.ok(payload.markdown.includes('Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]'));
+
+  await fs.rm(TEST_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + serverTime', async () => {
+  const traffic = [
+    { timestamp: 1_700_000_000_000, count: 0 },
+    { timestamp: 1_700_000_005_000, count: 3 },
+    { timestamp: 1_700_000_010_000, count: 1 },
+  ];
+  const calls = [];
+  const latestCalls = [];
+  const latestMessage = {
+    id: 'msg-status-1',
+    channelId: '854365377',
+    userName: '甲',
+    content: '[图片] 只读横条',
+    timestamp: 1_700_000_012_000,
+    elements: [{ type: 'text', text: '[图片] 只读横条' }],
+  };
+
+  const routes = new Map();
+  const router = {
+    get: (route, handler) => routes.set(`GET ${route}`, handler),
+    post: (route, handler) => routes.set(`POST ${route}`, handler),
+  };
+  const system = {
+    config: { channels: ['854365377'] },
+    localStore: { listChannels: async () => [] },
+    detector: {
+      getStatus: () => ({ currentRate: 6, baselineRate: 2, phase: 'BURSTING', bufferedCount: 3 }),
+      getOptions: () => ({ burstMultiplier: 2.5 }),
+    },
+    dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+    getTraffic: (channelId, limit = TRAFFIC_CAPACITY) => {
+      calls.push({ channelId, limit });
+      return traffic.slice(-limit);
+    },
+    getLatestMessage: (channelId) => {
+      latestCalls.push(channelId);
+      return { ...latestMessage };
+    },
+  };
+  registerWebUi({ router }, system, '/patchouli');
+
+  // 1. /api/status：指标 + traffic + sampleMs + serverTime，且旧 series 字段彻底消失
+  const statusCtx = { params: {}, query: { channelId: '854365377' }, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/status')(statusCtx);
+
+  assert.equal(statusCtx.body.channelId, '854365377');
+  assert.equal(statusCtx.body.phase, 'BURSTING');
+  assert.equal(statusCtx.body.options.burstMultiplier, 2.5);
+  assert.deepEqual(statusCtx.body.traffic, traffic, '状态响应必须携带真实 5 秒流量桶');
+  assert.equal(statusCtx.body.sampleMs, TRAFFIC_SAMPLE_MS, '必须声明固定采样节拍');
+  assert.equal(typeof statusCtx.body.serverTime, 'number', '必须回传服务器墙钟供前端对齐时间轴');
+  assert.ok(Math.abs(statusCtx.body.serverTime - Date.now()) < 5000, 'serverTime 必须为当前服务器墙钟');
+  assert.deepEqual(statusCtx.body.latestMessage, latestMessage, '状态响应必须附带当前群最新消息预览');
+  assert.equal(latestCalls[0], '854365377', 'latestMessage 必须按请求群取值');
+  assert.equal('series' in statusCtx.body, false, '旧 series 字段必须彻底移除');
+
+  // 2. /api/series：同新契约，limit 截取最近 N 点
+  const seriesCtx = { params: {}, query: { channelId: '854365377', limit: '2' }, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/series')(seriesCtx);
+  assert.equal(seriesCtx.body.channelId, '854365377');
+  assert.equal(seriesCtx.body.limit, 2);
+  assert.deepEqual(seriesCtx.body.traffic, traffic.slice(-2), 'limit 必须截取最近 N 个流量桶');
+  assert.equal(seriesCtx.body.sampleMs, TRAFFIC_SAMPLE_MS);
+  assert.equal(typeof seriesCtx.body.serverTime, 'number');
+  assert.equal('series' in seriesCtx.body, false, '旧 series 字段必须彻底移除');
+
+  // 3. limit 越界收敛：上限 60，下限 1
+  const capCtx = { params: {}, query: { channelId: '854365377', limit: '9999' }, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/series')(capCtx);
+  assert.equal(capCtx.body.limit, TRAFFIC_CAPACITY, 'limit 上限必须收敛到 60 点');
+  assert.equal(calls[calls.length - 1].limit, TRAFFIC_CAPACITY, '必须以收敛后的 limit 调用 getTraffic');
+
+  const zeroCtx = { params: {}, query: { channelId: '854365377', limit: '0' }, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/series')(zeroCtx);
+  assert.equal(zeroCtx.body.limit, 1, 'limit 下限必须收敛到 1 点');
+
+  // 4. 缺省 channelId 回落到内测群
+  const defaultCtx = { params: {}, query: {}, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/status')(defaultCtx);
+  assert.equal(defaultCtx.body.channelId, '854365377');
+  assert.equal(calls[calls.length - 1].channelId, '854365377');
+  assert.deepEqual(defaultCtx.body.traffic, traffic, '缺省群同样返回完整流量桶');
+});
+
+
+/** 提示词测试用的知识库根目录：自定义提示词必须真实落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`。 */
+const PROMPT_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-prompt-wiki');
+const PROMPT_FILE = path.join(PROMPT_WIKI_DIR, '.patchouli', 'custom-prompt.txt');
+
+/** 提示词路由的宿主：真实可变的 dispatcher 配置对象 + 真实知识库目录。 */
+async function createPromptHost() {
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(PROMPT_WIKI_DIR, { recursive: true });
+
+  const dispatcherConfig = { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' };
+  const routes = new Map();
+  const router = {
+    get: (route, handler) => routes.set(`GET ${route}`, handler),
+    post: (route, handler) => routes.set(`POST ${route}`, handler),
+  };
+  const system = {
+    config: { channels: [], dispatcher: dispatcherConfig },
+    wikiDir: PROMPT_WIKI_DIR,
+    localStore: {},
+    detector: { getStatus: () => ({}), getOptions: () => ({}) },
+  };
+  registerWebUi({ router }, system, '/patchouli');
+  return { dispatcherConfig, routes };
+}
+
+function promptCtx(body) {
+  return { params: {}, query: {}, request: body === undefined ? {} : { body }, status: 200, body: null, set: () => {} };
+}
+
+/** 读取落盘文件；不存在时返回 null（不抛错，便于断言「已删除」）。 */
+async function readPromptFile() {
+  try {
+    return await fs.readFile(PROMPT_FILE, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+test('API-PROMPT-01: GET /api/prompt 回传默认 / 精简 / 当前生效提示词', async () => {
+  const { routes, dispatcherConfig } = await createPromptHost();
+  const handler = routes.get('GET /patchouli/api/prompt');
+  assert.ok(handler, '提示词查阅路由必须注册');
+
+  const ctx = promptCtx();
+  await handler(ctx);
+
+  assert.equal(ctx.body.defaultPrompt, PATCHOULI_SYSTEM_PROMPT, '必须回传默认帕秋莉提示词全文');
+  assert.equal(ctx.body.concisePrompt, PATCHOULI_SYSTEM_PROMPT_CONCISE, '必须回传精简提示词全文');
+  assert.equal('preset' in ctx.body, false, '命名预设字段必须彻底移除（配置表单不再暴露预设）');
+  assert.equal(ctx.body.customPrompt, '', '未配置自定义提示词时为空串');
+  assert.equal(ctx.body.isCustom, false);
+  assert.equal(ctx.body.effectivePrompt, PATCHOULI_SYSTEM_PROMPT, '无自定义时实际生效的就是内置提示词');
+  assert.equal(dispatcherConfig.customSystemPrompt, undefined, 'GET 必须是纯读，不得写入配置');
+  assert.equal(await readPromptFile(), null, 'GET 必须是纯读，不得创建落盘文件');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-PROMPT-02: POST /api/prompt 落盘 + 热更新，调度器下一轮即时生效', async () => {
+  const { routes, dispatcherConfig } = await createPromptHost();
+  const handler = routes.get('POST /patchouli/api/prompt');
+  assert.ok(handler, '提示词写入路由必须注册');
+
+  const customPrompt = '你是测试用帕秋莉提示词，只依据消息原文沉淀知识。';
+  const saved = promptCtx({ customPrompt });
+  await handler(saved);
+
+  assert.equal(saved.body.ok, true);
+  assert.equal(dispatcherConfig.customSystemPrompt, customPrompt, '必须写回实时配置对象');
+  assert.equal(saved.body.customPrompt, customPrompt);
+  assert.equal(saved.body.isCustom, true);
+  assert.ok(saved.body.effectivePrompt.startsWith(customPrompt), '自定义提示词必须整段生效');
+  assert.ok(saved.body.effectivePrompt.includes('shouldDiscard'), '自定义提示词必须自动补齐输出契约');
+  assert.equal(await readPromptFile(), customPrompt, '自定义提示词必须原子落盘到 .patchouli/custom-prompt.txt');
+
+  // 热生效：调度器读取同一份配置对象，无需重建实例即可换用新提示词
+  const requests = [];
+  const dispatcher = new ModelDispatcher(dispatcherConfig, {
+    fetch: async (url, init) => {
+      requests.push(JSON.parse(String(init.body)));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.1 }),
+              },
+            },
+          ],
+        }),
+        text: async () => '',
+      };
+    },
+  });
+
+  assert.equal(dispatcher.systemPrompt, saved.body.effectivePrompt, '调度器与 API 必须共享同一条提示词解析路径');
+
+  const session = {
+    sessionId: 'session-prompt',
+    channelId: 'qq-group-prompt',
+    startTime: 1_700_000_000_000,
+    endTime: 1_700_000_600_000,
+    messages: [
+      { id: 'p1', channelId: 'c', userId: 'u1', userName: 'A', content: '向量检索的召回率取决于分块粒度。', timestamp: 1 },
+      { id: 'p2', channelId: 'c', userId: 'u2', userName: 'B', content: '分块过细会让上下文断裂，需要重叠窗口。', timestamp: 2 },
+    ],
+    peakRate: 9,
+    triggerReason: '突发',
+  };
+  await dispatcher.dispatch(session);
+
+  assert.equal(requests.length, 1, '必须真实发起一次模型请求');
+  assert.equal(requests[0].messages[0].role, 'system');
+  assert.equal(requests[0].messages[0].content, saved.body.effectivePrompt, '请求系统消息必须使用热更新后的提示词');
+
+  // 一键恢复默认：清空内存、删除落盘文件，并回落到内置提示词
+  const restored = promptCtx({ customPrompt: '' });
+  await handler(restored);
+
+  assert.equal(restored.body.ok, true);
+  assert.equal(dispatcherConfig.customSystemPrompt, '', '恢复默认必须清空自定义提示词');
+  assert.equal(restored.body.isCustom, false);
+  assert.equal(restored.body.customPrompt, '');
+  assert.equal(restored.body.effectivePrompt, PATCHOULI_SYSTEM_PROMPT, '恢复默认后必须立即回落到内置提示词');
+  assert.equal(dispatcher.systemPrompt, PATCHOULI_SYSTEM_PROMPT, '调度器必须跟随恢复默认');
+  assert.equal(await readPromptFile(), null, '恢复默认必须删除落盘文件，绝不留空文件');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-PROMPT-03: POST /api/prompt 缺省 customPrompt 等同清空，非法体型被拒绝', async () => {
+  const { routes, dispatcherConfig } = await createPromptHost();
+  const handler = routes.get('POST /patchouli/api/prompt');
+
+  const presetOnly = promptCtx({});
+  await handler(presetOnly);
+  assert.equal(presetOnly.body.ok, true);
+  assert.equal(dispatcherConfig.customSystemPrompt, '', '未提供 customPrompt 时必须收敛为空串');
+  assert.equal(presetOnly.body.effectivePrompt, PATCHOULI_SYSTEM_PROMPT);
+
+  const blank = promptCtx({ customPrompt: '  \n\t  ' });
+  await handler(blank);
+  assert.equal(blank.body.ok, true);
+  assert.equal(dispatcherConfig.customSystemPrompt, '', '仅含空白的提交必须收敛为空串（等同恢复默认）');
+  assert.equal(await readPromptFile(), null, '仅含空白的提交不得留下落盘文件');
+
+  const invalid = promptCtx('not-an-object');
+  const before = dispatcherConfig.customSystemPrompt;
+  await handler(invalid);
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.ok, false);
+  assert.equal(dispatcherConfig.customSystemPrompt, before, '非法请求不得改动现有配置');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-PROMPT-04: 服务重启后自动回灌 .patchouli/custom-prompt.txt，恢复默认即删除文件', async () => {
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(PROMPT_WIKI_DIR, { recursive: true });
+
+  const persisted = '落盘帕秋莉提示词：只依据消息原文沉淀，遇到噪声一律舍弃。\n第二行保持缩进与换行。';
+  await fs.mkdir(path.dirname(PROMPT_FILE), { recursive: true });
+  await fs.writeFile(PROMPT_FILE, persisted, 'utf8');
+
+  const config = Config({
+    storage: { wikiDir: PROMPT_WIKI_DIR },
+    dispatcher: { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' },
+  });
+  const system = new PatchouliKnowledgeSystem(config, { info: () => {}, warn: () => {}, error: () => {} });
+
+  try {
+    await system.ready;
+
+    assert.equal(config.dispatcher.customSystemPrompt, persisted, '启动必须回灌落盘的自定义提示词（含换行缩进）');
+    assert.equal(system.dispatcher.systemPrompt, resolveSystemPrompt(persisted), '回灌后调度器必须立刻使用该提示词');
+
+    // 保存默认内容 -> 删除落盘文件 + 清空内存
+    await system.saveCustomPrompt('');
+    assert.equal(config.dispatcher.customSystemPrompt, '');
+    assert.equal(system.dispatcher.systemPrompt, PATCHOULI_SYSTEM_PROMPT, '恢复默认后调度器回落到内置提示词');
+    assert.equal(await readPromptFile(), null, '恢复默认必须删除落盘文件');
+
+    // 再写入一次，模拟「面板保存 -> 重启」的完整闭环
+    await system.saveCustomPrompt(persisted);
+    assert.equal(await readPromptFile(), persisted, '保存必须原子落盘');
+    assert.equal(config.dispatcher.customSystemPrompt, persisted, '保存必须同时热更新内存配置');
+
+    await fs.rm(PROMPT_FILE, { force: true });
+    await system.restoreCustomPrompt();
+    assert.equal(config.dispatcher.customSystemPrompt, '', '文件缺失时回灌必须收敛为内置提示词');
+
+    // 空白文件同样视为「未自定义」
+    await fs.writeFile(PROMPT_FILE, '  \n\n  ', 'utf8');
+    await system.restoreCustomPrompt();
+    assert.equal(config.dispatcher.customSystemPrompt, '', '仅含空白的文件必须视为未自定义');
+  } finally {
+    system.dispose();
+    await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+  }
+});

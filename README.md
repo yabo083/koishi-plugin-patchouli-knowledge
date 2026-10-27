@@ -1,0 +1,235 @@
+# Patchouli Knowledge (不动的大图书馆)
+
+> 东方幻想乡·帕秋莉·诺蕾姬代号工程：基于自适应群聊频率突发感知的迟智（Post-hoc Deliberate）知识沉淀、llmwiki 知识库与 LLMWiki 知识阅读器插件。
+> 架构指引：遵循 `[[共置声明式上下文工程 CDC]]` 规范与 `E:\Codes\AI\AGENTS.md` 六柱架构（位于 `projects/patchouli-knowledge`）。
+
+---
+
+## 1. 核心架构与设计契约
+
+### 1.1 四维闭环
+
+| 维度 | 职责 | 载体 | 对外契约 |
+| :--- | :--- | :--- | :--- |
+| **① 感知维** | 判定「讨论是否值得沉淀」 | `src/trigger/`（`BaselineEstimator` + `BurstQuiescenceDetector`） | `CadenceMetrics` / `DiscussionSession` |
+| **② 判定维** | 萃取知识并给出**无量纲质量信号** | `src/dispatcher/`（`ModelDispatcher`） | `DispatcherResult.qualityScore` + `discardReason` |
+| **③ 调节维** | 把质量信号折算成两个物理闸门的微调 | `src/trigger/tuning.ts`（纯函数 AIMD 控制器） | `updateParameters()` → `TuningUpdate` |
+| **④ 沉淀维** | 落盘词条、索引、流水与快照，并提供阅览 | `src/wiki/` + `src/web/` + `client/` | `WikiEntry` / `CadenceStateSnapshot` / HTTP API |
+
+四维之间只有**单向信号 + 一条反馈回路**：调度器从不输出参数绝对值，AIMD 控制器从不接触模型，
+触发器从不自行改门限。任何一维的输入被破坏，其余三维仍能按既定契约继续工作。
+
+```
+[群聊消息流 (QQ / NapCat)]
+          │
+          ▼
+┌────────────────────────────────────────────────────────┐
+│  ① 感知维  BurstQuiescenceDetector (自适应频率触发器)   │
+│  - 瞬时速率滑窗 (windowSizeSeconds=60)                  │
+│  - 动态日常基线 EWMA (α=0.05)                           │
+│  - Schmitt Trigger 双门限迟滞比较                       │
+│  - IDLE -> BURSTING (峰值静默缓存) -> COOLING (平息观测) │
+└─────────────────────────┬──────────────────────────────┘
+                          │ 平息观察期满 (quiescenceSeconds)
+                          ▼
+┌────────────────────────────────────────────────────────┐
+│  ② 判定维  ModelDispatcher (大图书馆知识调度器)         │
+│  - 优先接入 ChatLuna 体系 (ctx.chatluna / createModel)  │
+│  - 独立 API 兜底 (OpenAI-compatible / NewAPI)          │
+│  - 确定性噪声清洗 (isNoiseMessage)                     │
+│  - 观点碰撞矩阵抽取 (The Debate Matrix)                │
+│  - 只回答「值不值钱」：qualityScore + discardReason    │
+└───────┬────────────────────────────────────┬───────────┘
+        │ ③ 质量信号 (0~1 + 三选一归因)      │ ④ 词条
+        ▼                                    ▼
+┌──────────────────────────────┐ ┌──────────────────────────────┐
+│  ③ 调节维  AIMD 控制器       │ │  WikiEngine (llmwiki 引擎)   │
+│  src/trigger/tuning.ts       │ │  - raw/sessions 原始会话 dump│
+│  - 加性增 / 乘性减 (+时间衰减)│ │  - wiki/debates 词条 Markdown│
+│  - 只调 minBurstRate /       │ │  - index.md 单行 / log.md    │
+│    minDiscussionMessages     │ └──────────────┬───────────────┘
+│  - 硬限幅 [3,8] / [6,16]     │                │
+└──────────────┬───────────────┘                ▼
+               │ detector.updateOptions()  ┌──────────────────────────────┐
+               │ + saveCadenceState()      │  LocalStore (本地持久化检索) │
+               └──────► 回到 ①（闭环）      │  - 元数据倒序索引            │
+                                            │  - 自适应节奏快照持久化      │
+                                            │  - 关键词 AND 全文检索       │
+                                            └──────────────┬───────────────┘
+                                                           │
+                                                           ▼
+┌────────────────────────────────────────────────────────┐
+│  LLMWiki 知识阅读器 (/patchouli 与 Console 组件)       │
+│  - 瓷白肤白生物膜外壳 + 左侧囊泡导航栏                 │
+│  - 词条正文、观点碰撞矩阵、原始引用、监控与参数校准    │
+│  - 监控页呈现流量与指标，设置页校准触发器门限          │
+└────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 2. 核心特性
+
+### 2.1 迟智特性 (Post-hoc Deliberation)
+- **不打扰现场**：群友激烈论战与高频交锋期间，触发器进入 `BURSTING` 阶段仅在内存/缓冲区静默收集讨论上下文，严禁插话打断心流。
+- **平息判定 (Quiescence Window)**：当瞬时速率降至常态基准门限以下，并维持平静度过平息观察期（默认 300 秒）且无次级突发，才激活知识萃取。
+- **绝对静默红线**：针对内测群 `854365377`，默认 `notifyOnSummarized = false`。沉淀完成后仅落盘并更新数据库与 WebUI，**绝不主动发出任何群聊消息**。
+
+### 2.2 自适应节奏基准 (Adaptive Cadence Baseline)
+- 结合滑动窗口（默认 60s）与长期 EWMA 动态基线；
+- 静默衰减：基线按真实时间差向底噪指数回归（半衰期 15 分钟，下限 1.0 条/分），隔夜留言不再把白天基线长期顶在高位；
+- 双向学习闸门：`IDLE` 期速率低于基线时无条件学习（解除高位死锁），高于基线时须满足斜率限制 + 消息间隔时间加权 α 才小步抬升；
+- 突发门限：$Rate > \min\bigl(1.8 \times \text{minBurstRate},\; \max(\text{minBurstRate}, \text{baselineRate} \times \text{burstMultiplier})\bigr)$（绝对天花板防止高位基线锁死慢热讨论）；
+- 平息门限：$Rate \le \text{baselineRate} \times \text{coolingRatioThreshold}$；
+- 防抖机制：冷却期遇到次级突发自动回弹至 `BURSTING` 延长录制，避免截断论战。
+- 门限归属：`minBurstRate` / `minDiscussionMessages` 两个物理闸门由 AIMD 控制器逐轮微调（见 2.3），其余节奏参数（窗口、平息期、缓存上限、EWMA α、触发倍率、回落倍率）**只由配置决定**，运行期不再被自动改写。
+
+### 2.3 非对称 AIMD 闭环调节 (Adaptive Tuning)
+- **模型只给信号，不给数字**：调度器每轮只输出 `qualityScore`（0~1 知识密度）与 `discardReason`（`NOISE_SPAM` / `LOW_DENSITY` / `FRAGMENTED`，成功时为 `null`）。旧版让模型直接给 `parameterFeedback` 绝对值的做法已彻底移除——它只会单向抬门限，最终把触发调到死锁。
+- **两个闸门、非对称步进**（`src/trigger/tuning.ts`，纯函数、不碰存储）：
+  - `LOW_DENSITY`（日常闲聊误触）：$minBurstRate +0.25$、$minDiscussionMessages +1$（收紧）；
+  - `FRAGMENTED`（切太早 / 话题碎散）：$minDiscussionMessages +2$、$minBurstRate -0.2$（要求更完整的会话，但容忍更慢的节奏）；
+  - `NOISE_SPAM`（复读 / 表情 / 发癫）：物理门限**零步进**，交给确定性噪声清洗拦截；
+  - 成功且 `qualityScore >= 0.8`：$minBurstRate -0.15$、$minDiscussionMessages -0.5$（放宽，让同类讨论更易再次触发）；
+  - 运行时失败（网络 / 超时 / 输出不可解析，`discardReason === null` 且 `qualityScore === 0`）：`NEUTRAL`，不抬也不放宽。
+- **时间向心力**：每轮先按 $0.85^{\text{小时}}$ 把两个门限向配置锚点回落，再叠加本轮步进。即使连续误判把门限推到上限，只要停手一段时间参数也会自己走回基线——从机制上打破「越调越死」。
+- **硬限幅**：输出恒落在 `minBurstRate ∈ [3.0, 8.0]`、`minDiscussionMessages ∈ [6, 16]`（两个门限都是**连续值**：`minDiscussionMessages` 可以是 `11.5` 这样的「半条」，取整会吃掉 `-0.5` 的高价值放宽步进）；越界被夹回的字段写进 `TuningUpdate.clamped` 并打进日志。
+- **持久化**：`updateParameters()` 的 `lastUpdated` 直接写入该群 `CadenceStateSnapshot.updatedAt`（`.patchouli/store.json`），重启后回灌为时间衰减基准，既不丢停摆期也不重复叠加步进。
+- **可观测**：`GET /api/status` 的 `tuning` 字段给出当前两个门限、硬限幅区间、衰减底数、高价值阈值与 `lastUpdated`；`POST /api/tune` 手动校准同样受硬限幅约束，并刷新时间基准。
+- **总开关**：`dispatcher.enableAutoTuning: false` 关闭整条调节回路（沉淀与监控不受影响）。
+
+### 2.4 深度对接 ChatLuna 体系
+- 自动探测宿主 `ctx.chatluna` 服务（`optional: ['chatluna']`）；
+- 优先通过 `ctx.chatluna.createChatModel()` 获取模型实例进行纯语义推理，完全复用 ChatLuna 的渠道凭据、负载均衡与代理配置；
+- **ChatLuna 模式下不需要配置 `apiKey` / `baseURL`**：凭据与渠道全部由 ChatLuna 平台的 platformService 接管，插件从不读取这两项；
+- `dispatcher.model` 留空时自动继承 ChatLuna 平台的当前默认模型（`config.defaultModel`），也可显式写成 `<platform>/<model>`；
+- 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）。
+
+### 2.5 llmwiki 规范沉淀
+- 目录架构与本地 `llmwiki` 仓库逐字对齐（`wikiDir` 默认落在 Koishi 实例 data 目录下的 `llmwiki`）：
+
+```
+<wikiDir>/
+├── index.md                  # 导航层：- [[标题]] - YYYY-MM-DD 摘要（单行，原地更新）
+├── log.md                    # 时间流水：- 2026-10-25 21:23 [群] 沉淀条目 [[标题]] (共 N 条消息)
+├── raw/sessions/<id>.json    # 真理源：本轮 DiscussionSession 原始消息 dump（只增不改）
+├── wiki/debates/<id>.md      # 编译产物：llmwiki 词条
+├── .patchouli/store.json     # 插件私有仓储：词条元数据 + 各群节奏快照
+└── .patchouli/custom-prompt.txt  # 自定义系统提示词（悬浮窗设置页写入，插件启动时回灌）
+```
+
+- 词条头部固定为 `Status: / Date: / Tags: / Channel: / Source: raw/sessions/<id>.json / Participants:`，正文固定七段：`## 摘要`、`## 背景`、`## 观点碰撞矩阵`（含 `### 论据细分`）、`## 共识与结论`、`## 未决分歧与开放思考`、`## 原始言论 / 金句采撷`；
+- `raw/sessions/<id>.json` 只写一次：同一词条 id 重复沉淀时词条与索引可覆写，原始会话 dump 绝不覆写；
+- 自动增量维护根目录下 `index.md`，单行格式：`- [[标题]] - YYYY-MM-DD 摘要`，同标题原地更新，绝不重复追加；
+- 自动追加 `log.md` 流水记录。
+
+### 2.6 LLMWiki 知识阅读器
+- 独立页面：`http://<host>:<port>/patchouli`；
+- Console 下属组件：插件配置页 `/plugins/<id>` 内就地渲染；右上角提供最大化 / 还原、最小化、关闭。最小化与关闭同义：窗口收回后退场，右下悬浮球成为收回态下的唯一入口（点击即展开并恢复原位，路由轮询不会自动弹开）。悬浮球可自由拖动：指针位移超过 5px 才判定为拖动，位置四边夹紧在视口内（边距 14px），仅在当前会话保留（不写本地存储）；拖动结束那一次 click 被抑制、不会展开面板，普通点击与键盘 Enter / Space 仍照常展开。
+- 视觉呈现：浅色阅读面板、绿色操作强调、固定圆角控件，侧栏只保留词条 / 监控两个核心页签（观点碰撞矩阵与原始引用完整收进词条正文），页签与正文统一字号和布局；提高正文与辅助信息对比度，减少多重投影与泛光。所有图标内联，无外部字体依赖。
+- 动效契约：按钮悬停和按下只改变颜色、边框与明暗，不缩放、不位移、不改变圆角；窗口内不再有任何全窗装饰图层（噪点薄膜与场等势线已彻底移除，窗面由实体底色 + 发丝线干净封闭），减弱动效时不播放任何持续动画。
+- 合成路径：窗口本体不采样背板模糊（背景色与页面底色接近，blur 收益极低却要求每次尺寸变化重新采样整块背板，是缩放时“边缘断裂后重绘”的来源）；背板模糊只保留在尺寸恒定的悬浮胶囊上。窗口内也去掉了全部全窗 SVG 图层（`feTurbulence` 噪点薄膜与溢出场线的等势线动画）——它们每帧重新光栅化，且超出 viewBox 的描边会在合成层里溢出到窗口外侧、被边框切断成错位发丝线（这类溢出描边会在窗口外侧画出碎线，按此移除；但用户反复报的「边缘撕裂」最终查明发生在系统呈现层，见本节末「已知环境问题」）。拖动与缩放期间材质与投影保持不变，只关闭过渡并把缩放光标钉在整页上（几何每帧才追上指针，光标不会在缩放方向与箭头间闪动）；拖拽是纯平移，起手把整窗提升为独立合成层后每帧只写 `translate3d`，落点在同一帧写 `left / top` 并清空 transform（手势类延后一帧摘除，避免把刚清掉的位移当成过渡起点补间），所有几何经 `round(v · dpr) / dpr` 对齐整设备像素；缩放仍走 `left / top / width / height`（尺寸变化本来就要重新光栅，提升合成层只会多付一次全幅重光栅）；松手（含 `pointercancel` / 捕获丢失）先落定最终几何再结束手势，不会回放旧帧。
+- 阅读内容：摘要（Summary）、背景（Background）、观点碰撞矩阵（论点 / 支持者 / 质疑者 / 论据 / 反驳）、共识与结论（Consensus）、未决分歧（Open Questions）、原始引用（Key Quotes）；索引 `index.md` 与流水日志 `log.md` 随词条写入同步维护；
+- 发言人链路：参与者、支持者、质疑者与引文作者去重汇总，直接显示姓名；支持与质疑分色。左下角与收回胶囊不展示固定群号，群聊范围仅在筛选器与监控上下文呈现。
+- 文案与状态：使用「就绪 / 突发采样 / 平息观察 / 沉淀生成 / 连接中断」等中文状态，移除装饰性双斜杠与生理术语；空态区分尚无词条、无搜索结果、未选择词条和连接失败。
+- 分群筛选：顶栏群聊下拉（全部 / 各内测群）即时刻分数据源，`/api/channels` 汇总配置白名单与已沉淀词条涉及的群聊；选中的群写入 `patchouli-channel-scope`，下次打开沿用同一范围（记忆中的群已消失时自动回落「全部」并纠正记忆）；
+- 广义检索：顶栏关键词输入即时就地匹配，先命中标题 / 摘要 / 标签，未命中项再穿透 Markdown 正文（背景、观点碰撞矩阵、共识、分歧、原始引用），`/api/entries?keyword=...&scope=meta` 可退回纯元数据检索；
+- 索引布局：词条索引标题行右端提供卡片 / 列表分段切换（26px 胶囊、24×22 双按钮，几何恒定），选择持久化到 `patchouli-view-mode`（缺省卡片），设置页「索引视图」提供同一份状态的双向绑定配置项；列表模式为单列紧凑横向条（最小 46px、垂直居中、标题单行截断省略并隐藏多行摘要，保留日期 / 状态 / 向右箭头），三端共用同一份状态与样式。
+- 编辑与治理：`PUT /api/entries/:id` 接受 `{ title?, summary?, status?, tags?, markdown? }`（`status` 仅 verified / tentative / open），正文按需落盘并触发 `index.md` 单行索引同步，响应回传与 `GET /api/entries/:id` 完全同构的详情（含解析出的观点矩阵 / 共识 / 分歧 / 金句）；`DELETE /api/entries/:id` 删除词条正文、原始会话与元数据；`POST /api/clear` 清空知识库并保留目录骨架与群聊节奏快照。宿主缺少对应能力时按 `LocalStore` / `WikiEngine` 逐级回退，绝不伪造成功；
+- 面板设置：侧栏底部齿轮进入独立设置页，集中控制闲置自动收纳、最新词条轮播条数（默认6，范围1–20）与间隔（默认5秒，范围3–60秒）；修改立即生效并保存到当前站点的 `patchouli.panel-settings`。设置页另有「触发器门限」分区，就地校准当前群聊的突发倍率与平息等待（走 `POST /api/tune`，保存即热生效）；监控页只做观测，不再承载调参控件。可拖动窗口四边与四角调整尺寸，最小尺寸随视口缩小。
+- 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher` 只保留 provider / model / temperature / maxTokens / enableAutoTuning），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
+- 管理端：群聊频率监控、AIMD 门限与触发器参数校准全部就地完成，绝不跳转外部页面；监控页呈现实时流量、四项检测指标与当前两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻（`/api/status` 的 `tuning` 字段），门限本身在设置页「触发器门限」区校准，`POST /api/tune` 的两个闸门按键自动夹进硬限幅并刷新时间基准，响应回传夹紧字段；
+- 实时流量图：位于监控页上方，四项指标位于其下。横轴为真实本地时间（服务器墙钟对齐），持续滚动显示最近5分钟；纵轴为每个5秒周期接收到的消息条数，使用整数刻度。最多60个闭合周期，未监测历史留空，已监测静默周期为真实0；四项检测器指标仍分别使用条/分、倍率与缓存条数。
+- 无闪烁局部更新：首次进入监控页才创建 DOM；后续轮询、手动刷新与分群切换只修改指标文本、坐标标签和同一个 SVG path，不重建面板。最新消息根据消息 ID 与富消息元素指纹更新，仅新消息才重建预览节点。正在播放/展开内容得以保留；后台回前台立即获取快照，不按请求次数追加历史。缺失周期不补造 0。
+- 采样接口：`/api/status` 与 `GET /api/series?channelId=<群号>&limit=<1..60>`（缺省 60，上限 60）均回传 `traffic: { timestamp, count }[]`（`timestamp` 为该 5 秒桶起始的服务器墙钟毫秒、严格对齐 5 秒刻度，`count` 为该闭合桶内被 `onIncomingMessage` 接受的消息条数）、`sampleMs: 5000` 与 `serverTime`（响应生成时刻）；已监测但无消息的桶为真实 0，未监测区间不产出数据点。
+- 当前群最新消息：流量图下方、指标磁贴上方，显示发送者、时间和富消息内容；支持图片放大、可展开合并转发、视频/音频原生控件、卡片封面与安全链接、引用、表情、文件及 @。媒体仅接受 HTTP(S)，不自动播放；用户内容用文本节点渲染。被引用的原消息已撤回或过期时显示「引用消息不可用」并保留引用者名字，不写告警日志。消息在每群内存仅保留一条，服务重启后重新等待。
+- 底栏轮播：移除装饰脉冲，独立轮播最新若干篇词条，点击直接阅读；`GET /api/latest?limit=<1..20>` 获取最新序列，不受索引搜索或群聊过滤影响，每30秒刷新序列。结构为双槽位单向滑入：容器内恒定只有一个激活行，步进时下一节点自下方滑入、旧节点向上滑出后 400ms 直接移出 DOM——没有长轨道，因而没有首尾循环的反向倒退回滚，Tab 焦点也只会落在当前唯一可见的条目上。
+- 已知环境问题（**非本插件缺陷**）：Windows 11 24H2 及之后（实测 26H2 / build 29000）的 DWM 多平面叠加（MPO）与 Chromium 系合成层冲突，表现为**拖动浮层窗口时边缘撕裂 / 拖影**，只在真机肉眼可见——截图（强制重新光栅）与 Xbox Game Bar 录屏（抓 DWM 合成后的 framebuffer）都拍不到，因为缺陷发生在送显阶段。判别与处置：① 关掉 Chrome「在可用时使用图形加速」后消失；② 同机 Edge 症状减轻但不消失；③ 页面侧可排除——窗口祖先链无 `transform / filter / backdrop-filter / will-change / contain`，几何对齐整设备像素，拖动期间帧间隔稳定无丢帧。修法在系统侧：25H2+ 在 `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` 建 DWORD `DisableOverlays = 1` 并清除旧键，24H2 及更早用 `HKLM\SOFTWARE\Microsoft\Windows\Dwm` 的 `OverlayMinFPS = 0`（或 `OverlayTestMode = 5`），改完重启；浏览器侧保底为关闭图形加速。详见 `.context/STATE.md` 与 `.context/LESSONS.md` L-06。
+
+---
+
+## 3. 安装与配置
+
+### 3.1 引入插件
+在 Koishi 项目配置文件中添加插件：
+
+```yaml
+plugins:
+  patchouli-knowledge:
+    enabled: true
+    channels:
+      - '854365377'          # 内测群号（留空则对所有群生效）
+      - '966138163'          # 内测群号（默认白名单，同样绝对静默）
+    notifyOnSummarized: false # 绝对静默原则（严禁主动往群内发消息）
+    trigger:
+      windowSizeSeconds: 60   # 瞬时滑动窗口 (秒)
+      burstMultiplier: 2.5    # 突发讨论倍率
+      minBurstRate: 6         # 触发突发的最低绝对速率 (条/分)
+      quiescenceSeconds: 300  # 平息静默观察期 (秒)
+      coolingRatioThreshold: 1.1 # 回落到日常基准的判定比率
+      minDiscussionMessages: 12  # 有效沉淀的最少消息条数
+      maxBufferMessages: 500  # 缓冲区最大容纳消息数
+      baselineEwmaAlpha: 0.05 # 基准平滑因子
+    dispatcher:
+      provider: chatluna     # chatluna (继承平台凭据，模型实时下拉) | standalone (直连兼容 API)
+      # --- provider: chatluna ---
+      # model：控制台从 ChatLuna 已有渠道实时下拉；留空 = 继承平台 defaultModel
+      model: null
+      # 此分支不呈现、不校验 baseURL / apiKey，凭据完全由 ChatLuna 平台接管
+      # ChatLuna 角色预设（sydney 等）已彻底移除：系统提示词统一由本插件接管
+      # --- provider: standalone ---
+      # baseURL: https://api.openai.com/v1
+      # apiKey: sk-xxx                  # 必填，role: secret
+      # model: gpt-4o-mini              # 手填模型标识符
+      # responseFormat: json_object     # json_object | structured | text
+      temperature: 0.3
+      maxTokens: 3000
+      # 系统提示词不在这里配置：默认即内置最高品质的帕秋莉专属提示词
+      # 若要自定义，请到悬浮窗设置页「系统提示词」保存（落盘 .patchouli/custom-prompt.txt，重启不丢失）
+      enableAutoTuning: true  # 允许宿主 AIMD 控制器按 qualityScore / discardReason 微调两个物理闸门
+    storage:
+      wikiDir: data/llmwiki  # 相对路径按 Koishi 实例 baseDir 锚定；绝对路径原样使用
+                             # 默认 data/llmwiki → <baseDir>/data/llmwiki
+```
+
+---
+
+## 4. 指令体系（管理员与群查阅）
+
+| 指令 | 作用 | 示例 |
+| :--- | :--- | :--- |
+| `patchouli.status` | 查看当前群的瞬时速率、EWMA 基线、突发倍率、状态机阶段与 AIMD 双闸门（含上次校准时刻） | `patchouli.status` |
+| `patchouli.recent [limit]` | 查阅当前群最近沉淀的馆藏词条列表 | `patchouli.recent 5` |
+| `patchouli.search <关键词>` | 检索包含指定关键词的词条（标题/摘要/标签） | `patchouli.search 架构` |
+| `patchouli.show <id>` | 翻阅指定词条的完整观点碰撞矩阵、共识与群友金句 | `patchouli.show 2026-10-25-ai-debate` |
+| `patchouli.tune <key> <val>` | 【管理员】手动微调该群触发参数并立即落盘 | `patchouli.tune burstMultiplier 3.0` |
+
+---
+
+## 5. 本地开发与测试运行
+
+```bash
+# 依赖安装
+pnpm install
+
+# 严格编译构建
+npm run build
+
+# 执行自动化测试套件（node --test；含四维闭环与 AIMD 用例）
+npm test
+
+# TypeScript 纯类型检查
+npm run typecheck
+```
+
+---
+
+## 6. CDC 上下文导航表 (Context Map)
+
+- L0: `AGENTS.md` (宪法与任务路由)
+- L1: `roadmap.md` & `.context/{DECISIONS,STATE,LESSONS}.md`
+- L2: `src/trigger/README.md` (自适应突发数学原理与状态机)
+- L2: `src/dispatcher/README.md` (Prompt 矩阵与 ChatLuna 调度时序)
+- L2: `src/wiki/README.md` (llmwiki 契约与单行索引规范)
+- L2: `src/plugin/README.md` (Koishi 交互与生命周期)
+- L4: `tests/test-suite.md` (核心行为测试规格)

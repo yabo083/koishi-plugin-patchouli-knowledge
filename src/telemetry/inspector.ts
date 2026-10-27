@@ -1,0 +1,999 @@
+/**
+ * Patchouli Knowledge — 可观测性 AOP 检查器（Telemetry Inspector）
+ *
+ * 设计红线：
+ *  - **零侵入**：不修改触发器 / 调度器 / 主流程的任何一行逻辑，全部通过
+ *    「实例级原地替换（Monkey-Patching on Instance）」织入；
+ *  - **100% 可还原**：每个补丁都记录「是否本就有自有属性」与「替换前的值」，
+ *    `dispose()` 逆序还原——原型方法（含 `private` 方法）一律 `delete` 自有属性回到原型，
+ *    主流程对象在卸载后与从未挂载过遥测完全一致；
+ *  - **绝不拖垮主流程**：所有观测代码包在 `try/catch` 里，异常只累加 `errors` 计数，
+ *    绝不向消息 / 结算 / 调度路径外溢；
+ *  - **高信噪比**：不是「每条消息一条 trace」，而是每条消息只更新闸门与动量（快照可见），
+ *    仅相位迁移、擦肩而过、冷却、结算、调度结果、AIMD 调参才落 trace。
+ *
+ * 织入点与产出：
+ * | 织入点 | 产出 |
+ * | --- | --- |
+ * | `detector.onMessage` | 闸门瞬态向量、动量/RSI、基线账本增减、`NEAR_MISS`（3 分钟频控）、相位变迁 |
+ * | `detector.startBurst` / `detector.enterCooling` | `PHASE_CHANGE` / `COOLING_REARM`（延长倍率、剩余秒数） |
+ * | `detector.finalize` + `detector.invokeHandler` | `SESSION_FINALIZED` / `SESSION_DISCARDED`，并给会话贴附 traceId |
+ * | `dispatcher.dispatch` | `DISPATCH_RESULT`（耗时、质量分、丢弃归因、traceId 连续） |
+ * | `system.applyAimdTuning` | `AIMD_TUNED`（调参前后值、命中分支、硬限幅夹回字段） |
+ * | `detector.baseline.record` / `detector.baseline.decay` | 基线账本精确增量（含衰减） |
+ *
+ * 时间基准：事件时刻一律取触发器**逻辑时间**（最后一条消息的逻辑时刻），
+ * 只有 `durationMs` / `generatedAt` 使用墙钟。
+ */
+
+import { randomUUID } from 'node:crypto';
+
+import type { DiscardReason, DiscussionSession } from '../types';
+import { DISCARD_REASONS } from '../types';
+import type { GroupCadenceState } from '../trigger/detector';
+import { burstThreshold, evaluateWindowEntries } from '../trigger/detector';
+import type { TuningSignal } from '../trigger/tuning';
+import { updateParameters } from '../trigger/tuning';
+import type { PatchouliKnowledgeSystem } from '../plugin/index';
+import { BaselineLedger, MomentumTracker } from './ledger';
+import { RingBuffer } from './ring-buffer';
+import type {
+  ChannelTelemetrySnapshot,
+  GateStatus,
+  TelemetryCounters,
+  TelemetryData,
+  TelemetryEventKind,
+  TelemetrySnapshot,
+  TelemetryTrace,
+} from './types';
+import {
+  createEmptyGate,
+  createEmptyTelemetrySnapshot,
+  createTelemetryCounters,
+  isFiniteNumber,
+  isRecord,
+  NEAR_MISS_COOLDOWN_MS,
+  NEAR_MISS_RATE_RATIO,
+  TELEMETRY_CHANNEL_TRACE_CAPACITY,
+  TELEMETRY_EPSILON,
+  TELEMETRY_TRACE_CAPACITY,
+} from './types';
+
+/** Inspector 的可注入参数（测试用；生产一律走默认值）。 */
+export interface InspectorOptions {
+  /** 墙钟（仅 `generatedAt` 与真实 I/O 耗时使用），默认 `Date.now`。 */
+  now?: () => number;
+  /** 全局 trace 容量，默认 `TELEMETRY_TRACE_CAPACITY`。 */
+  traceCapacity?: number;
+  /** 单频道 trace 容量，默认 `TELEMETRY_CHANNEL_TRACE_CAPACITY`。 */
+  channelTraceCapacity?: number;
+  /** NEAR_MISS 频控窗口（逻辑毫秒），默认 `NEAR_MISS_COOLDOWN_MS`。 */
+  nearMissCooldownMs?: number;
+  /** NEAR_MISS 速率比例，默认 `NEAR_MISS_RATE_RATIO`。 */
+  nearMissRatio?: number;
+}
+
+type AnyFunction = (...args: unknown[]) => unknown;
+
+interface ChannelRuntime {
+  channelId: string;
+  /** 已上报给遥测的相位（用于相位变迁去重）。 */
+  phase: GroupCadenceState['phase'];
+  gate: GateStatus;
+  /** 本轮讨论事件链 ID；进入新突发时重建。 */
+  episodeTraceId: string | null;
+  /** 上次 NEAR_MISS 上报的逻辑时刻（频控）。 */
+  nearMissAt: number | null;
+  momentum: MomentumTracker;
+  ledger: BaselineLedger;
+  traces: RingBuffer<TelemetryTrace>;
+  counters: TelemetryCounters;
+}
+
+/**
+ * 从织入实参中读取频道 ID：`baseline.record/decay` 首参是 channelId 字符串，
+ * 触发器内部方法首参是携带 `channelId` 的状态 / 消息对象。
+ */
+function readChannelId(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (!isRecord(value)) return '';
+  const channelId = value.channelId;
+  return typeof channelId === 'string' ? channelId : '';
+}
+
+function isDiscussionSession(value: unknown): value is DiscussionSession {
+  return isRecord(value) && typeof value.channelId === 'string' && typeof value.sessionId === 'string';
+}
+
+/** 读取实例上的方法（含 TS `private` 方法：`private` 只是编译期约束）。 */
+function readMethod(target: object, name: string): AnyFunction {
+  const holder = target as Record<string, unknown>;
+  const candidate = holder[name];
+  if (typeof candidate !== 'function') {
+    throw new TypeError(`[patchouli/telemetry] 织入点 ${name} 不是可调用方法`);
+  }
+  return candidate as AnyFunction;
+}
+
+/**
+ * 实例级原地替换：写入自有属性遮蔽原型方法，返回的还原器负责恢复。
+ *
+ * 还原语义严格区分两种情形：本就有自有属性（如构造器里赋值的 `handler`）→ 写回旧值；
+ * 只有原型方法 → `delete` 自有属性，实例重新落回原型，`hasOwnProperty` 同步回到 `false`。
+ */
+function replaceMethod(
+  target: object,
+  name: string,
+  factory: (original: AnyFunction) => AnyFunction,
+): () => void {
+  const holder = target as Record<string, unknown>;
+  const hadOwn = Object.prototype.hasOwnProperty.call(holder, name);
+  const previous = holder[name];
+  const original = readMethod(target, name);
+  holder[name] = factory((...args: unknown[]): unknown => original.apply(target, args));
+  return () => {
+    if (hadOwn) {
+      holder[name] = previous;
+    } else {
+      delete holder[name];
+    }
+  };
+}
+
+/**
+ * 可观测性 AOP 检查器。
+ *
+ * 典型用法：
+ * ```ts
+ * const inspector = attachTelemetry(system);   // 等价于 new PatchouliInspector().attachTelemetry(system)
+ * const snapshot = inspector.getTelemetrySnapshot();
+ * system.dispose();                            // → inspector.dispose() → 全部补丁还原
+ * ```
+ */
+export class PatchouliInspector {
+  private readonly clock: () => number;
+  private readonly traceCapacity: number;
+  private readonly channelTraceCapacity: number;
+  private readonly nearMissCooldownMs: number;
+  private readonly nearMissRatio: number;
+  private readonly traces: RingBuffer<TelemetryTrace>;
+  private readonly channels = new Map<string, ChannelRuntime>();
+  /** 会话 → 事件链 traceId（会话交付时贴附，调度器回执据此回填）。 */
+  private sessionTraces = new WeakMap<DiscussionSession, string>();
+  private restores: Array<() => void> = [];
+  private system: PatchouliKnowledgeSystem | null = null;
+  private errorCount = 0;
+  /** `finalize` 嵌套深度与本次结算捕获到的会话（同步调用，单线程即安全）。 */
+  private finalizeDepth = 0;
+  private finalizeSession: DiscussionSession | null = null;
+
+  constructor(options: InspectorOptions = {}) {
+    this.clock = typeof options.now === 'function' ? options.now : (): number => Date.now();
+    const traceCapacity = options.traceCapacity;
+    this.traceCapacity =
+      isFiniteNumber(traceCapacity) && Number.isInteger(traceCapacity) && traceCapacity > 0
+        ? traceCapacity
+        : TELEMETRY_TRACE_CAPACITY;
+    const channelTraceCapacity = options.channelTraceCapacity;
+    this.channelTraceCapacity =
+      isFiniteNumber(channelTraceCapacity) && Number.isInteger(channelTraceCapacity) && channelTraceCapacity > 0
+        ? channelTraceCapacity
+        : TELEMETRY_CHANNEL_TRACE_CAPACITY;
+    const cooldownMs = options.nearMissCooldownMs;
+    this.nearMissCooldownMs =
+      isFiniteNumber(cooldownMs) && cooldownMs > 0 ? cooldownMs : NEAR_MISS_COOLDOWN_MS;
+    const ratio = options.nearMissRatio;
+    this.nearMissRatio = isFiniteNumber(ratio) && ratio > 0 ? ratio : NEAR_MISS_RATE_RATIO;
+    this.traces = new RingBuffer<TelemetryTrace>(this.traceCapacity);
+  }
+
+  /** 已挂载的系统（未挂载时 `null`）。 */
+  get attachedTo(): PatchouliKnowledgeSystem | null {
+    return this.system;
+  }
+
+  /** 遥测自身吞掉的异常次数。 */
+  get errors(): number {
+    return this.errorCount;
+  }
+
+  /**
+   * 把本检查器挂载到系统上（幂等：重复挂载同一系统直接返回自身）。
+   *
+   * 挂载顺序固定：基线账本 → 触发器 → 调度器 → 宿主 AIMD，确保任一织入点内部
+   * 触发的下游调用都已被更外层的补丁覆盖（例如 `finalize` 期间的 `dispatch`）。
+   */
+  attachTelemetry(system: PatchouliKnowledgeSystem): PatchouliInspector {
+    if (this.system === system) {
+      return this;
+    }
+    if (this.system !== null) {
+      this.dispose();
+    }
+    this.system = system;
+    this.installBaselinePatches(system);
+    this.installDetectorPatches(system);
+    this.installDispatcherPatches(system);
+    this.installSystemPatches(system);
+    return this;
+  }
+
+  /**
+   * 100% 还原所有猴子补丁并清空状态（幂等）。
+   *
+   * 逆序还原（后挂的先摘），单个还原器异常不得阻断其余还原。
+   */
+  dispose(): void {
+    for (let index = this.restores.length - 1; index >= 0; index -= 1) {
+      try {
+        this.restores[index]();
+      } catch {
+        this.errorCount += 1;
+      }
+    }
+    this.restores = [];
+    this.finalizeDepth = 0;
+    this.finalizeSession = null;
+    this.channels.clear();
+    this.traces.clear();
+    this.sessionTraces = new WeakMap<DiscussionSession, string>();
+    this.system = null;
+  }
+
+  /**
+   * 读取高信噪比监控快照。
+   *
+   * 纯读：只刷新闸门显示（`detector.getState` 的防御副本），绝不推进状态机、绝不产出 trace。
+   */
+  getTelemetrySnapshot(): TelemetrySnapshot {
+    const system = this.system;
+    if (system === null) {
+      return createEmptyTelemetrySnapshot(this.clock());
+    }
+
+    const channels: ChannelTelemetrySnapshot[] = [];
+    const totals = createTelemetryCounters();
+
+    for (const runtime of [...this.channels.values()].sort((a, b) => a.channelId.localeCompare(b.channelId))) {
+      try {
+        const state = system.detector.getState(runtime.channelId);
+        if (state) {
+          runtime.gate = this.buildGate(state);
+        }
+      } catch {
+        this.errorCount += 1;
+      }
+
+      const reference = runtime.gate.lastMessageTime;
+      channels.push({
+        channelId: runtime.channelId,
+        gate: { ...runtime.gate },
+        momentum: runtime.momentum.snapshot(),
+        baseline: runtime.ledger.snapshot(reference),
+        traces: runtime.traces.toArray(),
+        counters: { ...runtime.counters },
+      });
+      accumulateCounters(totals, runtime.counters);
+    }
+
+    return {
+      attached: true,
+      generatedAt: this.clock(),
+      channels,
+      traces: this.traces.toArray(),
+      totals,
+      errors: this.errorCount,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 织入：基线估算器（精确增量账本）
+  // ---------------------------------------------------------------------------
+
+  private installBaselinePatches(system: PatchouliKnowledgeSystem): void {
+    const baseline = system.detector.baseline;
+
+    this.restores.push(
+      replaceMethod(baseline, 'record', (original) => (...args: unknown[]): unknown => {
+        const channelId = readChannelId(args[0]);
+        const before = channelId.length > 0 ? baseline.getRate(channelId) : 0;
+        const result = original(...args);
+        try {
+          this.observeBaselineSample(channelId, before, result);
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+
+    this.restores.push(
+      replaceMethod(baseline, 'decay', (original) => (...args: unknown[]): unknown => {
+        const channelId = readChannelId(args[0]);
+        const before = channelId.length > 0 ? baseline.getRate(channelId) : 0;
+        const result = original(...args);
+        try {
+          if (channelId.length > 0) {
+            const after = isFiniteNumber(result) ? result : before;
+            const at = baseline.getLastTimestamp(channelId);
+            this.channel(channelId).ledger.recordDecay(at, before, after);
+          }
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+  }
+
+  /** `baseline.record` 回执 → 账本（只统计确实写入 EWMA 的样本）。 */
+  private observeBaselineSample(channelId: string, before: number, observation: unknown): void {
+    if (channelId.length === 0 || !isRecord(observation) || observation.learned !== true) {
+      return;
+    }
+    const after = isFiniteNumber(observation.baselineRate) ? observation.baselineRate : before;
+    const at = isFiniteNumber(observation.timestamp) ? observation.timestamp : this.clock();
+    this.channel(channelId).ledger.recordSample(at, before, after);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 织入：触发器状态机
+  // ---------------------------------------------------------------------------
+
+  private installDetectorPatches(system: PatchouliKnowledgeSystem): void {
+    const detector = system.detector;
+
+    this.restores.push(
+      replaceMethod(detector, 'onMessage', (original) => (...args: unknown[]): unknown => {
+        const channelId = readChannelId(args[0]);
+        if (channelId.length === 0) {
+          return original(...args);
+        }
+
+        let before: GroupCadenceState | undefined;
+        let sampleCountBefore = 0;
+        let baselineBefore = 0;
+        try {
+          before = detector.getState(channelId);
+          sampleCountBefore = detector.baseline.getSampleCount(channelId);
+          baselineBefore = detector.baseline.getRate(channelId);
+        } catch {
+          this.errorCount += 1;
+        }
+
+        const result = original(...args);
+
+        try {
+          this.observeMessage(channelId, before, sampleCountBefore, baselineBefore);
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+
+    this.restores.push(
+      replaceMethod(detector, 'startBurst', (original) => (...args: unknown[]): unknown => {
+        const result = original(...args);
+        try {
+          const channelId = readChannelId(args[0]);
+          if (channelId.length > 0) {
+            this.observePhase(channelId, this.currentGate(channelId), 'startBurst');
+          }
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+
+    this.restores.push(
+      replaceMethod(detector, 'enterCooling', (original) => (...args: unknown[]): unknown => {
+        const result = original(...args);
+        try {
+          const channelId = readChannelId(args[0]);
+          if (channelId.length > 0) {
+            this.observeCooling(channelId);
+          }
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+
+    this.restores.push(
+      replaceMethod(detector, 'finalize', (original) => (...args: unknown[]): unknown => {
+        const channelId = readChannelId(args[0]);
+        if (channelId.length === 0) {
+          return original(...args);
+        }
+        const before = detector.getState(channelId);
+        this.finalizeDepth += 1;
+        this.finalizeSession = null;
+        let failed = false;
+        try {
+          return original(...args);
+        } catch (error) {
+          failed = true;
+          throw error;
+        } finally {
+          this.finalizeDepth -= 1;
+          const session = this.finalizeSession;
+          this.finalizeSession = null;
+          try {
+            if (!failed) {
+              this.observeFinalize(channelId, before, session);
+            }
+          } catch {
+            this.errorCount += 1;
+          }
+        }
+      }),
+    );
+
+    // 会话唯一出口（finalize 与软切片 flushSlice 都走这里）：贴附事件链 traceId。
+    this.restores.push(
+      replaceMethod(detector, 'invokeHandler', (original) => (...args: unknown[]): unknown => {
+        try {
+          const session = args[0];
+          if (isDiscussionSession(session)) {
+            const runtime = this.channel(session.channelId);
+            this.sessionTraces.set(session, this.ensureEpisode(runtime));
+            if (this.finalizeDepth > 0 && this.finalizeSession === null) {
+              this.finalizeSession = session;
+            }
+          }
+        } catch {
+          this.errorCount += 1;
+        }
+        return original(...args);
+      }),
+    );
+  }
+
+  /** 一条消息落定后的完整观测：闸门 → 动量 → 基线拒绝归因 → 擦肩而过 → 相位。 */
+  private observeMessage(
+    channelId: string,
+    before: GroupCadenceState | undefined,
+    sampleCountBefore: number,
+    baselineBefore: number,
+  ): void {
+    const system = this.system;
+    if (system === null) return;
+    const state = system.detector.getState(channelId);
+    if (!state) return;
+
+    const runtime = this.channel(channelId);
+    const gate = this.buildGate(state);
+    // 首条消息前该群尚无状态（`before === undefined`），此时 totalMessages === 1 即代表被处理。
+    const processed =
+      before === undefined ? state.totalMessages === 1 : state.totalMessages === before.totalMessages + 1;
+
+    if (processed) {
+      runtime.counters.observedMessages += 1;
+      runtime.momentum.observe(gate.rate, gate.lastMessageTime);
+      this.classifyBaselineRejection(runtime, state, gate, sampleCountBefore, baselineBefore);
+    }
+
+    runtime.gate = gate;
+    this.observeNearMiss(runtime, gate, processed);
+    this.observePhase(channelId, gate, 'onMessage');
+  }
+
+  /**
+   * 基线账本拒绝归因：样本未能写入 EWMA 时，区分「学习闸门冻结」与「上行滞回」。
+   *
+   * 只在「本条消息真的推进了状态机」且「前后都处于 IDLE」时判定，
+   * 重投消息 / 突发迁移期间的冻结不计入拒绝，避免账本被噪声灌满。
+   */
+  private classifyBaselineRejection(
+    runtime: ChannelRuntime,
+    state: GroupCadenceState,
+    gate: GateStatus,
+    sampleCountBefore: number,
+    baselineBefore: number,
+  ): void {
+    const system = this.system;
+    if (system === null) return;
+    const baseline = system.detector.baseline;
+    if (baseline.getSampleCount(runtime.channelId) !== sampleCountBefore) {
+      return;
+    }
+    if (state.phase !== 'IDLE') {
+      return;
+    }
+    const at = gate.lastMessageTime;
+    if (!baseline.isLearning(runtime.channelId)) {
+      runtime.ledger.recordRejection(at, 'prewarm');
+      return;
+    }
+    const grew = gate.rate > baselineBefore + TELEMETRY_EPSILON;
+    if (!grew) {
+      return;
+    }
+    const withinSlope = gate.rate <= baselineBefore * 1.3 + 0.5 + TELEMETRY_EPSILON;
+    const belowCeiling = gate.rate < state.options.minBurstRate * 0.85;
+    if (!withinSlope || !belowCeiling) {
+      runtime.ledger.recordRejection(at, 'hysteresis');
+    }
+  }
+
+  /** 擦肩而过：IDLE 下速率逼近突发门限但未触发，带 3 分钟（逻辑时间）频控。 */
+  private observeNearMiss(runtime: ChannelRuntime, gate: GateStatus, processed: boolean): void {
+    if (!processed || !gate.nearMiss) {
+      return;
+    }
+    const at = gate.lastMessageTime;
+    if (runtime.nearMissAt !== null && at - runtime.nearMissAt < this.nearMissCooldownMs) {
+      runtime.counters.nearMissSuppressed += 1;
+      return;
+    }
+    runtime.nearMissAt = at;
+    runtime.counters.nearMiss += 1;
+    this.emit(
+      runtime,
+      'NEAR_MISS',
+      at,
+      `擦肩而过：有效速率 ${gate.rate.toFixed(2)} ≥ ${(this.nearMissRatio * gate.threshold).toFixed(2)} ` +
+        `（门限 ${gate.threshold.toFixed(2)}），发言人 ${gate.speakers}，未进入 BURSTING`,
+      {
+        rate: gate.rate,
+        baseline: gate.baseline,
+        threshold: gate.threshold,
+        distance: gate.threshold - gate.rate,
+        speakers: gate.speakers,
+        entropy: gate.entropy,
+        ratio: this.nearMissRatio,
+        cooldownMs: this.nearMissCooldownMs,
+      },
+      gate,
+    );
+  }
+
+  /** 冷却期重装：延长倍率与剩余秒数。 */
+  private observeCooling(channelId: string): void {
+    const system = this.system;
+    if (system === null) return;
+    const state = system.detector.getState(channelId);
+    if (!state) return;
+    const runtime = this.channel(channelId);
+    const gate = this.buildGate(state);
+    runtime.gate = gate;
+
+    const coolingSince = state.coolingSince ?? state.lastMessageTime;
+    const deadline = state.quiescenceDeadline ?? coolingSince;
+    const windowSeconds = Math.max(0, (deadline - coolingSince) / 1000);
+    const remainingSeconds = Math.max(0, (deadline - Math.max(coolingSince, state.lastMessageTime)) / 1000);
+
+    this.emit(
+      runtime,
+      'COOLING_REARM',
+      gate.lastMessageTime,
+      `进入冷却：平息期 ×${state.quiescenceFactor.toFixed(2)}（${windowSeconds.toFixed(0)} 秒），` +
+        `自末条消息起剩余 ${remainingSeconds.toFixed(0)} 秒`,
+      {
+        extendFactor: state.quiescenceFactor,
+        windowSeconds,
+        remainingSeconds,
+        coolingSince,
+        deadline,
+        buffered: state.buffer.length,
+        burstCount: state.burstCount,
+      },
+      gate,
+    );
+
+    this.observePhase(channelId, gate, 'enterCooling');
+  }
+
+  /** 平息结算：交付（`SESSION_FINALIZED`）或判定不足（`SESSION_DISCARDED`）。 */
+  private observeFinalize(
+    channelId: string,
+    before: GroupCadenceState | undefined,
+    session: DiscussionSession | null,
+  ): void {
+    const system = this.system;
+    if (system === null) return;
+    const state = system.detector.getState(channelId);
+    if (!state) return;
+
+    const runtime = this.channel(channelId);
+    const gate = this.buildGate(state);
+    runtime.gate = gate;
+    const at = Math.max(before?.sessionLastMessageTime ?? 0, gate.lastMessageTime);
+
+    if (session !== null) {
+      runtime.counters.sessionsFinalized += 1;
+      this.emit(
+        runtime,
+        'SESSION_FINALIZED',
+        at,
+        `平息结算交付：${session.messages.length} 条发言，峰值 ${session.peakRate.toFixed(2)}/分，` +
+          `共 ${before?.burstCount ?? 0} 波`,
+        {
+          messages: session.messages.length,
+          partial: session.partial === true,
+          peakRate: session.peakRate,
+          durationSeconds: Math.max(0, (session.endTime - session.startTime) / 1000),
+          minDiscussionMessages: state.options.minDiscussionMessages,
+          startTime: session.startTime,
+          endTime: session.endTime,
+        },
+        gate,
+        this.sessionTraces.get(session) ?? null,
+      );
+    } else {
+      const buffered = before?.buffer.length ?? 0;
+      runtime.counters.sessionsDiscarded += 1;
+      this.emit(
+        runtime,
+        'SESSION_DISCARDED',
+        at,
+        `判定不足丢弃：缓冲 ${buffered} 条 < 下限 ${state.options.minDiscussionMessages} 条`,
+        {
+          messages: buffered,
+          minDiscussionMessages: state.options.minDiscussionMessages,
+          peakRate: before?.peakRate ?? 0,
+          burstCount: before?.burstCount ?? 0,
+        },
+        gate,
+      );
+    }
+
+    this.observePhase(channelId, gate, 'finalize');
+  }
+
+  /**
+   * 相位变迁上报（去重）：以「已上报相位」为基准，任一织入点观测到迁移都只落一条 trace。
+   *
+   * 事件链 traceId 的生成规则：从 IDLE / SUMMARIZING 进入 BURSTING 即开启新一轮讨论
+   * （新 traceId）；COOLING → BURSTING 的次级突发沿用同一 ID，保证整轮讨论可串联。
+   */
+  private observePhase(channelId: string, gate: GateStatus, source: string): void {
+    const runtime = this.channel(channelId);
+    const previous = runtime.phase;
+    const next = gate.phase;
+    runtime.gate = gate;
+    if (previous === next) {
+      return;
+    }
+    runtime.phase = next;
+
+    if (next === 'BURSTING' && (previous === 'IDLE' || previous === 'SUMMARIZING')) {
+      runtime.episodeTraceId = randomUUID();
+    }
+    const traceId = this.ensureEpisode(runtime);
+
+    runtime.counters.phaseChanges += 1;
+    this.emit(
+      runtime,
+      'PHASE_CHANGE',
+      gate.lastMessageTime,
+      `${previous} → ${next}（${source}）：速率 ${gate.rate.toFixed(2)}/分，基线 ${gate.baseline.toFixed(2)}/分，` +
+        `门限 ${gate.threshold.toFixed(2)}/分，发言人 ${gate.speakers}，熵率 ${gate.entropy.toFixed(2)}`,
+      {
+        from: previous,
+        to: next,
+        source,
+        rate: gate.rate,
+        baseline: gate.baseline,
+        threshold: gate.threshold,
+        speakers: gate.speakers,
+        entropy: gate.entropy,
+        burstRatio: gate.burstRatio,
+        buffered: gate.buffered,
+      },
+      gate,
+      traceId,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 织入：调度器与宿主 AIMD
+  // ---------------------------------------------------------------------------
+
+  private installDispatcherPatches(system: PatchouliKnowledgeSystem): void {
+    const dispatcher = system.dispatcher;
+    this.restores.push(
+      replaceMethod(dispatcher, 'dispatch', (original) => async (...args: unknown[]): Promise<unknown> => {
+        const session = args[0];
+        if (!isDiscussionSession(session)) {
+          return original(...args);
+        }
+
+        const runtime = this.channel(session.channelId);
+        const traceId = this.sessionTraces.get(session) ?? this.ensureEpisode(runtime);
+        const startedAt = this.clock();
+
+        try {
+          const result = await original(...args);
+          this.recordDispatch(runtime, traceId, session, result, startedAt, null);
+          return result;
+        } catch (error) {
+          this.recordDispatch(runtime, traceId, session, null, startedAt, error);
+          throw error;
+        }
+      }),
+    );
+  }
+
+  /** `dispatcher.dispatch` 回执 → `DISPATCH_RESULT`（traceId 与会话交付事件连续）。 */
+  private recordDispatch(
+    runtime: ChannelRuntime,
+    traceId: string,
+    session: DiscussionSession,
+    result: unknown,
+    startedAt: number,
+    error: unknown,
+  ): void {
+    const durationMs = Math.max(0, this.clock() - startedAt);
+    const gate = runtime.gate;
+    try {
+      const payload = isRecord(result) ? result : undefined;
+      const success = payload?.success === true;
+      const qualityScore = isFiniteNumber(payload?.qualityScore) ? payload.qualityScore : 0;
+      const discardReason = readDiscardReason(payload?.discardReason);
+      const failureReason =
+        typeof payload?.failureReason === 'string' && payload.failureReason.length > 0
+          ? payload.failureReason
+          : null;
+      const errorText =
+        error === null ? null : error instanceof Error ? error.message : String(error);
+      const ok = success && error === null;
+
+      runtime.counters.dispatches += 1;
+      this.emit(
+        runtime,
+        'DISPATCH_RESULT',
+        gate.lastMessageTime,
+        errorText !== null
+          ? `调度异常：${errorText}（耗时 ${durationMs}ms）`
+          : `调度${ok ? '成功' : discardReason !== null ? `判定丢弃 ${discardReason}` : '未产出词条'}` +
+            `（质量分 ${qualityScore.toFixed(2)}，耗时 ${durationMs}ms，${session.messages.length} 条发言）`,
+        {
+          success: ok,
+          qualityScore,
+          discardReason,
+          failureReason: failureReason ?? errorText,
+          durationMs,
+          messages: session.messages.length,
+          partial: session.partial === true,
+          traceId,
+        },
+        gate,
+        traceId,
+      );
+    } catch {
+      this.errorCount += 1;
+    }
+  }
+
+  /**
+   * `applyAimdTuning` 回执 → `AIMD_TUNED`。
+   *
+   * `clamped` 由**同一个纯函数** `updateParameters` 以完全相同入参重放得出：
+   * 调参前后门限取自 `detector.getOptions`，上次校准时刻取自 `getTuningSnapshot().lastUpdated`，
+   * 本次校准时刻取调参后的同一字段（即 `applyAimdTuning` 写入 `tuningClocks` 的值），
+   * 因此重放结果与主流程逐位一致，不存在「第二套限幅口径」。
+   */
+  private installSystemPatches(system: PatchouliKnowledgeSystem): void {
+    this.restores.push(
+      replaceMethod(system, 'applyAimdTuning', (original) => async (...args: unknown[]): Promise<unknown> => {
+        const channelId = readChannelId(args[0]);
+        if (channelId.length === 0) {
+          return original(...args);
+        }
+
+        const before = system.detector.getOptions(channelId);
+        const lastBefore = system.getTuningSnapshot(channelId).lastUpdated;
+        const result = await original(...args);
+        try {
+          this.recordTuning(system, channelId, before, lastBefore, args[1]);
+        } catch {
+          this.errorCount += 1;
+        }
+        return result;
+      }),
+    );
+  }
+
+  private recordTuning(
+    system: PatchouliKnowledgeSystem,
+    channelId: string,
+    before: { minBurstRate: number; minDiscussionMessages: number },
+    lastBefore: number | null,
+    rawSignal: unknown,
+  ): void {
+    const lastAfter = system.getTuningSnapshot(channelId).lastUpdated;
+    const after = system.detector.getOptions(channelId);
+    // 未真正进入控制器（自动调参关闭 / 提前返回）：不落 trace，避免噪声。
+    if (lastAfter === null || lastAfter === lastBefore) {
+      return;
+    }
+
+    const replay = updateParameters(
+      {
+        minBurstRate: before.minBurstRate,
+        minDiscussionMessages: before.minDiscussionMessages,
+        lastUpdated: lastBefore ?? undefined,
+      },
+      readTuningSignal(rawSignal),
+      system.config.trigger,
+      lastAfter,
+    );
+
+    const runtime = this.channel(channelId);
+    runtime.counters.aimdTunes += 1;
+    this.emit(
+      runtime,
+      'AIMD_TUNED',
+      runtime.gate.lastMessageTime,
+      `AIMD ${replay.action}：minBurstRate ${before.minBurstRate} → ${after.minBurstRate}，` +
+        `minDiscussionMessages ${before.minDiscussionMessages} → ${after.minDiscussionMessages}` +
+        `（衰减 ×${replay.decayFactor.toFixed(3)}` +
+        (replay.clamped.length > 0 ? `，触及物理边界: ${replay.clamped.join(', ')}` : '') +
+        '）',
+      {
+        action: replay.action,
+        decayFactor: replay.decayFactor,
+        clamped: replay.clamped.join(','),
+        clampedCount: replay.clamped.length,
+        beforeMinBurstRate: before.minBurstRate,
+        afterMinBurstRate: after.minBurstRate,
+        beforeMinDiscussionMessages: before.minDiscussionMessages,
+        afterMinDiscussionMessages: after.minDiscussionMessages,
+        lastUpdated: lastAfter,
+      },
+      runtime.gate,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 内部：闸门构造 / trace 写入 / 通道运行时
+  // ---------------------------------------------------------------------------
+
+  /** 以「最后一条消息的逻辑时刻」为锚点构造闸门瞬态向量（与触发器判据同口径）。 */
+  private buildGate(state: GroupCadenceState): GateStatus {
+    const system = this.system;
+    const options = state.options;
+    const baseline = system === null ? 0 : system.detector.baseline.getRate(state.channelId);
+    const threshold = burstThreshold(options, baseline);
+    const anchor = state.lastMessageTime;
+    const evaluation = evaluateWindowEntries(state.window, options.windowSizeSeconds, anchor);
+    const rate = evaluation.effectiveRate;
+    const nearMiss =
+      state.phase === 'IDLE' &&
+      threshold > 0 &&
+      rate >= this.nearMissRatio * threshold &&
+      evaluation.uniqueSpeakers >= 2;
+
+    return {
+      phase: state.phase,
+      rate,
+      baseline,
+      threshold,
+      burstRatio: rate / Math.max(baseline, 0.1),
+      speakers: evaluation.uniqueSpeakers,
+      entropy: evaluation.entropyRatio,
+      nearMiss,
+      buffered: state.buffer.length,
+      lastMessageTime: anchor,
+    };
+  }
+
+  /** 读取某群当前闸门（优先实时读取，绝不推进状态机）。 */
+  private currentGate(channelId: string): GateStatus {
+    const system = this.system;
+    if (system === null) {
+      return createEmptyGate();
+    }
+    const state = system.detector.getState(channelId);
+    if (!state) {
+      return this.channel(channelId).gate;
+    }
+    const gate = this.buildGate(state);
+    this.channel(channelId).gate = gate;
+    return gate;
+  }
+
+  private ensureEpisode(runtime: ChannelRuntime): string {
+    if (runtime.episodeTraceId === null) {
+      runtime.episodeTraceId = randomUUID();
+    }
+    return runtime.episodeTraceId;
+  }
+
+  private channel(channelId: string): ChannelRuntime {
+    const existing = this.channels.get(channelId);
+    if (existing) {
+      return existing;
+    }
+    const runtime: ChannelRuntime = {
+      channelId,
+      phase: 'IDLE',
+      gate: createEmptyGate(),
+      episodeTraceId: null,
+      nearMissAt: null,
+      momentum: new MomentumTracker(),
+      ledger: new BaselineLedger(channelId),
+      traces: new RingBuffer<TelemetryTrace>(this.channelTraceCapacity),
+      counters: createTelemetryCounters(),
+    };
+    this.channels.set(channelId, runtime);
+    return runtime;
+  }
+
+  private emit(
+    runtime: ChannelRuntime,
+    kind: TelemetryEventKind,
+    at: number,
+    detail: string,
+    data: TelemetryData,
+    gate: GateStatus,
+    traceId: string | null = null,
+  ): TelemetryTrace {
+    const trace: TelemetryTrace = {
+      eventId: randomUUID(),
+      traceId: traceId ?? runtime.episodeTraceId ?? randomUUID(),
+      kind,
+      channelId: runtime.channelId,
+      at: isFiniteNumber(at) && at > 0 ? at : this.clock(),
+      detail,
+      gate: { ...gate },
+      data,
+    };
+    runtime.traces.push(trace);
+    this.traces.push(trace);
+    runtime.counters.traces += 1;
+    return trace;
+  }
+}
+
+function accumulateCounters(target: TelemetryCounters, source: TelemetryCounters): void {
+  target.observedMessages += source.observedMessages;
+  target.traces += source.traces;
+  target.nearMiss += source.nearMiss;
+  target.nearMissSuppressed += source.nearMissSuppressed;
+  target.phaseChanges += source.phaseChanges;
+  target.sessionsFinalized += source.sessionsFinalized;
+  target.sessionsDiscarded += source.sessionsDiscarded;
+  target.dispatches += source.dispatches;
+  target.aimdTunes += source.aimdTunes;
+}
+
+function readDiscardReason(value: unknown): DiscardReason | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const matched = DISCARD_REASONS.find((reason) => reason === value);
+  return matched ?? null;
+}
+
+function readTuningSignal(value: unknown): TuningSignal | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const signal: TuningSignal = {};
+  if (value.shouldDiscard === true) {
+    signal.shouldDiscard = true;
+  }
+  const reason = readDiscardReason(value.discardReason);
+  if (reason !== null) {
+    signal.discardReason = reason;
+  }
+  if (isFiniteNumber(value.qualityScore)) {
+    signal.qualityScore = value.qualityScore;
+  }
+  return signal;
+}
+
+/**
+ * 挂载可观测性检查器到系统（`new PatchouliInspector(options).attachTelemetry(system)` 的语法糖）。
+ */
+export function attachTelemetry(
+  system: PatchouliKnowledgeSystem,
+  options: InspectorOptions = {},
+): PatchouliInspector {
+  return new PatchouliInspector(options).attachTelemetry(system);
+}

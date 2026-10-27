@@ -1,0 +1,389 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  ModelDispatcher,
+  isNoiseMessage,
+  filterNoiseMessages,
+} from '../lib/index.js';
+
+test('DISPATCH-01: 噪声消息清洗机制', () => {
+  assert.equal(isNoiseMessage(''), true);
+  assert.equal(isNoiseMessage('   '), true);
+  assert.equal(isNoiseMessage('[CQ:face,id=123]'), true);
+  assert.equal(isNoiseMessage('签到'), true);
+  assert.equal(isNoiseMessage('+1'), true);
+  assert.equal(isNoiseMessage('确实'), true);
+  assert.equal(isNoiseMessage('哈哈哈哈哈'), true);
+
+  // 正常观点不应被过滤
+  assert.equal(isNoiseMessage('我认为这个方案在分布式场景下会导致一致性问题'), false);
+  assert.equal(isNoiseMessage('对比 Redis 与 RocksDB 的性能差异，我们需要考虑内存水位'), false);
+
+  const raw = [
+    { id: '1', channelId: 'c', userId: 'u1', userName: 'A', content: '打卡', timestamp: 1 },
+    { id: '2', channelId: 'c', userId: 'u2', userName: 'B', content: '我认为 Rust 所有权模型是核心优势', timestamp: 2 },
+    { id: '3', channelId: 'c', userId: 'u3', userName: 'C', content: '+1', timestamp: 3 },
+    { id: '4', channelId: 'c', userId: 'u1', userName: 'A', content: '但 Rust 编译期开销和心智负担也是事实', timestamp: 4 },
+  ];
+
+  const filtered = filterNoiseMessages(raw);
+  assert.equal(filtered.length, 2);
+  assert.equal(filtered[0].content.includes('Rust 所有权'), true);
+  assert.equal(filtered[1].content.includes('心智负担'), true);
+});
+
+test('DISPATCH-02: 调度器解析与 Mock 模型应答提炼', async () => {
+  const mockApiResponse = {
+    id: 'chatcmpl-test-123',
+    choices: [
+      {
+        message: {
+          role: 'assistant',
+          content: JSON.stringify({
+            shouldDiscard: false,
+            title: 'Rust 与 Go 后端工程选型之辩',
+            summary: '群友深入讨论了高并发服务在 Rust 与 Go 之间的权衡取舍。',
+            background: '讨论源于某项目由 Go 重构为 Rust 后的性能复盘。',
+            status: 'verified',
+            tags: ['Rust', 'Golang', '架构选型'],
+            participants: ['群友A', '群友B', '群友C'],
+            debateMatrix: [
+              {
+                viewpoint: '网络 IO 密集型服务 Go 已经足够优秀，DX 远胜 Rust',
+                proponents: ['群友A'],
+                opponents: ['群友B'],
+                arguments: ['GC 停顿已经优化到亚毫秒级', '开发效率与生态组件成熟'],
+                counterArguments: ['极端高并发下堆内存占用偏高'],
+              },
+              {
+                viewpoint: '零成本抽象与强生命周期检查消除了长尾故障',
+                proponents: ['群友B'],
+                opponents: ['群友C'],
+                arguments: ['无 GC 带来极致稳定的 P99 延迟表现'],
+              },
+            ],
+            consensus: ['业务快速迭代优先 Go，核心基建与极限吞吐场景优先 Rust'],
+            openQuestions: ['在小团队中培养 Rust 工程师的学习曲线成本'],
+            keyQuotes: [
+              { author: '群友B', quote: '编译器的严格是对生产环境最大的善意。' },
+            ],
+            discardReason: null,
+            qualityScore: 0.86,
+            // 历史遗留字段：模型若仍返回，调度器必须忽略且不透传
+            parameterFeedback: { burstMultiplier: 2.8, quiescenceSeconds: 240 },
+          }),
+        },
+      },
+    ],
+    usage: { total_tokens: 1540 },
+  };
+
+  // 注入 Mock fetch
+  const mockFetch = async (url, init) => {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => mockApiResponse,
+      text: async () => JSON.stringify(mockApiResponse),
+    };
+  };
+
+  const dispatcher = new ModelDispatcher(
+    {
+      apiKey: 'test-key',
+      model: 'gpt-4o-mini',
+    },
+    { fetch: mockFetch }
+  );
+
+  const mockSession = {
+    sessionId: 'session-rust-go',
+    channelId: 'qq-group-tech',
+    startTime: 1700000000000,
+    endTime: 1700000600000,
+    messages: [
+      { id: 'm1', channelId: 'c', userId: 'u1', userName: 'A', content: 'Go GC 停顿已经很低了', timestamp: 1 },
+      { id: 'm2', channelId: 'c', userId: 'u2', userName: 'B', content: '编译器的严格是对生产环境最大的善意。', timestamp: 2 },
+    ],
+    peakRate: 15.0,
+    triggerReason: '突发',
+  };
+
+  const result = await dispatcher.dispatch(mockSession);
+
+  assert.equal(result.success, true);
+  assert.ok(result.entry);
+  assert.equal(result.entry.title, 'Rust 与 Go 后端工程选型之辩');
+  assert.equal(result.entry.debateMatrix.length, 2);
+  assert.deepEqual(result.entry.debateMatrix[0].opponents, ['群友B']);
+  assert.deepEqual(result.entry.debateMatrix[1].opponents, ['群友C']);
+  assert.equal(result.entry.debateMatrix[1].counterArguments, undefined);
+  // 模型名单与会话事实合并去重，保证发言人完整
+  assert.deepEqual(result.entry.participants, ['群友A', '群友B', '群友C', 'A', 'B']);
+  assert.equal(result.entry.metadata.participantCount, 5);
+  assert.equal(result.entry.keyQuotes[0].author, '群友B');
+  assert.equal(result.qualityScore, 0.86);
+  assert.equal(result.discardReason, null);
+  assert.equal('parameterFeedback' in result, false, '历史字段必须被忽略且不再透传');
+  assert.equal('failureReason' in result, false);
+});
+
+test('DISPATCH-03: Markdown 降级解析保留参与者与反驳方名单', async () => {
+  const { parseMarkdownAnalysis, buildWikiEntry } = await import('../lib/index.js');
+
+  const markdown = [
+    '## 摘要',
+    '群友围绕 Rust 与 Go 的工程权衡展开讨论。',
+    '## 参与者',
+    '- 群友A、群友B',
+    '- Yellow D',
+    '## 观点碰撞矩阵',
+    '### 观点一：Rust 更适合核心基建',
+    '- 支持者：群友A',
+    '- 质疑者：Yellow D',
+    '- 论据：无 GC 带来稳定的尾延迟表现',
+    '- 反驳：编译期成本与团队学习曲线偏高',
+    '## 知识密度评分',
+    '0.72',
+    '## 舍弃归因',
+    '- 不适用',
+  ].join('\n');
+
+  const payload = parseMarkdownAnalysis(markdown);
+  assert.ok(payload, 'Markdown 结构必须被识别');
+  assert.equal(payload.qualityScore, 0.72, 'Markdown 降级也要读出知识密度评分');
+  assert.equal('parameterFeedback' in payload, false);
+  assert.deepEqual(payload.participants, ['群友A', '群友B', 'Yellow D']);
+  assert.equal(payload.debateMatrix.length, 1);
+  assert.deepEqual(payload.debateMatrix[0].opponents, ['Yellow D']);
+  assert.deepEqual(payload.debateMatrix[0].counterArguments, ['编译期成本与团队学习曲线偏高']);
+
+  const entry = buildWikiEntry(payload, {
+    session: {
+      sessionId: 's-md',
+      channelId: 'qq-group-tech',
+      startTime: 0,
+      endTime: 60_000,
+      messages: [
+        { id: '1', channelId: 'c', userId: 'u1', userName: '群友A', content: 'Rust 尾延迟更稳', timestamp: 1 },
+      ],
+      peakRate: 4,
+      triggerReason: '突发',
+    },
+    now: Date.UTC(2026, 9, 25, 12, 0, 0),
+  });
+  assert.ok(entry);
+  assert.equal(entry.debateMatrix[0].opponents[0], 'Yellow D');
+  assert.deepEqual(entry.participants, ['群友A', '群友B', 'Yellow D']);
+});
+
+test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与自动降级', async () => {
+  const session = {
+    sessionId: 's-format',
+    channelId: 'qq-group-tech',
+    startTime: 0,
+    endTime: 60_000,
+    messages: [
+      { id: '1', channelId: 'c', userId: 'u1', userName: 'A', content: '我认为结构化输出更稳定', timestamp: 1 },
+      { id: '2', channelId: 'c', userId: 'u2', userName: 'B', content: '但兼容端点未必支持 json_schema', timestamp: 2 },
+    ],
+    peakRate: 3,
+    triggerReason: '突发',
+  };
+
+  const payload = {
+    shouldDiscard: false,
+    title: '结构化响应协议之辩',
+    summary: '群友讨论了 JSON 模式与结构化输出的兼容性。',
+    participants: ['A', 'B'],
+  };
+
+  const makeFetch = (bodies) => async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
+        usage: { total_tokens: 10 },
+      }),
+      text: async () => '',
+    };
+  };
+
+  const jsonBodies = [];
+  const jsonDispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'json_object' },
+    { fetch: makeFetch(jsonBodies) },
+  );
+  assert.equal((await jsonDispatcher.dispatch(session)).success, true);
+  assert.deepEqual(jsonBodies[0].response_format, { type: 'json_object' });
+
+  const structuredBodies = [];
+  const structuredDispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'structured' },
+    { fetch: makeFetch(structuredBodies) },
+  );
+  assert.equal((await structuredDispatcher.dispatch(session)).success, true);
+  const structuredFormat = structuredBodies[0].response_format;
+  assert.equal(structuredFormat.type, 'json_schema');
+  assert.equal(structuredFormat.json_schema.strict, true);
+  assert.ok(structuredFormat.json_schema.schema.required.includes('participants'));
+  assert.ok(structuredFormat.json_schema.schema.required.includes('qualityScore'));
+  assert.equal(structuredFormat.json_schema.schema.required.includes('parameterFeedback'), false);
+  assert.equal(structuredFormat.json_schema.schema.properties.parameterFeedback, undefined);
+  assert.equal(structuredFormat.json_schema.schema.properties.qualityScore.minimum, 0);
+  assert.equal(structuredFormat.json_schema.schema.properties.qualityScore.maximum, 1);
+  assert.deepEqual(structuredFormat.json_schema.schema.properties.discardReason.enum, [
+    'NOISE_SPAM',
+    'LOW_DENSITY',
+    'FRAGMENTED',
+    null,
+  ]);
+  assert.ok(structuredFormat.json_schema.schema.properties.debateMatrix.items.required.includes('opponents'));
+
+  const textBodies = [];
+  const textDispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'text' },
+    { fetch: makeFetch(textBodies) },
+  );
+  assert.equal((await textDispatcher.dispatch(session)).success, true);
+  assert.equal('response_format' in textBodies[0], false);
+
+  // 端点拒绝 response_format 时自动降级为纯文本重试
+  const downgradeBodies = [];
+  let call = 0;
+  const downgradeFetch = async (_url, init) => {
+    downgradeBodies.push(JSON.parse(init.body));
+    call += 1;
+    if (call === 1) {
+      return { ok: false, status: 400, json: async () => ({}), text: async () => 'response_format is not supported' };
+    }
+    return makeFetch(downgradeBodies.slice(0, 0))(_url, init).then((res) => ({
+      ...res,
+      json: async () => ({
+        choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
+        usage: { total_tokens: 10 },
+      }),
+    }));
+  };
+  const downgradeDispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'json_object' },
+    { fetch: downgradeFetch },
+  );
+  const result = await downgradeDispatcher.dispatch(session);
+  assert.equal(result.success, true);
+  assert.equal(downgradeBodies.length, 2);
+  assert.equal('response_format' in downgradeBodies[1], false);
+});
+
+test('DISPATCH-05: 自评信号归一化、舍弃路径与运行时失败可区分', async () => {
+  const { normalizeDiscardReason, normalizeQualityScore } = await import('../lib/index.js');
+
+  assert.equal(normalizeDiscardReason('复读刷屏发癫'), 'NOISE_SPAM');
+  assert.equal(normalizeDiscardReason('全场都是无意义噪声'), 'NOISE_SPAM');
+  assert.equal(normalizeDiscardReason('话题刚起就被打断，碎片化'), 'FRAGMENTED');
+  assert.equal(normalizeDiscardReason('日常闲聊，知识密度太低'), 'LOW_DENSITY');
+  assert.equal(normalizeDiscardReason(undefined), 'LOW_DENSITY');
+  assert.equal(normalizeQualityScore('0.82'), 0.82);
+  assert.equal(normalizeQualityScore(85), 0.85);
+  assert.equal(normalizeQualityScore(1.4), 1, '越界评分夹到 1');
+  assert.equal(normalizeQualityScore(-0.3), 0, '负分夹到 0');
+  assert.equal(normalizeQualityScore('无评分'), undefined);
+
+  const session = {
+    sessionId: 's-eval',
+    channelId: 'qq-group-tech',
+    startTime: 0,
+    endTime: 60_000,
+    messages: [
+      { id: '1', channelId: 'c', userId: 'u1', userName: 'A', content: '这场讨论没有形成任何论据', timestamp: 1 },
+      { id: '2', channelId: 'c', userId: 'u2', userName: 'B', content: '只是随便聊聊今天的天气', timestamp: 2 },
+    ],
+    peakRate: 3,
+    triggerReason: '突发',
+  };
+
+  const makeDispatcher = (payload) =>
+    new ModelDispatcher(
+      { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+      {
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
+            usage: { total_tokens: 7 },
+          }),
+          text: async () => '',
+        }),
+      },
+    );
+
+  const discarded = await makeDispatcher({
+    shouldDiscard: true,
+    discardReason: '话题碎片化，被打断太早',
+    qualityScore: 0.1,
+  }).dispatch(session);
+  assert.equal(discarded.success, false);
+  assert.equal(discarded.discardReason, 'FRAGMENTED');
+  assert.equal(discarded.qualityScore, 0.1);
+  assert.equal('failureReason' in discarded, false, '模型舍弃不是运行时失败');
+  assert.equal(discarded.tokensUsed, 7);
+
+  const empty = await makeDispatcher({}).dispatch({ ...session, messages: [] });
+  assert.equal(empty.success, false);
+  assert.equal(empty.discardReason, null);
+  assert.equal(empty.qualityScore, 0);
+  assert.ok(empty.failureReason.includes('会话为空'));
+
+  const failing = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+    {
+      fetch: async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({}),
+        text: async () => 'unauthorized',
+      }),
+    },
+  );
+  const failed = await failing.dispatch(session);
+  assert.equal(failed.success, false);
+  assert.equal(failed.discardReason, null);
+  assert.equal(failed.qualityScore, 0);
+  assert.ok(failed.failureReason.startsWith('模型调度失败'));
+});
+
+test('DISPATCH-06: Prompt 矩阵彻底移除参数反馈并声明自评契约', async () => {
+  const {
+    MODEL_OUTPUT_JSON_SCHEMA,
+    MODEL_OUTPUT_SKELETON,
+    PATCHOULI_SYSTEM_PROMPT: fullPrompt,
+    PATCHOULI_SYSTEM_PROMPT_CONCISE: concisePrompt,
+  } = await import('../lib/index.js');
+
+  for (const prompt of [fullPrompt, concisePrompt]) {
+    assert.equal(prompt.includes('parameterFeedback'), false, '参数反馈字段必须彻底移除');
+    assert.equal(prompt.includes('cadenceReview'), false, '节奏观察长文本一并移除');
+    assert.equal(prompt.includes('minBurstRate'), false, '不得向模型暴露物理门限');
+    assert.equal(prompt.includes('burstMultiplier'), false, '不得向模型暴露触发倍率');
+    assert.ok(prompt.includes('qualityScore'));
+    assert.ok(prompt.includes('NOISE_SPAM'));
+    assert.ok(prompt.includes('LOW_DENSITY'));
+    assert.ok(prompt.includes('FRAGMENTED'));
+  }
+
+  assert.equal(MODEL_OUTPUT_SKELETON.includes('parameterFeedback'), false);
+  assert.ok(MODEL_OUTPUT_SKELETON.includes('"qualityScore": 0.86'));
+  assert.ok(MODEL_OUTPUT_SKELETON.includes('"discardReason": null'));
+  assert.ok(MODEL_OUTPUT_JSON_SCHEMA.required.includes('qualityScore'));
+  assert.equal(MODEL_OUTPUT_JSON_SCHEMA.properties.parameterFeedback, undefined);
+  assert.deepEqual(MODEL_OUTPUT_JSON_SCHEMA.properties.discardReason.enum, [
+    'NOISE_SPAM',
+    'LOW_DENSITY',
+    'FRAGMENTED',
+    null,
+  ]);
+});

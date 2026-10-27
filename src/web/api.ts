@@ -1,0 +1,938 @@
+import { promises as fs } from 'node:fs';
+import * as nodePath from 'node:path';
+import type { Context } from 'koishi';
+import type { PatchouliKnowledgeSystem } from '../plugin/index';
+import type { DispatcherConfig, LatestMessage, RichMessageElement, TuningSnapshot, TrafficSeries, TriggerOptions, WikiEntry } from '../types';
+import { LATEST_ENTRIES_LIMIT, MEDIA_PROXY_SEGMENT, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../types';
+import {
+  PATCHOULI_SYSTEM_PROMPT,
+  PATCHOULI_SYSTEM_PROMPT_CONCISE,
+  resolveSystemPrompt,
+} from '../dispatcher/prompts';
+import type { WikiEntryRecord } from '../wiki/storage';
+import { persistCustomPrompt } from '../plugin/custom-prompt';
+import {
+  DEFAULT_TUNING_PARAMETERS,
+  HIGH_QUALITY_THRESHOLD,
+  TUNING_DECAY_FACTOR,
+  TUNING_LIMITS,
+} from '../trigger/tuning';
+import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-message';
+import { createEmptyTelemetrySnapshot } from '../telemetry/types';
+import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
+import { renderLibraryHtml } from './ui';
+import { renderTacticalDockComponent } from './tactical-dock';
+export { renderLibraryHtml, renderTacticalDockComponent };
+
+type RouteHandler = (ctx: KoishiKoaContext) => Promise<void> | void;
+
+interface KoishiRouter {
+  get(path: string, handler: RouteHandler): void;
+  post(path: string, handler: RouteHandler): void;
+  /** Koa Router 动词；旧宿主 / 测试替身可能只提供 get + post，注册时按能力探测。 */
+  put?(path: string, handler: RouteHandler): void;
+  delete?(path: string, handler: RouteHandler): void;
+}
+
+interface KoishiKoaContext {
+  params: Record<string, string>;
+  query: Record<string, string | string[] | undefined>;
+  headers?: Record<string, string | string[] | undefined>;
+  request: {
+    body?: unknown;
+    headers?: Record<string, string | string[] | undefined>;
+  };
+  req?: {
+    headers?: Record<string, string | string[] | undefined>;
+    once?(event: string, listener: () => void): void;
+    on?(event: string, listener: () => void): void;
+  };
+  res?: { once?(event: string, listener: () => void): void; on?(event: string, listener: () => void): void };
+  status: number;
+  body: unknown;
+  type?: string;
+  set(name: string, val: string): void;
+}
+
+/** `registerWebUi` 的宿主注入项（测试与自定义代理用）。 */
+export interface WebUiOptions {
+  /** 媒体代理的上游抓取实现；缺省走 `node:http(s)` + 固定 IP。 */
+  mediaFetch?: MediaFetchLike;
+  /** 媒体代理的 DNS 解析实现；缺省 `dns.lookup`（每个解析结果都会做公网校验）。 */
+  mediaLookup?: (hostname: string) => Promise<readonly { address: string; family: number }[]>;
+}
+
+interface ParsedDebatePoint {
+  viewpoint: string;
+  proponents: string[];
+  opponents: string[];
+  arguments: string[];
+  counterArguments: string[];
+}
+
+const MATRIX_HEADING = /观点碰撞|碰撞矩阵|观点矩阵|debate\s*matrix/iu;
+const MATRIX_SUBHEADING = /论据细分|细分/iu;
+const SUPPORTER_LINE = /^[-*]\s*\*\*(?:提出\/支持者|支持者|提出者|主张者|阵营)\*\*\s*[:：]\s*(.*)$/u;
+const ARGUMENT_LINE = /^[-*]\s*\*\*(?:核心论据|主要论据|论据|论证)\*\*\s*[:：]\s*$/u;
+const COUNTER_LINE = /^[-*]\s*\*\*(?:质疑\/反驳|反驳\/质疑|反驳|质疑)\*\*\s*(?:\(质疑者\s*[:：]\s*(.*?)\))?\s*[:：]\s*$/u;
+
+function splitNames(raw: string): string[] {
+  return raw
+    .replace(/\[\[|\]\]/gu, '')
+    .split(/[,，、/]/u)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+/**
+ * 解析词条 Markdown 的「观点碰撞矩阵」。
+ *
+ * 兼容 `WikiEngine.renderEntryMarkdown` 现行产物（`#### N. 观点` + `**支持者**` /
+ * `**核心论据**` / `**质疑/反驳** (质疑者: X)`）与旧版 `### 观点` 小节。
+ */
+function parseMarkdownDebateMatrix(content: string): ParsedDebatePoint[] {
+  const points: ParsedDebatePoint[] = [];
+  const lines = content.split('\n');
+  let inMatrix = false;
+  let current: ParsedDebatePoint | undefined;
+  let section: 'arg' | 'counter' | 'none' = 'none';
+
+  const pushCurrent = (): void => {
+    if (current && (current.viewpoint || current.arguments.length > 0 || current.counterArguments.length > 0)) {
+      points.push(current);
+    }
+    current = undefined;
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const heading = /^(#{2,6})\s+(.+?)\s*$/u.exec(trimmed);
+    if (heading) {
+      const level = heading[1].length;
+      const text = heading[2];
+      if (level === 2) {
+        pushCurrent();
+        inMatrix = MATRIX_HEADING.test(text);
+        section = 'none';
+        continue;
+      }
+      if (!inMatrix) continue;
+      if (MATRIX_SUBHEADING.test(text)) {
+        pushCurrent();
+        section = 'none';
+        continue;
+      }
+      // `#### 1. 观点`（现行）或 `### 观点：...`（旧版）
+      pushCurrent();
+      const viewpoint = text
+        .replace(/^\d+[.)]\s*/u, '')
+        .replace(/^(?:观点|立场|阵营)\s*[一二三四五六七八九十\d]*\s*[:：]\s*/u, '')
+        .trim();
+      current = { viewpoint, proponents: [], opponents: [], arguments: [], counterArguments: [] };
+      section = 'none';
+      continue;
+    }
+    if (!inMatrix) continue;
+    if (!current) {
+      if (!trimmed || trimmed.startsWith('|') || /^[:\-\s|]+$/u.test(trimmed)) continue;
+      continue;
+    }
+
+    const supporters = SUPPORTER_LINE.exec(trimmed);
+    if (supporters) {
+      current.proponents.push(...splitNames(supporters[1]));
+      section = 'none';
+      continue;
+    }
+    if (ARGUMENT_LINE.test(trimmed)) {
+      section = 'arg';
+      continue;
+    }
+    const counter = COUNTER_LINE.exec(trimmed);
+    if (counter) {
+      if (counter[1]) current.opponents.push(...splitNames(counter[1]));
+      section = 'counter';
+      continue;
+    }
+    const bullet = /^[-*]\s+(.+)$/u.exec(trimmed);
+    if (bullet && (trimmed.startsWith('  ') || /^\s{2,}[-*]/u.test(line))) {
+      const body = bullet[1].trim();
+      if (section === 'arg') current.arguments.push(body);
+      else if (section === 'counter') current.counterArguments.push(body);
+    }
+  }
+  pushCurrent();
+  return points;
+}
+
+/** 从词条头部 `Participants: [[A]], [[B]]` 行解析发言人名单。 */
+function parseMarkdownParticipants(content: string): string[] {
+  const matched = /^\s*Participants\s*[:：]\s*(.+)$/imu.exec(content);
+  if (!matched) return [];
+  const raw = matched[1].trim();
+  if (!raw || raw.startsWith('_（')) return [];
+  return splitNames(raw);
+}
+
+function parseMarkdownBulletSection(content: string, heading: string): string[] {
+  const lines = content.split('\n');
+  const results: string[] = [];
+  let inSection = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('## ') && trimmed.includes(heading)) {
+      inSection = true;
+      continue;
+    }
+    if (inSection) {
+      if (trimmed.startsWith('## ')) break;
+      const bullet = /^(?:[-*+]|\d+[.)])\s+(.+)$/u.exec(trimmed);
+      if (bullet && !bullet[1].startsWith('_（')) {
+        results.push(bullet[1].trim());
+      }
+    }
+  }
+  return results;
+}
+
+function parseMarkdownQuotes(content: string): Array<{ author: string; quote: string }> {
+  const lines = content.split('\n');
+  const quotes: Array<{ author: string; quote: string }> = [];
+  let inSection = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('## ') && trimmed.includes('金句')) {
+      inSection = true;
+      continue;
+    }
+    if (inSection) {
+      if (trimmed.startsWith('## ')) break;
+      // > **群友**：原话
+      if (trimmed.startsWith('> **') && trimmed.includes('**：')) {
+        const match = /^>\s*\*\*(.*?)\*\*[:：](.*)$/.exec(trimmed);
+        if (match) {
+          quotes.push({ author: match[1].trim(), quote: match[2].trim() });
+        }
+      }
+    }
+  }
+  return quotes;
+}
+
+/**
+ * 把缓存中的最新消息转成**浏览器可直接消费**的副本。
+ *
+ * 元素里的媒体字段按「能直链就直链」改写：
+ *   - 公网 https → 原样保留（前端 `<img src>` / `<video src>` 直接用真实公共 URL）；
+ *   - http（https 页面会被混合内容策略拦截）→ 改写为同源 `<basePath>/api/media/<opaqueId>`，
+ *     opaqueId 必须已由本缓存消息登记，未登记则丢弃该字段（绝不伪造地址）。
+ * 每次调用都重新构造元素对象，响应体被外部篡改也不会污染缓存。
+ */
+export function toBrowserLatestMessage(
+  system: PatchouliKnowledgeSystem,
+  channelId: string,
+  basePath: string,
+): LatestMessage | null {
+  const latest = system.getLatestMessage(channelId);
+  if (!latest) return null;
+  const mediaBase = `${basePath}/${MEDIA_PROXY_SEGMENT}`;
+  const elements: RichMessageElement[] = mapElementMediaUrls(latest.elements, (url) => {
+    if (!isProxyRequiredMediaUrl(url)) return url;
+    const id = system.mediaRegistry.idFor(channelId, url);
+    return id ? `${mediaBase}/${id}` : undefined;
+  });
+  return { ...latest, elements };
+}
+
+/**
+ * 读取某群的 AIMD 门限视图。
+ *
+ * 宿主持有控制器时直接取真实值；测试替身 / 旧宿主缺少该方法时按配置与常量回退，
+ * 保证 `/api/status` 的响应结构恒定（`tuning` 字段永不缺席）。
+ */
+function readTuningSnapshot(
+  system: PatchouliKnowledgeSystem,
+  channelId: string,
+  options: Partial<TriggerOptions>,
+): TuningSnapshot {
+  if (typeof system.getTuningSnapshot === 'function') {
+    return system.getTuningSnapshot(channelId);
+  }
+  const { minBurstRate, minDiscussionMessages } = options;
+  return {
+    parameters: {
+      minBurstRate: typeof minBurstRate === 'number' && Number.isFinite(minBurstRate)
+        ? minBurstRate
+        : DEFAULT_TUNING_PARAMETERS.minBurstRate,
+      minDiscussionMessages: typeof minDiscussionMessages === 'number' && Number.isFinite(minDiscussionMessages)
+        ? minDiscussionMessages
+        : DEFAULT_TUNING_PARAMETERS.minDiscussionMessages,
+    },
+    limits: TUNING_LIMITS,
+    decayFactor: TUNING_DECAY_FACTOR,
+    highQualityThreshold: HIGH_QUALITY_THRESHOLD,
+    lastUpdated: null,
+  };
+}
+
+/**
+ * 管理员手调参数的下发前处理。
+ *
+ * AIMD 接管的两个物理闸门必须落在 `TUNING_LIMITS` 内（否则下一轮控制器会立刻夹回，
+ * 面板看起来「改了没生效」）；两个门限都是**连续值**（`minDiscussionMessages` 也允许
+ * 小数，AIMD 的 +1 / +2 / -0.5 步进与时间衰减都不取整），统一保留 3 位小数。
+ * 其余节奏参数是运维逃生舱，原样透传。
+ */
+function clampManualTuning(options: Partial<TriggerOptions>): {
+  options: Partial<TriggerOptions>;
+  clamped: Array<keyof TriggerOptions>;
+} {
+  const next: Partial<TriggerOptions> = { ...options };
+  const clamped: Array<keyof TriggerOptions> = [];
+  for (const key of ['minBurstRate', 'minDiscussionMessages'] as const) {
+    const raw = next[key];
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
+    const [low, high] = TUNING_LIMITS[key];
+    const value = Math.round(Math.min(high, Math.max(low, raw)) * 1000) / 1000;
+    next[key] = value;
+    if (value !== raw) clamped.push(key);
+  }
+  return { options: next, clamped };
+}
+
+/** 词条状态取值域（`WikiEntry['status']`）。 */
+function isEntryStatus(value: unknown): value is WikiEntry['status'] {
+  return value === 'verified' || value === 'tentative' || value === 'open';
+}
+
+/**
+ * 读取宿主对象上的**可选**方法。
+ *
+ * 编辑 / 删除 / 清空三件套由 storage / wiki / plugin 三个切片分别落地，Web 层可能与旧宿主
+ * 或测试替身共存：能力缺失时返回 `undefined` 由调用点决定回退路径，绝不假设方法存在，
+ * 也绝不使用 `any`。
+ */
+function readCapability<A extends unknown[], R>(target: unknown, key: string): ((...args: A) => R) | undefined {
+  if (typeof target !== 'object' || target === null) return undefined;
+  const candidate = (target as Record<string, unknown>)[key];
+  if (typeof candidate !== 'function') return undefined;
+  // 绑定宿主为 `this`：引擎方法内部会读私有字段，脱绑调用必崩。
+  return (candidate as (...args: A) => R).bind(target);
+}
+
+/**
+ * PUT 允许改动的元数据字段（`LocalStore.updateEntry` 契约）。
+ * 正文路径不由客户端决定，只在首次写入正文后由 `saveEntry` 回填。
+ */
+interface EntryMetadataPatch {
+  title?: string;
+  summary?: string;
+  status?: WikiEntry['status'];
+  tags?: string[];
+}
+
+/** `WikiEngine.updateEntryMarkdown` 第三参：改写 `index.md` 单行索引时采用的标题 / 摘要。 */
+interface EntryIndexMetadata {
+  title?: string;
+  summary?: string;
+}
+
+interface ParsedEntryBody {
+  title?: string;
+  summary?: string;
+  status?: WikiEntry['status'];
+  tags?: string[];
+  markdown?: string;
+}
+
+type EntryBodyParseResult = { ok: true; patch: ParsedEntryBody } | { ok: false; error: string };
+
+/**
+ * 校验 `PUT /api/entries/:id` 的请求体。
+ *
+ * 契约：所有字段可选，但出现即必须类型正确；`status` 收敛到 verified / tentative / open；
+ * `tags` 逐项校验后去空白、去重、丢弃空串；`markdown` 非空（空正文会把词条头部一并抹掉）。
+ * 一个可识别字段都没给时视为客户端错误，避免「静默无操作」。
+ */
+function parseEntryBody(raw: unknown): EntryBodyParseResult {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ok: false, error: '请求体必须是 JSON 对象' };
+  }
+  const body = raw as Record<string, unknown>;
+  const patch: ParsedEntryBody = {};
+
+  if (body.title !== undefined) {
+    if (typeof body.title !== 'string') return { ok: false, error: 'title 必须是字符串' };
+    const title = body.title.trim();
+    if (title.length === 0) return { ok: false, error: 'title 不能为空' };
+    patch.title = title;
+  }
+
+  if (body.summary !== undefined) {
+    if (typeof body.summary !== 'string') return { ok: false, error: 'summary 必须是字符串' };
+    patch.summary = body.summary.trim();
+  }
+
+  if (body.status !== undefined) {
+    if (!isEntryStatus(body.status)) {
+      return { ok: false, error: 'status 必须是 verified / tentative / open' };
+    }
+    patch.status = body.status;
+  }
+
+  if (body.tags !== undefined) {
+    if (!Array.isArray(body.tags)) return { ok: false, error: 'tags 必须是字符串数组' };
+    const rawTags: unknown[] = body.tags;
+    const tags: string[] = [];
+    for (const tag of rawTags) {
+      if (typeof tag !== 'string') return { ok: false, error: 'tags 必须是字符串数组' };
+      const trimmed = tag.trim();
+      if (trimmed.length > 0 && !tags.includes(trimmed)) tags.push(trimmed);
+    }
+    patch.tags = tags;
+  }
+
+  if (body.markdown !== undefined) {
+    if (typeof body.markdown !== 'string') return { ok: false, error: 'markdown 必须是字符串' };
+    if (body.markdown.trim().length === 0) return { ok: false, error: 'markdown 不能为空' };
+    patch.markdown = body.markdown;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, error: '至少提供一个可更新字段（title / summary / status / tags / markdown）' };
+  }
+  return { ok: true, patch };
+}
+
+/**
+ * 组装词条详情响应（`GET` 与 `PUT` 共用）：读正文并解析矩阵 / 共识 / 分歧 / 金句。
+ *
+ * 正文缺失（`path` 未回填或文件已被删除）时退回纯元数据，响应结构对前端保持稳定。
+ */
+async function buildEntryDetail(record: WikiEntryRecord): Promise<Record<string, unknown>> {
+  if (!record.path) return { ...record };
+  try {
+    const md = await fs.readFile(record.path, 'utf8');
+    const parsedParticipants = parseMarkdownParticipants(md);
+    return {
+      ...record,
+      participants: parsedParticipants.length > 0 ? parsedParticipants : record.participants,
+      markdown: md,
+      debateMatrix: parseMarkdownDebateMatrix(md),
+      consensus: parseMarkdownBulletSection(md, '共识'),
+      openQuestions: parseMarkdownBulletSection(md, '分歧'),
+      keyQuotes: parseMarkdownQuotes(md),
+    };
+  } catch {
+    // 正文不可读：仍然回传元数据，绝不 500——列表与编辑元数据不应被正文故障拖死。
+    return { ...record };
+  }
+}
+
+/**
+ * 把元数据补丁摊平成 `WikiEntry`，仅供宿主缺少 `LocalStore.updateEntry` 时回退到
+ * `saveEntry`（`LocalStore` 只持久化元数据字段，正文与结构化段落不入库）。
+ */
+function toWikiEntry(record: WikiEntryRecord, patch: EntryMetadataPatch): WikiEntry {
+  return {
+    id: record.id,
+    title: patch.title ?? record.title,
+    channelId: record.channelId,
+    date: record.date,
+    status: patch.status ?? record.status,
+    tags: patch.tags ? [...patch.tags] : [...record.tags],
+    summary: patch.summary ?? record.summary,
+    background: '',
+    participants: [...record.participants],
+    debateMatrix: [],
+    consensus: [],
+    openQuestions: [],
+    keyQuotes: [],
+    metadata: { ...record.metadata },
+  };
+}
+
+/** 取词条正文绝对路径：优先已回填的 `record.path`，否则问引擎要 `entryPath(id)`。 */
+function resolveEntryPath(system: PatchouliKnowledgeSystem, record: WikiEntryRecord, id: string): string | undefined {
+  if (typeof record.path === 'string' && record.path.length > 0) return record.path;
+  const engine: unknown = system.wikiEngine;
+  if (typeof engine !== 'object' || engine === null) return undefined;
+  const entryPath = readCapability<[string], string>(engine, 'entryPath');
+  return entryPath ? entryPath(id) : undefined;
+}
+
+/** 只注册宿主真正暴露的动词；旧宿主缺 `put` / `delete` 时静默降级，不影响既有 GET 路由。 */
+function registerVerb(router: KoishiRouter, verb: 'put' | 'delete', path: string, handler: RouteHandler): void {
+  const register = router[verb];
+  if (typeof register !== 'function') return;
+  register.call(router, path, handler);
+}
+
+/* ------------------------------------------------------------------ *
+ * 系统提示词：读写视图
+ * ------------------------------------------------------------------ */
+
+/** `GET/POST /api/prompt` 的响应载荷；两端点结构完全一致。 */
+export interface PromptStatePayload {
+  /** 最高品质的帕秋莉专属提示词全文（默认生效项）。 */
+  defaultPrompt: string;
+  /** 精简版提示词全文（`resolveSystemPrompt('concise')` 时生效）。 */
+  concisePrompt: string;
+  /** 当前自定义提示词原文；未设置时为空串。 */
+  customPrompt: string;
+  /** 当前实际拼装进请求的完整系统提示词。 */
+  effectivePrompt: string;
+  /** 是否有非空自定义提示词正在生效。 */
+  isCustom: boolean;
+}
+
+function dispatcherConfigOf(system: PatchouliKnowledgeSystem): DispatcherConfig | undefined {
+  const config = system.config as { dispatcher?: DispatcherConfig } | undefined;
+  const dispatcher = config?.dispatcher;
+  return dispatcher && typeof dispatcher === 'object' ? dispatcher : undefined;
+}
+
+/** 读取当前提示词状态：只读配置与调度器的实时解析结果，不触碰任何运行态。 */
+export function readPromptState(system: PatchouliKnowledgeSystem): PromptStatePayload {
+  const config = dispatcherConfigOf(system);
+  const customPrompt = typeof config?.customSystemPrompt === 'string' ? config.customSystemPrompt : '';
+  const custom = customPrompt.trim();
+  // 与调度器同一条解析路径（`ModelDispatcher.systemPrompt`），保证「看到的就是生效的」。
+  const dispatcherPrompt = system.dispatcher?.systemPrompt;
+
+  return {
+    defaultPrompt: PATCHOULI_SYSTEM_PROMPT,
+    concisePrompt: PATCHOULI_SYSTEM_PROMPT_CONCISE,
+    customPrompt,
+    effectivePrompt:
+      typeof dispatcherPrompt === 'string' && dispatcherPrompt.length > 0
+        ? dispatcherPrompt
+        : resolveSystemPrompt(custom.length > 0 ? custom : undefined),
+    isCustom: custom.length > 0,
+  };
+}
+
+/** 宿主的知识库根目录；未暴露（测试替身 / 旧宿主）时返回空串，表示无法持久化提示词。 */
+function wikiDirOf(system: PatchouliKnowledgeSystem): string {
+  const dir: unknown = system.wikiDir;
+  return typeof dir === 'string' ? dir : '';
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function registerWebUi(
+  ctx: Context,
+  system: PatchouliKnowledgeSystem,
+  basePath = '/patchouli',
+  options: WebUiOptions = {},
+): void {
+  // Koishi 4.18 的 `ctx.router` 只是 `server` 服务的别名，在插件作用域内不可见；
+  // `ctx.server` 本身继承自 Koa Router，因此二者取其一即可注册路由。
+  const rawCtx = ctx as unknown as { router?: KoishiRouter; server?: KoishiRouter } | undefined;
+  if (!rawCtx || typeof rawCtx !== 'object') {
+    return;
+  }
+
+  const router = rawCtx.router ?? rawCtx.server;
+  if (!router || typeof router.get !== 'function') {
+    return;
+  }
+
+  const cleanBase = basePath.replace(/\/+$/, '');
+
+  // 1. 静态主界面 HTML
+  router.get(cleanBase, (kCtx: KoishiKoaContext) => {
+    kCtx.type = 'text/html; charset=utf-8';
+    kCtx.body = renderLibraryHtml(cleanBase);
+  });
+
+  router.get(`${cleanBase}/`, (kCtx: KoishiKoaContext) => {
+    kCtx.type = 'text/html; charset=utf-8';
+    kCtx.body = renderLibraryHtml(cleanBase);
+  });
+
+  // 2. API: 获取词条清单（可按群聊分群筛选 + 广义关键词穿透检索）
+  router.get(`${cleanBase}/api/entries`, async (kCtx: KoishiKoaContext) => {
+    const channelQuery = typeof kCtx.query.channelId === 'string' && kCtx.query.channelId.length > 0
+      ? kCtx.query.channelId
+      : undefined;
+    const keywordQuery = typeof kCtx.query.keyword === 'string' ? kCtx.query.keyword.trim() : '';
+    // scope=meta 限定元数据；默认 full：关键词同时穿透 Markdown 正文（矩阵 / 共识 / 原始引用）
+    const view = kCtx.query.scope === 'meta' ? 'meta' : 'full';
+
+    const records = keywordQuery.length > 0
+      ? await system.localStore.searchEntries(keywordQuery, channelQuery, { view, limit: 200 })
+      : await system.localStore.getRecentEntries(channelQuery, 200);
+
+    kCtx.type = 'application/json';
+    kCtx.body = records;
+  });
+
+  // 2b. API: 群聊清单（配置白名单 ∪ 已沉淀词条涉及的群聊），供前端分群下拉
+  router.get(`${cleanBase}/api/channels`, async (kCtx: KoishiKoaContext) => {
+    const configured = Array.isArray(system.config.channels) ? system.config.channels : [];
+    const stored = await system.localStore.listChannels();
+    const channels = [...new Set([...configured, ...stored])].sort();
+
+    kCtx.type = 'application/json';
+    kCtx.body = { channels, configured };
+  });
+
+  // 2c. API: 最新词条（底栏轮播）——恒定取全局最近沉淀，独立于关键词检索与群聊筛选
+  router.get(`${cleanBase}/api/latest`, async (kCtx: KoishiKoaContext) => {
+    const rawLimit = typeof kCtx.query.limit === 'string' ? Number.parseInt(kCtx.query.limit, 10) : Number.NaN;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(LATEST_ENTRIES_LIMIT, Math.max(1, rawLimit))
+      : LATEST_ENTRIES_LIMIT;
+    const records = await system.localStore.getRecentEntries(undefined, limit);
+
+    kCtx.type = 'application/json';
+    kCtx.body = records;
+  });
+
+  // 2d. API: 系统提示词查阅（默认 / 精简 / 当前自定义 / 实际生效全文）
+  router.get(`${cleanBase}/api/prompt`, (kCtx: KoishiKoaContext) => {
+    kCtx.type = 'application/json';
+    kCtx.body = readPromptState(system);
+  });
+
+  // 2e. API: 系统提示词热更新并持久化（空 customPrompt = 恢复默认内置提示词）
+  router.post(`${cleanBase}/api/prompt`, async (kCtx: KoishiKoaContext) => {
+    const body = kCtx.request.body as { customPrompt?: unknown } | undefined;
+    if (body !== undefined && (typeof body !== 'object' || body === null)) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: 'Invalid payload' };
+      return;
+    }
+
+    const dispatcherConfig = dispatcherConfigOf(system);
+    if (!dispatcherConfig) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: '当前宿主未暴露调度器配置' };
+      return;
+    }
+
+    const wikiDir = wikiDirOf(system);
+    if (wikiDir.length === 0) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: '当前宿主未暴露知识库目录，无法持久化系统提示词' };
+      return;
+    }
+
+    // 原样保存用户输入（含换行缩进）：先原子落盘，再热更新实时配置；
+    // 空白内容由 `isCustom` / `effectivePrompt` 一侧收敛回内置提示词，同时删除落盘文件。
+    try {
+      await persistCustomPrompt(wikiDir, dispatcherConfig, typeof body?.customPrompt === 'string' ? body.customPrompt : '');
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: `系统提示词落盘失败：${errorMessage(err)}` };
+      return;
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = { ok: true, ...readPromptState(system) };
+  });
+
+  // 3. API: 获取单篇词条详情 (融合 Markdown 解析数据)
+  router.get(`${cleanBase}/api/entries/:id`, async (kCtx: KoishiKoaContext) => {
+    const id = typeof kCtx.params.id === 'string' ? kCtx.params.id.trim() : '';
+    const record = id.length > 0 ? await system.localStore.getEntry(id) : undefined;
+    if (!record) {
+      kCtx.status = 404;
+      kCtx.body = { error: 'Entry not found' };
+      return;
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = await buildEntryDetail(record);
+  });
+
+  // 3b. API: 编辑词条（元数据可选字段 + 可选整篇正文），返回与 GET 详情完全一致的载荷
+  registerVerb(router, 'put', `${cleanBase}/api/entries/:id`, async (kCtx: KoishiKoaContext) => {
+    const id = typeof kCtx.params.id === 'string' ? kCtx.params.id.trim() : '';
+    if (id.length === 0) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: '缺少词条 id' };
+      return;
+    }
+
+    const parsed = parseEntryBody(kCtx.request.body);
+    if (!parsed.ok) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: parsed.error };
+      return;
+    }
+    const patch = parsed.patch;
+
+    const record = await system.localStore.getEntry(id);
+    if (!record) {
+      kCtx.status = 404;
+      kCtx.body = { ok: false, error: 'Entry not found' };
+      return;
+    }
+
+    const updateEntry = readCapability<[string, EntryMetadataPatch], Promise<unknown>>(system.localStore, 'updateEntry');
+    const saveEntry = readCapability<[WikiEntry, string | undefined], Promise<unknown>>(system.localStore, 'saveEntry');
+    const updateMarkdown = readCapability<
+      [string, string, EntryIndexMetadata?],
+      Promise<unknown>
+    >(system.wikiEngine, 'updateEntryMarkdown');
+
+    const metadata: EntryMetadataPatch = {};
+    if (patch.title !== undefined) metadata.title = patch.title;
+    if (patch.summary !== undefined) metadata.summary = patch.summary;
+    if (patch.status !== undefined) metadata.status = patch.status;
+    if (patch.tags !== undefined) metadata.tags = patch.tags;
+
+    // 标题 / 摘要进 `index.md` 单行索引，改了就必须让引擎重写那一行。
+    const indexDirty = metadata.title !== undefined || metadata.summary !== undefined;
+    const targetPath = resolveEntryPath(system, record, id);
+
+    try {
+      // 正文：显式 markdown 一律落盘；只改标题 / 摘要时读回现有正文，仅为触发索引同步。
+      let body = patch.markdown;
+      if (body === undefined && indexDirty && updateMarkdown && targetPath) {
+        body = await fs.readFile(targetPath, 'utf8').catch((): undefined => undefined);
+      }
+      let bodyWritten = false;
+      if (body !== undefined) {
+        if (!targetPath) throw new Error('无法定位词条正文路径');
+        const markdown = body.endsWith('\n') ? body : `${body}\n`;
+        if (updateMarkdown) {
+          const indexMeta: EntryIndexMetadata = {};
+          if (metadata.title !== undefined) indexMeta.title = metadata.title;
+          if (metadata.summary !== undefined) indexMeta.summary = metadata.summary;
+          await updateMarkdown(id, markdown, indexDirty ? indexMeta : undefined);
+        } else {
+          // 旧宿主无此能力：直接覆写正文；index.md 的对应行为引擎所有，绝不在此伪造。
+          await fs.mkdir(nodePath.dirname(targetPath), { recursive: true });
+          await fs.writeFile(targetPath, markdown, 'utf8');
+        }
+        bodyWritten = true;
+      }
+
+      // 元数据：首次写入正文需回填路径（`updateEntry` 不接 path），此时只能走 `saveEntry`；
+      // 其余情况优先 `updateEntry`（空补丁也刷新 updatedAt），宿主缺此能力时退回 `saveEntry`。
+      const needsPathPersist = bodyWritten && (record.path === undefined || record.path.length === 0);
+      if (needsPathPersist) {
+        if (!saveEntry) throw new Error('当前宿主不支持回填词条正文路径');
+        await saveEntry(toWikiEntry(record, metadata), targetPath);
+      } else if (updateEntry) {
+        await updateEntry(id, metadata);
+      } else if (Object.keys(metadata).length > 0) {
+        if (!saveEntry) throw new Error('当前宿主不支持词条元数据更新');
+        await saveEntry(toWikiEntry(record, metadata), record.path);
+      }
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+      return;
+    }
+
+    const fresh = await system.localStore.getEntry(id);
+    if (!fresh) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: '词条更新后未能回读' };
+      return;
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = await buildEntryDetail(fresh);
+  });
+
+  // 3c. API: 删除词条（正文 + 原始会话 + 元数据），幂等失败以非 2xx 明示
+  registerVerb(router, 'delete', `${cleanBase}/api/entries/:id`, async (kCtx: KoishiKoaContext) => {
+    const id = typeof kCtx.params.id === 'string' ? kCtx.params.id.trim() : '';
+    if (id.length === 0) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: '缺少词条 id' };
+      return;
+    }
+
+    const record = await system.localStore.getEntry(id);
+    if (!record) {
+      kCtx.status = 404;
+      kCtx.body = { ok: false, error: 'Entry not found' };
+      return;
+    }
+
+    try {
+      const systemDelete = readCapability<[string], Promise<unknown>>(system, 'deleteEntry');
+      if (systemDelete) {
+        // 系统层一站式删除：正文 + raw dump + 索引 / 流水行 + 元数据。
+        await systemDelete(id);
+      } else {
+        const engineDelete = readCapability<[string, string?], Promise<unknown>>(system.wikiEngine, 'deleteEntry');
+        const storeDelete = readCapability<[string], Promise<unknown>>(system.localStore, 'deleteEntry');
+        if (!engineDelete && !storeDelete) throw new Error('当前宿主不支持删除词条');
+        if (engineDelete) await engineDelete(id, record.title);
+        if (storeDelete) await storeDelete(id);
+        // 引擎无删除能力时，元数据已移除，正文文件仍需清掉，避免孤儿词条。
+        if (!engineDelete && typeof record.path === 'string' && record.path.length > 0) {
+          await fs.rm(record.path, { force: true });
+        }
+      }
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+      return;
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = { ok: true, id };
+  });
+
+  // 3d. API: 清空知识库（保留目录骨架与群聊节奏校准快照）
+  router.post(`${cleanBase}/api/clear`, async (kCtx: KoishiKoaContext) => {
+    try {
+      const systemClear = readCapability<[], Promise<unknown>>(system, 'clearKnowledgeBase');
+      if (systemClear) {
+        await systemClear();
+      } else {
+        const engineClear = readCapability<[], Promise<unknown>>(system.wikiEngine, 'clearAllEntries');
+        const storeClear = readCapability<[], Promise<unknown>>(system.localStore, 'clearEntries');
+        if (!engineClear && !storeClear) throw new Error('当前宿主不支持清空知识库');
+        if (engineClear) await engineClear();
+        if (storeClear) await storeClear();
+      }
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+      return;
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = { ok: true, message: '知识库已清空，保留默认骨架' };
+  });
+
+  // 4. API: 监控指标（含 5 秒粒度真实流量桶，供面板按真实时间轴绘制曲线）
+  router.get(`${cleanBase}/api/status`, (kCtx: KoishiKoaContext) => {
+    const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
+    const metrics = system.detector.getStatus(channelId);
+    const options = system.detector.getOptions(channelId);
+
+    kCtx.type = 'application/json';
+    kCtx.body = {
+      channelId,
+      ...metrics,
+      traffic: system.getTraffic(channelId),
+      sampleMs: TRAFFIC_SAMPLE_MS,
+      serverTime: Date.now(),
+      options,
+      // AIMD 维度：当前生效的两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻。
+      tuning: readTuningSnapshot(system, channelId, options),
+      // 当前群最新一条被接受消息的只读预览（浏览器就绪副本）；该群尚无被接受消息时为 null。
+      latestMessage: toBrowserLatestMessage(system, channelId, cleanBase),
+    };
+  });
+
+  // 4b. API: 单独拉取流量序列（缺省 60 点，上限 60 点）
+  router.get(`${cleanBase}/api/series`, (kCtx: KoishiKoaContext) => {
+    const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
+    const rawLimit = typeof kCtx.query.limit === 'string' ? Number.parseInt(kCtx.query.limit, 10) : Number.NaN;
+    const limit = Number.isFinite(rawLimit) ? Math.min(TRAFFIC_CAPACITY, Math.max(1, rawLimit)) : TRAFFIC_CAPACITY;
+    const payload: TrafficSeries & { limit: number } = {
+      channelId,
+      limit,
+      sampleMs: TRAFFIC_SAMPLE_MS,
+      serverTime: Date.now(),
+      traffic: system.getTraffic(channelId, limit),
+    };
+
+    kCtx.type = 'application/json';
+    kCtx.body = payload;
+  });
+
+  // 4c. API: 可观测性遥测快照（闸门瞬态向量 / 动量与 RSI / 基线账本 / 事件链 trace）
+  //     纯读：只返回 Inspector 的快照，绝不推进状态机；Inspector 未挂载时回基础空结构，
+  //     保证测试替身与旧宿主拿到的载荷形状恒定。
+  router.get(`${cleanBase}/api/telemetry`, (kCtx: KoishiKoaContext) => {
+    let snapshot = createEmptyTelemetrySnapshot();
+    try {
+      const inspector = system.inspector;
+      if (inspector && typeof inspector.getTelemetrySnapshot === 'function') {
+        snapshot = inspector.getTelemetrySnapshot();
+      }
+    } catch {
+      snapshot = createEmptyTelemetrySnapshot();
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = snapshot;
+  });
+
+  // 4d. API: 同源媒体代理（只服务本缓存消息登记过的 opaqueId）
+  //     用途：QQ 媒体源多为 http 或带临时签名，https 页面直连会被混合内容策略拦截；
+  //     代理恒定 `nosniff`、只放行媒体类型、逐跳校验重定向、Range 透明（视频可拖动），
+  //     且绝不接受任意 URL 参数，也绝不转发浏览器或 bot 的凭据。
+  router.get(
+    `${cleanBase}/${MEDIA_PROXY_SEGMENT}/:id`,
+    createMediaProxyHandler(system.mediaRegistry, { fetch: options.mediaFetch, lookup: options.mediaLookup }),
+  );
+
+  // 5. API: 模型路由自检（`?probe=1` 时真实发起一次最小模型调用，用于运维取证）
+  //    ChatLuna 模式下 baseURL / apiKey 为 null、false，证明调用完全继承平台凭据。
+  router.get(`${cleanBase}/api/self-check`, async (kCtx: KoishiKoaContext) => {
+    const dispatcher = system.dispatcher;
+    const route = dispatcher.route;
+    const payload: Record<string, unknown> = {
+      route,
+      provider: route,
+      configuredModel: dispatcher.model.length > 0 ? dispatcher.model : null,
+      inheritsChatLunaDefaultModel: !dispatcher.hasExplicitModel,
+      usesChatLunaCredentials: route === 'chatluna',
+      apiKeyConfigured: Boolean(system.config.dispatcher.apiKey),
+      baseURLUsed: route === 'chatluna' ? null : dispatcher.chatUrl,
+    };
+
+    const probeFlag = kCtx.query.probe;
+    if (probeFlag === '1' || probeFlag === 'true') {
+      payload.probe = await dispatcher.probe();
+    }
+
+    kCtx.type = 'application/json';
+    kCtx.body = payload;
+  });
+
+  // 6. API: 管理员参数微调（AIMD 闸门按物理边界夹紧后下发，并回传新的 tuning 视图）
+  router.post(`${cleanBase}/api/tune`, async (kCtx: KoishiKoaContext) => {
+    const body = kCtx.request.body as { channelId?: string; options?: Partial<TriggerOptions> } | undefined;
+    if (!body || typeof body.channelId !== 'string' || !body.options) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: 'Invalid payload' };
+      return;
+    }
+
+    const { options: tuned, clamped } = clampManualTuning(body.options);
+
+    try {
+      system.detector.updateOptions(body.channelId, tuned);
+      const updated = system.detector.getOptions(body.channelId);
+      const persisted = await system.localStore.saveCadenceState({
+        channelId: body.channelId,
+        options: updated,
+        metrics: system.detector.getStatus(body.channelId),
+        updatedAt: Date.now(),
+      });
+
+      // 手动校准同样刷新 AIMD 时间基准：刚设定的门限不会在下一轮被当作陈旧值向锚点衰减。
+      if (typeof system.noteCadenceUpdate === 'function') {
+        system.noteCadenceUpdate(body.channelId, persisted.updatedAt);
+      }
+
+      kCtx.body = {
+        ok: true,
+        options: updated,
+        tuning: readTuningSnapshot(system, body.channelId, updated),
+        clamped,
+      };
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+}
