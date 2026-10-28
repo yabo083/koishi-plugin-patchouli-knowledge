@@ -140,6 +140,19 @@
 
 ---
 
+### 丢弃轮次留证补充用例 (DISCARD-DUMP-01 ~ DISCARD-DUMP-06)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **DISCARD-DUMP-01** | 落一份留证文档 | `.patchouli/discards/<YYYY-MM-DD>-<sessionId>.json` 生成；文档 = `RawSessionDocument` + `verdict{kind,discardReason,qualityScore,recordedAt}`；消息逐字段可读回，且不含 `raw` 事件对象 | `saveDiscardDump` + `toRawSessionDocument` |
+| **DISCARD-DUMP-02** | 超出保留上限 | 连写 4 份 + `limit: 2`：目录只剩最新两份（按写入时间升序比对）；`DISCARD_DUMP_LIMIT = 40` 为默认值 | `pruneDiscardDumps` 按 mtime 升序删除 |
+| **DISCARD-DUMP-03** | 目录不存在 | `listDiscardDumps` 返回 `[]`，`pruneDiscardDumps` 不抛 `ENOENT`；`WikiLayout.discardsDir` 恒为 `.patchouli/discards` | `isMissingDirError` 容忍 ENOENT / ENOTDIR |
+| **DISCARD-DUMP-04** | 模型判定舍弃 | 真实 `PatchouliKnowledgeSystem` + 假模型返回 `shouldDiscard`：留证 `kind=MODEL`、`discardReason=LOW_DENSITY`、`qualityScore=0.15`，`messageCount` 等于本轮缓冲全部消息，`wiki/debates/` 仍为空 | 插件 `handleQuiescence` 舍弃分支 |
+| **DISCARD-DUMP-05** | 缓冲不足（未调模型） | `minDiscussionMessages=50`、本轮 10 条：模型一次都不调用，留证 `kind=FLOOR` 且带 `minDiscussionMessages=50` | `DetectorDiscardInfo.messages` + `onDiscard` 组装 |
+| **DISCARD-DUMP-06** | 调度运行时失败 | 模型端点 503：留证 `kind=FAILURE`、`failureReason` 非空、`discardReason` 为 `undefined`（不得把失败伪造成「判定为噪声」） | 插件失败分支与舍弃分支严格分离 |
+
+---
+
 ## 定性验收期望检查清单 (Acceptance Checklist)
 
 > 复核基准：线上运行 24 小时后重新发起校验。
@@ -157,4 +170,4 @@
 ### 三、沉淀与存储维（知识落盘）
 7. **双轨数据自洽**：每次成功沉淀必须同时生成 `raw/sessions/<id>.json`（只读可信源）与 `wiki/debates/<id>.md`（双链词条），二者消息 ID 与时间戳严格对齐。
 8. **索引增量闭环**：`data/llmwiki/index.md` 必须增量写入单行摘要，`data/llmwiki/log.md` 必须追加流水，且不破坏存量格式。
-9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），不得静默吞没。
+9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），并在 `.patchouli/discards/` 留下该轮消息全集与判定依据（`kind` 区分 `MODEL` / `FLOOR` / `FAILURE`），不得静默吞没。

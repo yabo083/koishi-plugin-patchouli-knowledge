@@ -14,6 +14,7 @@ src/wiki/
 ├── layout.ts      # 目录布局：raw/ · wiki/ · .patchouli/ 的路径推导与骨架创建
 ├── engine.ts      # WikiEngine：DiscussionSession → raw/sessions；WikiEntry → wiki/debates；维护 index.md / log.md
 ├── storage.ts     # LocalStore：本地 JSON 仓储（词条元数据 + 节奏快照 + 检索）
+├── discard-dump.ts # 丢弃轮次留证：被判定不沉淀的整轮消息 + 判定依据（有界轮转）
 └── README.md      # 本文件（L2 契约声明）
 ```
 
@@ -26,7 +27,8 @@ src/wiki/
 ├── raw/sessions/<entryId>.json     # 真理源：本轮 DiscussionSession 原始消息 dump（只增不改）
 ├── wiki/debates/<entryId>.md       # 编译产物：词条正文（一字目一文件，可覆写）
 ├── .patchouli/store.json           # LocalStore 文档（元数据 + 节奏快照）
-└── .patchouli/custom-prompt.txt    # 自定义系统提示词（悬浮窗设置页写入，插件启动时回灌）
+├── .patchouli/custom-prompt.txt    # 自定义系统提示词（悬浮窗设置页写入，插件启动时回灌）
+└── .patchouli/discards/<date>-<sessionId>.json  # 丢弃轮次留证（默认保留最近 40 份，超出滚动删除）
 ```
 
 `entrySubdir` / `rawSubdir` / `indexFileName` / `logFileName` 可由 `WikiEngineOptions` 覆盖；`databasePath` 由 `WikiStorageConfig` 覆盖（缺省为 `<wikiDir>/.patchouli/store.json`）。
@@ -36,9 +38,9 @@ src/wiki/
 | 导出 | 说明 |
 | :--- | :--- |
 | `DEFAULT_WIKI_SUBDIR = 'data/llmwiki'` | 未配置 `storage.wikiDir` 时的默认子目录（由 `src/plugin` 按 `ctx.baseDir` 锚定解析） |
-| `RAW_SESSIONS_SUBDIR` / `WIKI_DEBATES_SUBDIR` / `PATCHOULI_DIR_NAME` | 三段骨架的相对目录常量 |
-| `resolveWikiLayout(rootDir)` | 纯路径推导 → `WikiLayout`（`rootDir/rawDir/rawSessionsDir/wikiDir/entryDir/patchouliDir/indexPath/logPath/storePath/customPromptPath`） |
-| `ensureWikiLayout(rootDir)` | `mkdir -p` 建全 `raw/sessions/`、`wiki/debates/`、`.patchouli/`，幂等、不清理既有内容 |
+| `RAW_SESSIONS_SUBDIR` / `WIKI_DEBATES_SUBDIR` / `PATCHOULI_DIR_NAME` / `DISCARDS_DIR_NAME` | 三段骨架与留证子目录的相对目录常量 |
+| `resolveWikiLayout(rootDir)` | 纯路径推导 → `WikiLayout`（`rootDir/rawDir/rawSessionsDir/wikiDir/entryDir/patchouliDir/discardsDir/indexPath/logPath/storePath/customPromptPath`） |
+| `ensureWikiLayout(rootDir)` | `mkdir -p` 建全 `raw/sessions/`、`wiki/debates/`、`.patchouli/`、`.patchouli/discards/`，幂等、不清理既有内容 |
 
 ---
 
@@ -141,6 +143,33 @@ sequenceDiagram
 | `listCadenceStates` | `() => Promise<CadenceStateSnapshot[]>` | 全量列出（`updatedAt` 倒序），供启动批量回灌 |
 
 `WikiEntryRecord` = `WikiEntry` 的检索向投影：`id/title/channelId/date/status/tags/summary/metadata{messageCount,participantCount,durationMinutes,peakRate}` + `path?` + `createdAt/updatedAt`。**正文不重复入库**，需要正文走 `WikiEngine.readEntry(id)`。
+
+---
+
+### 3.3 丢弃轮次留证（`discard-dump.ts`）
+
+为什么存在：`discardReason` / `qualityScore` 是**模型自评**，落盘前无法复核。只留一行日志时，
+「这一轮确实没料」与「判据过严误杀」在事后不可区分——「跑了一整天却零沉淀」因此无法归因。
+本模块把被丢弃轮次的**消息全集**与判定依据一起留证，**只增不改、有界轮转**。
+
+| 导出 | 签名 | 语义 |
+| :--- | :--- | :--- |
+| `DISCARD_DUMP_LIMIT = 40` | `number` | 默认保留份数，超出按写入时间删除最旧的 |
+| `discardDumpName(session, nowMs)` | `(DiscussionSession, number) => string` | 推导文件名（不含扩展名）：`<YYYY-MM-DD>-<sessionId>`，日期优先取 `session.startTime` |
+| `saveDiscardDump(options)` | `({ dir, session, verdict, now?, limit? }) => Promise<{ path, pruned }>` | 写一份留证并轮转；`pruned` 为本次被删除的旧文件路径 |
+| `readDiscardDump(path)` | `(string) => Promise<DiscardDumpDocument>` | 读回留证（排障 / 测试用） |
+| `listDiscardDumps(dir)` | `(string) => Promise<string[]>` | 列出留证绝对路径，**按写入时间升序**；目录不存在返回 `[]` |
+| `pruneDiscardDumps(dir, limit?)` | `(string, number?) => Promise<string[]>` | 按上限滚动删除最旧文件，返回被删路径 |
+
+`DiscardVerdict.kind` 三态严格区分丢弃来源：
+
+| kind | 触发点 | 携带字段 |
+| :--- | :--- | :--- |
+| `MODEL` | 模型明确判定不值得沉淀 | `discardReason` + `qualityScore` |
+| `FLOOR` | 未调用模型，缓冲条数 `< minDiscussionMessages`（L-01 冷群保护） | `minDiscussionMessages` |
+| `FAILURE` | 运行时失败（模型 / 网络 / 输出不可解析） | `failureReason` + `qualityScore` |
+
+调用方（`src/plugin`）把落盘包在 `try/catch` 内：留证失败只记告警，**绝不影响沉淀主流程与 AIMD 闭环**。
 
 ---
 
@@ -276,6 +305,37 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 
 ---
 
+### 4.5 丢弃留证 `<wikiDir>/.patchouli/discards/<date>-<sessionId>.json`
+
+与 `raw/sessions/<id>.json` **同构**（同样走 `toRawSessionDocument`，同样剥离 `ChatMessage.raw`），只多一个 `verdict` 段：
+
+```json
+{
+  "version": 1,
+  "id": "2026-10-27-session-alpha",
+  "sessionId": "session-alpha",
+  "channelId": "966138163",
+  "startTime": 1793100000000,
+  "endTime": 1793100400000,
+  "peakRate": 26,
+  "triggerReason": "瞬时速率超过门限",
+  "messageCount": 2,
+  "messages": [
+    { "id": "m1", "userId": "u1", "userName": "甲", "content": "…", "timestamp": 1793100000000 }
+  ],
+  "verdict": {
+    "kind": "MODEL",
+    "discardReason": "LOW_DENSITY",
+    "qualityScore": 0.15,
+    "recordedAt": 1793100500000
+  }
+}
+```
+
+- 目录不是 llmwiki 真理源：`raw/sessions/` 只收编已成词条的轮次（契约不变），留证是可轮转的排障证据。
+- 文件名含 UUID，日同 ID 冲突不存在；重复写同名文件为幂等替换。
+- `verdict` 里 `discardReason` / `failureReason` / `minDiscussionMessages` 按 `kind` 出现，互不冒充。
+
 ## 5. 健壮性契约
 
 | 场景 | 行为 |
@@ -289,6 +349,8 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 | 删除单个词条 | 托管行删除、脚手架保留；`index.md` / `log.md` 原本不存在时不凭空创建；重复删除幂等 |
 | 清空知识库 | 只删 `wiki/debates/*.md` 与 `raw/sessions/*.json` 直接文件（不递归），目录与 `.patchouli/` 保留；词条元数据清空但 `cadence` 原样保留 |
 | 外部 JSON 进入内存 | 一律 `unknown` → 类型守卫逐字段解析，全库无 `: any` / `as any` |
+| 丢弃留证写盘失败（磁盘满 / 权限） | 只记一条告警，不抛出、不影响本轮沉淀判定与 AIMD 步进 |
+| 留证目录不存在 | `listDiscardDumps` 返回 `[]`、轮转不抛 `ENOENT`；下次写入时 `mkdir -p` 自建 |
 
 ## 6. 验收与测试锚点
 
@@ -296,3 +358,4 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 - `tests/wiki-edit-delete.test.mjs`：**WIKI-EDIT-01..02**（托管行删除与脚手架维持）、**WIKI-DELETE-01..05**（单条删除 / 标题反推 / 不存在幂等 / 并发串行 / 标题漂移清理）、**WIKI-CLEAR-01..02**（清空与重置）、**WIKI-UPDATE-01**（正文覆写 + 索引同步）、**STORE-DELETE-01**、**STORE-UPDATE-01..02**、**STORE-CLEAR-01**、**SYSTEM-DELETE-01**（插件门面全链路）。
 - 建议断言的三个不变量：同 `id` 连续 `saveEntry` 两次后 `index.md` 与 `log.md` 中该标题各出现 **1** 次；索引行顺序为日期倒序；新建 `LocalStore` 实例能读到上一实例写入的 `CadenceStateSnapshot`（`options` 与 `metrics` 逐字段相等）。
 - 删除 / 清空不变量：词条产物与托管行同生共死；`clearAllEntries` 与 `clearEntries` 均保留 `cadence`；重复删除不得改写文件。
+- `tests/discard-dump.test.mjs`：**DISCARD-DUMP-01**（留证文档结构与 verdict）、**02**（保留上限滚动删除）、**03**（目录缺失容忍）、**04**（模型舍弃 → `kind=MODEL` 且不产出词条）、**05**（缓冲不足 → `kind=FLOOR` 且**不调用模型**）、**06**（调度失败 → `kind=FAILURE` 且带失败说明、不伪造归因）。

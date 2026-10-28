@@ -1,6 +1,19 @@
 # 开发状态记录 (STATE.md)
 
-- **当前阶段**：Phase 14 完成 (UI 收敛：双槽位轮播 / 群聊范围记忆 / 索引视图设置项 / 核心页签收敛)
+- **当前阶段**：Phase 15 增量（丢弃轮次留证 / 线上首日零沉淀归因）
+- **Phase 15 增量（丢弃留证 + 首日归因：群聊无料 ≠ 管线损坏）**：
+  1. **线上首日事实（bren9np，`/api/telemetry` + journal + `analytics.message` + OneBot `get_group_msg_history` 四源交叉）**：
+     - 消息是真的在流：10-26 收 3604 条、10-27 收 3131 条（23:02 小号被冻结，23 时只剩 19 条、其后 0 条到次日 12 时）、10-28 12:30 解冻后恢复（12 时 27 → 13 时 45 → 14 时 218 → 15 时 244 条）。
+     - 触发链路也是通的：10-26 七次结算（4 成词条，质量分 0.66/0.68/0.68/0.68）、10-27 八次结算 + 两次缓冲不足、10-28 一次（15:43，104 条 / 峰值 26 条每分）。
+     - 零沉淀的直接原因是**判据**而非管线：10-27 的 8 次（26/26/73/34/61/62/70/23/45 条）与 10-28 的 1 次（104 条）全部被模型判 `LOW_DENSITY` / `FRAGMENTED`（质量分 0.15~0.28），零成词条。
+     - 唯一可取证的那一轮（10-28 15:43，用 OneBot 历史重建 15:20–15:36 共 119 条）：**15 位发言人、97 条文本平均 7.9 字、19 条纯图**，主题是主播声线 / asmr 起哄、机器人权限摸索、「复活吧我的爱人」式复读、一张网易云电台链接 —— 判定正确，不是误杀。
+  2. **两个真缺陷（与判据无关，都会让「有没有料」无法回答）**：
+     - **调度模型路由可整体消失**：`chatluna` 的 `xzz` 平台指向 `https://newapi.mikumiku.love/v1`（Cloudflare 后），mihomo 出口节点连不上该域；17:15 重启后 `pullModels` 拉不到列表 → `xzz/gemini-3.8-flash` 不可解析 → `self-check?probe=1` 30s 超时失败。`xzz` 是 `pullModels` 发现型（`additionalModels` 只有 `gemini-3-flash-preview`），发现失败即整条模型路由不可用。修法：mixin 加 `DOMAIN-SUFFIX,mikumiku.love,DIRECT`（重生成 runtime.yaml + 重启 mihomo），实测代理出口 401→2.4s、probe `ok` 9.9s。**直连 IPv4 可用（4s），IPv6 到 CF 不可用（8s 超时），与 [[Koishi ChatLuna 主模型迁到同机 new-api]] 记录的同一条路径一致。**
+     - **进程每天重启几十次，而检测器状态全在内存**：10-28 一天 75 个不同 PID（08–11 时 43 次，12 时后 12 次），10-27 18 次。baseline / 窗口 / buffer / 相位 / 平息定时器 / 遥测环形缓冲全部随进程消失 —— 进行中的一轮讨论直接被截断，`/api/telemetry` 的 `traces` 在重启后恒为 0（17:15 那次重启正好抹掉 15:43 那轮的完整追踪）。已持久化的只有 AIMD 两个门限（`CadenceStateSnapshot`）。
+  3. **新增丢弃轮次留证（`src/wiki/discard-dump.ts`）**：被判不沉淀的整轮消息不再只留一行日志。落 `<wikiDir>/.patchouli/discards/<YYYY-MM-DD>-<sessionId>.json`（与 `raw/sessions` 同构 + `verdict`），`kind` 三态严格区分 `MODEL`（模型判噪声）/ `FLOOR`（未调模型，缓冲 < `minDiscussionMessages`）/ `FAILURE`（运行时失败，带 `failureReason`，绝不伪造成噪声归因），默认保留 40 份按 mtime 轮转。`layout.ts` 增 `DISCARDS_DIR_NAME` / `WikiLayout.discardsDir` 并在 `ensureWikiLayout` 建目录；`DetectorDiscardInfo` 补 `startTime` / `endTime` / `messages`，否则缓冲不足丢弃永远无法复核是否误杀。
+  4. **测试**：新增 `tests/discard-dump.test.mjs`（DISCARD-DUMP-01..06，含「缓冲不足不调模型」与「调度失败不伪造丢弃归因」两条语义断言），全套 **125** 项全绿，`pnpm build` 通过；`src/wiki/README.md` 补 §3.3 / §4.5、`tests/test-suite.md` 补用例表与检查清单第 9 条。
+  5. **上线**：`lib/` 覆盖远端实例（先备份旧 lib）+ `flock` 串行重启 `koishi.service`；远端 `.patchouli/discards/` 已由新代码自动创建，`self-check?probe=1` 恢复 `ok`。**下一步观察**：留证积累后逐份对照，才能把「判定正确率」从 1 个样本变成可统计的分布。
+  6. **未做（判断留待用户）**：判据本身是否放宽。当前提示词鼓励「诚实舍弃」，而该群高频时段是梗图与短句（平均 7.9 字），天然产出不了「观点碰撞矩阵」；要不要为这类群改沉淀目标（群梗 / 黑话 / 资源链接）是产品决策，不是 bug 修复。
 - **「窗口边缘撕裂」归因收口：不是本项目的渲染 bug，是 Windows DWM / MPO 与 Chromium 合成层的冲突**：
   1. **判别链（逐层排除）**：① 截图（强制重新光栅）拍不到；② Xbox Game Bar 录屏（抓 DWM 合成后的 framebuffer）也拍不到 ⇒ 缺陷不在帧内容里；③ 关掉 Chrome「使用图形加速」后撕裂基本消失、Edge 症状减轻但不消失 ⇒ 落在呈现层；④ `chrome://version` 取证：Chrome 156.0.8078.47 + Windows 11 26H2（build 29000.9711），命令行无 `--disable-gpu-vsync` / `--disable-frame-rate-limit`；⑤ 页面侧取证：`.ptx-window` 到 `<html>` 的祖先链 `transform / filter / backdrop-filter / will-change / contain` 全为空，`dpr = 1.25`，窗口行内几何落在整设备像素（510.4 / 148 → 638 / 185）。
   2. **结论**：Windows 11 24H2 之后的 DWM 多平面叠加（MPO）与 Chromium 合成层在「拖动 promoted 层」时出帧不对齐，社区已知（24H2 起大规模报 Chromium 系应用撕裂 / 局部冻结 / 拖影）。CSS 侧无论如何都改不掉，本仓库不再为此改动样式。

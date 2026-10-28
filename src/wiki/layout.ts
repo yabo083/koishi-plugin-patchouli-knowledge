@@ -5,7 +5,8 @@
  *  - `raw/`        真理源：`raw/sessions/<entryId>.json` 存放本轮讨论的原始消息 dump，只增不改；
  *  - `wiki/`       编译产物：`wiki/debates/<entryId>.md` 词条正文；
  *  - 根下          `index.md`（导航层，单行索引）/ `log.md`（时间流水，追加式）；
- *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）。
+ *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）、
+ *                  `discards/`（被判定不沉淀的轮次留证，有界轮转）。
  *
  * 本模块只负责路径推导与目录创建，不读写任何具体文件内容。
  */
@@ -25,6 +26,8 @@ export const RAW_SESSIONS_SUBDIR = 'raw/sessions';
 export const WIKI_DEBATES_SUBDIR = 'wiki/debates';
 /** 插件私有仓储目录名。 */
 export const PATCHOULI_DIR_NAME = '.patchouli';
+/** 丢弃轮次留证子目录名（相对 `.patchouli/`）。 */
+export const DISCARDS_DIR_NAME = 'discards';
 export const INDEX_FILE_NAME = 'index.md';
 export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
@@ -44,6 +47,8 @@ export interface WikiLayout {
   entryDir: string;
   /** `.patchouli/`：插件私有仓储。 */
   patchouliDir: string;
+  /** `.patchouli/discards/`：被判定不沉淀的轮次留证（有界保留）。 */
+  discardsDir: string;
   indexPath: string;
   logPath: string;
   storePath: string;
@@ -64,6 +69,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     wikiDir: wikiSubDir,
     entryDir: nodePath.join(root, WIKI_DEBATES_SUBDIR),
     patchouliDir,
+    discardsDir: nodePath.join(patchouliDir, DISCARDS_DIR_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),
@@ -81,6 +87,7 @@ export async function ensureWikiLayout(rootDir: string): Promise<WikiLayout> {
     fs.mkdir(layout.rawSessionsDir, { recursive: true }),
     fs.mkdir(layout.entryDir, { recursive: true }),
     fs.mkdir(layout.patchouliDir, { recursive: true }),
+    fs.mkdir(layout.discardsDir, { recursive: true }),
   ]);
   return layout;
 }

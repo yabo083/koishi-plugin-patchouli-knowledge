@@ -41,7 +41,9 @@ import { ModelDispatcher } from '../dispatcher/dispatcher';
 import { WikiEngine } from '../wiki/engine';
 import { LocalStore } from '../wiki/storage';
 import type { WikiEntryRecord } from '../wiki/storage';
-import { DEFAULT_WIKI_SUBDIR, ensureWikiLayout } from '../wiki/layout';
+import { DEFAULT_WIKI_SUBDIR, ensureWikiLayout, resolveWikiLayout } from '../wiki/layout';
+import { saveDiscardDump } from '../wiki/discard-dump';
+import type { DiscardVerdict } from '../wiki/discard-dump';
 import { registerWebUi, renderTacticalDockComponent } from '../web/api';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
@@ -384,6 +386,8 @@ export class PatchouliKnowledgeSystem {
   public readonly inspector: PatchouliInspector;
   /** 解析后的 llmwiki 根目录绝对路径（相对配置按 `baseDir` 锚定）。 */
   public readonly wikiDir: string;
+  /** `.patchouli/discards/`：被判定不沉淀的轮次留证目录。 */
+  private readonly discardsDir: string;
   public readonly config: PluginOptions;
   /**
    * 启动期异步初始化的完成信号：目录骨架 + 自定义提示词回灌。
@@ -423,6 +427,7 @@ export class PatchouliKnowledgeSystem {
   ) {
     this.config = config;
     this.wikiDir = resolveWikiDir(config.storage.wikiDir, baseDir);
+    this.discardsDir = resolveWikiLayout(this.wikiDir).discardsDir;
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
     this.localStore = new LocalStore({ ...config.storage, wikiDir: this.wikiDir });
     this.dispatcher = new ModelDispatcher(config.dispatcher, dispatcherRuntime);
@@ -437,6 +442,20 @@ export class PatchouliKnowledgeSystem {
         this.logger?.info(
           `[Patchouli] 群 ${info.channelId} 讨论不足未沉淀：缓冲 ${info.messageCount} 条 < 下限 ` +
             `${info.minDiscussionMessages} 条（峰值 ${info.peakRate.toFixed(1)}/m）`,
+        );
+        // 留证不参与任何决策：内部自吞异常，`void` 掉也绝不会产生未处理的 rejection。
+        void this.recordDiscard(
+          {
+            sessionId: `floor-${info.channelId}-${info.endTime}`,
+            channelId: info.channelId,
+            startTime: info.startTime,
+            endTime: info.endTime,
+            messages: info.messages,
+            peakRate: info.peakRate,
+            triggerReason: info.triggerReason,
+            partial: false,
+          },
+          { kind: 'FLOOR', minDiscussionMessages: info.minDiscussionMessages },
         );
       },
     });
@@ -696,6 +715,25 @@ export class PatchouliKnowledgeSystem {
     );
   }
 
+  /**
+   * 把一轮被丢弃的讨论连同判定依据留证到 `.patchouli/discards/<date>-<sessionId>.json`。
+   *
+   * 为什么必须留证：`discardReason` / `qualityScore` 是模型自评，事后无法复核。
+   * 只留一行日志时，「这轮确实没料」与「判据过严误杀」不可区分。
+   * 纯观测路径：任何 IO 异常都降级为告警，绝不影响沉淀主流程与 AIMD 闭环。
+   */
+  private async recordDiscard(session: DiscussionSession, verdict: DiscardVerdict): Promise<void> {
+    try {
+      const saved = await saveDiscardDump({ dir: this.discardsDir, session, verdict });
+      if (saved.pruned.length > 0) {
+        this.logger?.info(`[Patchouli] 丢弃留证已轮转：移除 ${saved.pruned.length} 份最早文件`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger?.warn(`[Patchouli] 丢弃留证写入失败: ${msg}`);
+    }
+  }
+
   private async handleQuiescence(session: DiscussionSession): Promise<void> {
     this.logger?.info(
       `[Patchouli] 群 ${session.channelId} 讨论平息，开启迟智沉淀。消息数: ${session.messages.length}，峰值速率: ${session.peakRate.toFixed(1)}/m`
@@ -729,9 +767,19 @@ export class PatchouliKnowledgeSystem {
       } else if (result.discardReason !== null) {
         // 模型明确判定不值得沉淀：归因枚举本身即调节信号。
         this.logger?.info(`[Patchouli] 本轮讨论主动舍弃 (${result.discardReason}，${quality})`);
+        await this.recordDiscard(session, {
+          kind: 'MODEL',
+          discardReason: result.discardReason,
+          qualityScore: result.qualityScore,
+        });
       } else {
         // 运行时失败 / 取消 / 输出不可解析：与「判定为噪声」严格区分。
         this.logger?.warn(`[Patchouli] 本轮调度未产出词条 (${quality}): ${result.failureReason ?? '未知原因'}`);
+        await this.recordDiscard(session, {
+          kind: 'FAILURE',
+          qualityScore: result.qualityScore,
+          failureReason: result.failureReason ?? '未知原因',
+        });
       }
 
       // 4. 闭环第三维：质量信号 → AIMD 门限步进 → 该群快照持久化

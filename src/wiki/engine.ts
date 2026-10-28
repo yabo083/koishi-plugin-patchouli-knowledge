@@ -951,7 +951,7 @@ function normalizeDate(date: string, nowMs: number): string {
   return formatDate(new Date(nowMs));
 }
 
-function formatDate(at: Date): string {
+export function formatDate(at: Date): string {
   return `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}`;
 }
 

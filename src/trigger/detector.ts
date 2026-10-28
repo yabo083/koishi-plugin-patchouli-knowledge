@@ -178,6 +178,17 @@ export interface DetectorDiscardInfo {
   peakRate: number;
   /** 本轮突发的触发依据（人类可读，含次级突发波数）。 */
   triggerReason: string;
+  /** 本轮讨论起始时刻（毫秒，逻辑时间）。 */
+  startTime: number;
+  /** 本轮最后一条被缓存消息的时刻（毫秒，逻辑时间）。 */
+  endTime: number;
+  /**
+   * 被丢弃的消息全集（只读副本）。
+   *
+   * 没有内容就无法复核「缓冲不足」是冷群短对话还是门限过高的误杀，
+   * 因此诊断口一并交出消息，由宿主决定是否留证落盘。
+   */
+  messages: ChatMessage[];
 }
 
 export interface DetectorConfig {
@@ -1042,6 +1053,9 @@ export class BurstQuiescenceDetector {
         minDiscussionMessages: options.minDiscussionMessages,
         peakRate,
         triggerReason: reason,
+        startTime,
+        endTime,
+        messages: messages.slice(),
       });
       state.phase = 'IDLE';
       return;

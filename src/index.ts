@@ -11,6 +11,7 @@ export * from './dispatcher/prompts';
 export * from './dispatcher/dispatcher';
 export * from './wiki/layout';
 export * from './wiki/engine';
+export * from './wiki/discard-dump';
 export * from './wiki/storage';
 export * from './plugin/index';
 export * from './plugin/rich-message';
