@@ -150,6 +150,9 @@
 | **DISCARD-DUMP-04** | 模型判定舍弃 | 真实 `PatchouliKnowledgeSystem` + 假模型返回 `shouldDiscard`：留证 `kind=MODEL`、`discardReason=LOW_DENSITY`、`qualityScore=0.15`，`messageCount` 等于本轮缓冲全部消息，`wiki/debates/` 仍为空 | 插件 `handleQuiescence` 舍弃分支 |
 | **DISCARD-DUMP-05** | 缓冲不足（未调模型） | `minDiscussionMessages=50`、本轮 10 条：模型一次都不调用，留证 `kind=FLOOR` 且带 `minDiscussionMessages=50` | `DetectorDiscardInfo.messages` + `onDiscard` 组装 |
 | **DISCARD-DUMP-06** | 调度运行时失败 | 模型端点 503：留证 `kind=FAILURE`、`failureReason` 非空、`discardReason` 为 `undefined`（不得把失败伪造成「判定为噪声」） | 插件失败分支与舍弃分支严格分离 |
+| **DISCARD-DUMP-07** | 字节预算（8 MiB 默认） | 三份各 2KB+ 的留证：预算只够最新两份时最旧一份被删；预算连一份都不够时**仍保留最新一份**，绝不删空 | `pruneDiscardDumps` 从最新往旧累计 size |
+| **DISCARD-DUMP-08** | 单条内容截断 | 3000 个代理对字符截到 `DISCARD_MESSAGE_MAX_CHARS`（2000 码点）且以 `…` 收尾、不出现半个代理对；短消息原样保留 | `clampMessageContents` 按码点切片 |
+| **DISCARD-DUMP-09** | 开关关闭（默认值） | `observability.discardDumps=false` 时舍弃轮次**零写入**，`.patchouli/discards/` 目录也不创建（`fs.stat` 必须 ENOENT） | 插件 `recordDiscard` 首行短路 + 懒创建目录 |
 
 ---
 

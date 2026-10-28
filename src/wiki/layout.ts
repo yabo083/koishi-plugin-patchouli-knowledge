@@ -6,7 +6,7 @@
  *  - `wiki/`       编译产物：`wiki/debates/<entryId>.md` 词条正文；
  *  - 根下          `index.md`（导航层，单行索引）/ `log.md`（时间流水，追加式）；
  *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）、
- *                  `discards/`（被判定不沉淀的轮次留证，有界轮转）。
+ *                  `discards/`（被判定不沉淀的轮次留证，可开关、有界轮转、懒创建）。
  *
  * 本模块只负责路径推导与目录创建，不读写任何具体文件内容。
  */
@@ -80,6 +80,9 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
 /**
  * 创建 llmwiki 完整骨架：`raw/sessions/`、`wiki/debates/`、`.patchouli/`。
  * `mkdir -p` 语义，幂等；已存在的目录不会被清理或改写。
+ *
+ * `.patchouli/discards/` **不在这里创建**：丢弃留证是可关闭的排障能力，
+ * 由 `saveDiscardDump` 在真正写第一份时懒创建，关闭开关的实例不留空目录。
  */
 export async function ensureWikiLayout(rootDir: string): Promise<WikiLayout> {
   const layout = resolveWikiLayout(rootDir);
@@ -87,7 +90,6 @@ export async function ensureWikiLayout(rootDir: string): Promise<WikiLayout> {
     fs.mkdir(layout.rawSessionsDir, { recursive: true }),
     fs.mkdir(layout.entryDir, { recursive: true }),
     fs.mkdir(layout.patchouliDir, { recursive: true }),
-    fs.mkdir(layout.discardsDir, { recursive: true }),
   ]);
   return layout;
 }

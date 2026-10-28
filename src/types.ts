@@ -340,6 +340,28 @@ export interface PatchouliPluginConfig {
   dispatcher: DispatcherConfig;
   storage: WikiStorageConfig;
   notifyOnSummarized: boolean; // 是否在总结完成后在群里发送轻提示
+  /**
+   * 可观测性与排障留证开关。缺省（旧配置 / 未写该项）按**全部关闭**处理：
+   * 普通用户只需要知识库与面板，排障证据由运维显式开启。
+   */
+  observability?: ObservabilityConfig;
+}
+
+/**
+ * 可观测性配置。
+ *
+ * 内存侧的遥测（环形缓冲：全局 300 条 trace、每群 50 条、每群 1024 条账本事件）
+ * 恒定开启——它驱动监控页且体积有硬上限；**落盘侧**的丢弃留证会占用磁盘，
+ * 因此单独给开关，关闭时不落一个字节、也不建目录。
+ */
+export interface ObservabilityConfig {
+  /**
+   * 把被判定不沉淀的整轮讨论留证到 `<wikiDir>/.patchouli/discards/`。
+   *
+   * 默认 `false`。开启后仍受三重硬上限约束（份数 40 / 8 MiB / 单条 2000 字），
+   * 不存在无界膨胀路径。
+   */
+  discardDumps: boolean;
 }
 
 /**

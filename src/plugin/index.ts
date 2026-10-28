@@ -371,6 +371,13 @@ export const Config: Schema<PluginOptions> = Schema.object({
       ),
     databasePath: Schema.string().description('本地持久化索引数据库/存储路径（可选，默认 <wikiDir>/.patchouli/store.json）'),
   }).description('本地持久化与 Wiki 存储配置'),
+  observability: Schema.object({
+    discardDumps: Schema.boolean()
+      .default(false)
+      .description(
+        '把被判定不沉淀的整轮讨论留证到 <wikiDir>/.patchouli/discards/（排障用；默认关闭，开启后仍受 40 份 / 8 MiB / 单条 2000 字三重上限）',
+      ),
+  }).description('可观测性与排障留证（内存侧遥测恒定开启且有硬上限，本项只管落盘）'),
 }) as unknown as Schema<PluginOptions>;
 
 export class PatchouliKnowledgeSystem {
@@ -720,9 +727,13 @@ export class PatchouliKnowledgeSystem {
    *
    * 为什么必须留证：`discardReason` / `qualityScore` 是模型自评，事后无法复核。
    * 只留一行日志时，「这轮确实没料」与「判据过严误杀」不可区分。
+   *
+   * 开关：`observability.discardDumps`，缺省关闭——普通用户不需要排障证据，
+   * 也不该为此付磁盘。开启后仍受份数 / 字节 / 单条长度三重硬上限约束。
    * 纯观测路径：任何 IO 异常都降级为告警，绝不影响沉淀主流程与 AIMD 闭环。
    */
   private async recordDiscard(session: DiscussionSession, verdict: DiscardVerdict): Promise<void> {
+    if (this.config.observability?.discardDumps !== true) return;
     try {
       const saved = await saveDiscardDump({ dir: this.discardsDir, session, verdict });
       if (saved.pruned.length > 0) {
