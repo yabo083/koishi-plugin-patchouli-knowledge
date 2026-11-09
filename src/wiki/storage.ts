@@ -17,6 +17,7 @@ import type {
   CadenceMetrics,
   CadencePhase,
   CadenceStateSnapshot,
+  TopicTimelineItem,
   TriggerOptions,
   WikiEntry,
   WikiStorageConfig,
@@ -38,6 +39,12 @@ export interface WikiEntryRecord {
   /** 参与本场讨论的发言人（去重，按首次有效发言顺序）。 */
   participants: string[];
   metadata: WikiEntry['metadata'];
+  /** 词条种类；缺省等价于 `debate`（旧库无此字段）。 */
+  kind?: WikiEntry['kind'];
+  /** 真理源相对路径（多源词条：主题聚合）。 */
+  sources?: string[];
+  /** 主题时间轴（仅 `kind: 'topic'`；旧库无此键即视为空时间轴）。 */
+  timeline?: TopicTimelineItem[];
   /** 词条 Markdown 的相对 / 绝对路径（若由 `WikiEngine` 落盘后回填）。 */
   path?: string;
   createdAt: number;
@@ -161,6 +168,14 @@ export class LocalStore {
       };
       if (entryPath !== undefined) record.path = entryPath;
       else if (previous?.path !== undefined) record.path = previous.path;
+      const kind = entry.kind ?? previous?.kind;
+      if (kind !== undefined) record.kind = kind;
+      if (entry.sources !== undefined) record.sources = [...entry.sources];
+      else if (previous?.sources !== undefined) record.sources = [...previous.sources];
+      // 时间轴随词条覆写：给出 `timeline` 时整份替换（主题聚合总是给出合并后的完整时间轴），
+      // 未给出时沿用旧值，旧库无此键则不写。
+      if (entry.timeline !== undefined) record.timeline = entry.timeline.map(copyTimelineItem);
+      else if (previous?.timeline !== undefined) record.timeline = previous.timeline.map(copyTimelineItem);
       await this.commit({
         version: store.version,
         entries: { ...store.entries, [entry.id]: record },
@@ -241,6 +256,9 @@ export class LocalStore {
    * 默认 `view: 'full'` —— 先匹配 id / 标题 / 摘要 / 标签，未命中的词条再穿透其
    * Markdown 正文（背景、观点碰撞矩阵、共识、分歧、原始引用）二次匹配；
    * `view: 'meta'` 可退回纯元数据检索。空关键词等价于“该范围内全部词条”。
+   *
+   * 排序：命中位置权重（标题 3 > id/摘要/标签 2 > 正文 1）逐词累加后倒序，
+   * 同分按 `createdAt` 倒序、再按 `id` 升序稳定收敛；空关键词沿用日期倒序。
    */
   async searchEntries(
     keyword: string,
@@ -248,12 +266,97 @@ export class LocalStore {
     options: { view?: 'meta' | 'full'; limit?: number } = {},
   ): Promise<WikiEntryRecord[]> {
     const tokens = keyword.toLowerCase().split(/\s+/).filter((token) => token.length > 0);
-    return this.queryEntries({
-      channelId,
-      keyword: tokens.join(' '),
-      view: options.view ?? 'full',
-      limit: options.limit,
+    const view = options.view ?? 'full';
+    if (tokens.length === 0) {
+      return this.queryEntries({ channelId, view, limit: options.limit });
+    }
+
+    const matched = await this.queryEntries({ channelId, keyword: tokens.join(' '), view });
+    if (matched.length <= 1) {
+      const only = matched.map(copyRecord);
+      return options.limit === undefined ? only : only.slice(0, Math.max(0, options.limit));
+    }
+
+    const ranked: Array<{ record: WikiEntryRecord; score: number }> = [];
+    for (const record of matched) {
+      ranked.push({ record, score: await this.rankRecord(record, tokens, view) });
+    }
+    ranked.sort((left, right) => {
+      if (left.score !== right.score) return right.score - left.score;
+      if (left.record.createdAt !== right.record.createdAt) return right.record.createdAt - left.record.createdAt;
+      if (left.record.id === right.record.id) return 0;
+      return left.record.id < right.record.id ? -1 : 1;
     });
+
+    const limited = options.limit === undefined ? ranked : ranked.slice(0, Math.max(0, options.limit));
+    return limited.map((item) => copyRecord(item.record));
+  }
+
+  /**
+   * 检索排序权重：标题命中（3）> id/摘要/标签命中（2）> 仅正文命中（1），逐词累加。
+   * 元数据全命中时不再读正文文件；`view: 'meta'` 下正文权重恒为 0。
+   */
+  private async rankRecord(
+    record: WikiEntryRecord,
+    tokens: readonly string[],
+    view: 'meta' | 'full',
+  ): Promise<number> {
+    const title = record.title.toLowerCase();
+    const meta = [record.id, record.summary, ...record.tags].join(' ').toLowerCase();
+    let score = 0;
+    let needsBody = false;
+    for (const token of tokens) {
+      if (title.includes(token)) score += 3;
+      else if (meta.includes(token)) score += 2;
+      else needsBody = true;
+    }
+    if (!needsBody || view !== 'full') return score;
+
+    const body = await this.readBodyHaystack(record.path);
+    if (body.length === 0) return score;
+    for (const token of tokens) {
+      if (title.includes(token) || meta.includes(token)) continue;
+      if (body.includes(token)) score += 1;
+    }
+    return score;
+  }
+
+  /**
+   * 按 `createdAt` 落在 `[fromMs, toMs)` 区间内取词条，升序返回（同一时刻按 `id` 升序）。
+   * 纯内存读：不触碰磁盘，供「主题校准」挑选窗口内尚未归入主题的词条使用。
+   */
+  async listEntriesBetween(fromMs: number, toMs: number, channelId?: string): Promise<WikiEntryRecord[]> {
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) {
+      throw new TypeError('LocalStore.listEntriesBetween: fromMs / toMs 必须是毫秒时间戳');
+    }
+    const store = await this.load();
+    const matched = Object.values(store.entries).filter(
+      (record) =>
+        (channelId === undefined || record.channelId === channelId) &&
+        record.createdAt >= fromMs &&
+        record.createdAt < toMs,
+    );
+    matched.sort((left, right) => {
+      if (left.createdAt !== right.createdAt) return left.createdAt - right.createdAt;
+      if (left.id === right.id) return 0;
+      return left.id < right.id ? -1 : 1;
+    });
+    return matched.map(copyRecord);
+  }
+
+  /**
+   * 按状态取词条（可选限定群），日期倒序（同日按 `updatedAt` 倒序）。
+   * 供主题聚合挑选 30 天内仍待定 / 未决的候选（按时间轴成员判定）。
+   */
+  async listEntriesByStatus(status: EntryStatus, channelId?: string): Promise<WikiEntryRecord[]> {
+    if (!isEntryStatus(status)) {
+      throw new TypeError('LocalStore.listEntriesByStatus: status 必须是 verified / tentative / open / superseded');
+    }
+    const store = await this.load();
+    const matched = Object.values(store.entries).filter(
+      (record) => record.status === status && (channelId === undefined || record.channelId === channelId),
+    );
+    return matched.sort(compareRecords).map(copyRecord);
   }
 
   /** 已沉淀词条涉及的群聊（升序去重），供前端群聊筛选下拉使用。 */
@@ -400,7 +503,7 @@ export class LocalStore {
     const tempPath = `${this.filePath}.${process.pid}.${this.now()}.tmp`;
     try {
       await fs.writeFile(tempPath, payload, 'utf8');
-      await fs.rename(tempPath, this.filePath);
+      await renameWithRetry(tempPath, this.filePath);
     } catch (error) {
       await fs.rm(tempPath, { force: true }).catch(noop);
       throw error;
@@ -496,7 +599,39 @@ function parseEntryRecord(value: unknown): WikiEntryRecord | undefined {
   };
   const path = readString(value, 'path');
   if (path !== undefined) record.path = path;
+  const kindValue = readString(value, 'kind');
+  if (kindValue === 'debate' || kindValue === 'topic') record.kind = kindValue;
+  if (Array.isArray(value.sources)) record.sources = readStringArray(value, 'sources');
+  const timeline = parseTimeline(value.timeline);
+  if (timeline !== undefined) record.timeline = timeline;
   return record;
+}
+
+/**
+ * 解析持久化时间轴：逐项校验，任何一项不合法即整份作废（时间轴是结构，不做部分保留）。
+ * 旧库无该键时返回 `undefined`（记录保持无时间轴）。
+ */
+function parseTimeline(value: unknown): TopicTimelineItem[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items: TopicTimelineItem[] = [];
+  for (const item of value) {
+    if (!isObject(item)) return undefined;
+    const entryId = readString(item, 'entryId');
+    const date = readString(item, 'date');
+    const title = readString(item, 'title');
+    const summary = readString(item, 'summary');
+    if (entryId === undefined || entryId === '') return undefined;
+    if (date === undefined || title === undefined || summary === undefined) return undefined;
+    const contribution = readString(item, 'contribution');
+    items.push({
+      entryId,
+      date,
+      title,
+      summary,
+      ...(contribution !== undefined && contribution !== '' ? { contribution } : {}),
+    });
+  }
+  return items;
 }
 
 function parseCadenceState(value: unknown): CadenceStateSnapshot | undefined {
@@ -552,7 +687,9 @@ function readTriggerOptions(value: unknown): Partial<TriggerOptions> {
 }
 
 function isEntryStatus(value: string | undefined): value is EntryStatus {
-  return value === 'verified' || value === 'tentative' || value === 'open';
+  return (
+    value === 'verified' || value === 'tentative' || value === 'open' || value === 'superseded'
+  );
 }
 
 function isCadencePhase(value: string | undefined): value is CadencePhase {
@@ -598,11 +735,36 @@ function assertSavableEntry(entry: WikiEntry): void {
     throw new TypeError('LocalStore.saveEntry: entry.date 必填 (YYYY-MM-DD)');
   }
   if (!isEntryStatus(entry.status)) {
-    throw new TypeError('LocalStore.saveEntry: entry.status 必须是 verified / tentative / open');
+    throw new TypeError(
+      'LocalStore.saveEntry: entry.status 必须是 verified / tentative / open / superseded',
+    );
   }
   if (!Array.isArray(entry.tags)) {
     throw new TypeError('LocalStore.saveEntry: entry.tags 必须是字符串数组');
   }
+  if (entry.timeline !== undefined && !isValidTimeline(entry.timeline)) {
+    throw new TypeError('LocalStore.saveEntry: entry.timeline 必须是合法的 TopicTimelineItem 数组');
+  }
+}
+
+/** 时间轴结构校验：`entryId/date/title/summary` 为非空字符串，`contribution` 可选字符串。 */
+function isValidTimeline(value: unknown): value is TopicTimelineItem[] {
+  if (!Array.isArray(value)) return false;
+  return value.every((item: unknown) => {
+    if (!isObject(item)) return false;
+    const required = ['entryId', 'date', 'title', 'summary'] as const;
+    for (const key of required) {
+      const field = item[key];
+      if (typeof field !== 'string' || field.trim() === '') return false;
+    }
+    const contribution = item.contribution;
+    return contribution === undefined || typeof contribution === 'string';
+  });
+}
+
+/** 时间轴节点浅拷贝（对象内全是原始类型，复制一层即可断开引用）。 */
+function copyTimelineItem(item: TopicTimelineItem): TopicTimelineItem {
+  return { ...item };
 }
 
 function assertEntryId(method: string, id: string): void {
@@ -622,7 +784,9 @@ function assertEntryPatch(patch: WikiEntryPatch): void {
     throw new TypeError('LocalStore.updateEntry: patch.summary 必须是字符串');
   }
   if (patch.status !== undefined && !isEntryStatus(patch.status)) {
-    throw new TypeError('LocalStore.updateEntry: patch.status 必须是 verified / tentative / open');
+    throw new TypeError(
+      'LocalStore.updateEntry: patch.status 必须是 verified / tentative / open / superseded',
+    );
   }
   if (patch.tags !== undefined && !isStringArray(patch.tags)) {
     throw new TypeError('LocalStore.updateEntry: patch.tags 必须是字符串数组');
@@ -658,6 +822,8 @@ function copyRecord(record: WikiEntryRecord): WikiEntryRecord {
     participants: [...record.participants],
     metadata: { ...record.metadata },
   };
+  if (record.sources !== undefined) copy.sources = [...record.sources];
+  if (record.timeline !== undefined) copy.timeline = record.timeline.map(copyTimelineItem);
   return copy;
 }
 
@@ -681,6 +847,25 @@ function compareRecords(left: WikiEntryRecord, right: WikiEntryRecord): number {
 function isErrnoCode(error: unknown, code: string): boolean {
   if (typeof error !== 'object' || error === null || !('code' in error)) return false;
   return error.code === code;
+}
+
+/**
+ * Windows 上目标文件可能被索引器 / 杀软短暂占用，`rename` 会返回 EPERM / EBUSY。
+ * 这是瞬时锁而非数据错误：20/40/60/80ms 有界重试，仍失败才向上抛。
+ */
+async function renameWithRetry(from: string, to: string, attempts = 5): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await fs.rename(from, to);
+      return;
+    } catch (error) {
+      const transient = isErrnoCode(error, 'EPERM') || isErrnoCode(error, 'EBUSY') || isErrnoCode(error, 'EACCES');
+      if (!transient || attempt >= attempts) throw error;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, attempt * 20);
+      await promise;
+    }
+  }
 }
 
 function noop(): void {

@@ -3,7 +3,8 @@
  *
  * 职责：
  * 1. 接收触发器结算出的 `DiscussionSession`，装配 Prompt 矩阵（`./prompts.ts`）；
- * 2. 通过 Node 原生 fetch 调用 OpenAI Chat Completions 兼容端点（支持 baseURL / apiKey / model / temperature）；
+ * 2. 通过 Node 原生 fetch 调用可插拔端点协议（默认 OpenAI Responses `/responses`；
+ *    `chat-completions` 保留为兼容选项），传输层统一处理超时 / 重试 / 降级；
  * 3. 解析模型返回的 JSON 或 Markdown，严格校验并修补为 `WikiEntry` 契约对象；
  * 4. 输出 `DispatcherResult`（`entry` / `qualityScore` / `discardReason` / `tokensUsed`）；
  * 5. 全链路降级：JSON 代码块 → 裸 JSON → Markdown 结构、字段缺失修补、非知识讨论安全舍弃。
@@ -25,7 +26,6 @@ import type {
   WikiEntry,
 } from '../types';
 import {
-  MODEL_OUTPUT_JSON_SCHEMA,
   buildMessages,
   filterNoiseMessages,
   formatLocalDate,
@@ -35,6 +35,30 @@ import {
   type PromptBuildOptions,
   type PromptMessage,
 } from './prompts';
+import {
+  DEFAULT_PROTOCOL_ID,
+  isProtocolId,
+  normalizeBaseURL,
+  protocolUrl,
+  resolveProtocol,
+  ProtocolParseError,
+  type ModelProtocol,
+  type ProtocolCompletion,
+  type ProtocolFormat,
+  type ProtocolId,
+} from './protocols';
+
+export {
+  DEFAULT_DISPATCHER_BASE_URL,
+  DEFAULT_PROTOCOL_ID,
+  MODEL_PROTOCOLS,
+  chatCompletionsUrl,
+  isProtocolId,
+  normalizeBaseURL,
+  protocolUrl,
+  resolveProtocol,
+} from './protocols';
+export type { ModelProtocol, ProtocolFormat, ProtocolId } from './protocols';
 
 /* ------------------------------------------------------------------ *
  * 一、对外运行时类型
@@ -45,6 +69,7 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export interface DispatcherLogger {
   debug?(message: string): void;
+  info?(message: string): void;
   warn?(message: string): void;
   error?(message: string): void;
 }
@@ -55,20 +80,20 @@ export interface DispatcherRuntimeOptions {
   fetch?: FetchLike;
   /** ChatLuna 桥接调用器（当接入 ChatLuna 体系时优先通过此调用器推理） */
   chatluna?: ChatLunaInvoker;
-  /** 单次请求超时（毫秒，默认 60000） */
+  /** 单次请求超时（毫秒，默认 120000；流式长推理需要更宽裕的窗口） */
   timeoutMs?: number;
   /** 可重试错误（网络/限流/5xx）的最大重试次数（默认 1） */
   maxRetries?: number;
   /** 首次重试的退避基数（毫秒，默认 800，指数退避） */
   retryDelayMs?: number;
-  /** 是否请求 `response_format: json_object`（默认 true，端点不支持时自动降级） */
+  /** 是否请求结构化 JSON 输出（默认 true；按协议映射到 text.format 或 response_format，端点拒绝时自动降级） */
   jsonMode?: boolean;
   /** 允许注入的日志器，绝不记录消息正文与密钥 */
   logger?: DispatcherLogger;
 }
 
-/** 归一化后的响应协议三态；`structured` 走 OpenAI Structured Outputs。 */
-export type ResponseFormatMode = 'json_object' | 'structured' | 'text';
+/** 归一化后的输出格式三态；`structured` 走严格 JSON Schema。 */
+export type ResponseFormatMode = ProtocolFormat;
 
 export interface DispatchOptions extends PromptBuildOptions {
   /** 外部取消信号（例如插件卸载或队列清理） */
@@ -107,7 +132,7 @@ class RetryableTransportError extends Error {
 
 class JsonModeUnsupportedError extends Error {
   constructor() {
-    super('端点不支持 response_format=json_object');
+    super('端点不支持当前输出格式');
     this.name = 'JsonModeUnsupportedError';
   }
 }
@@ -251,25 +276,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * 四、端点与配置归一化
  * ------------------------------------------------------------------ */
 
-export const DEFAULT_DISPATCHER_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_TEMPERATURE = 0.35;
 export const DEFAULT_MAX_TOKENS = 2_048;
-export const DEFAULT_TIMEOUT_MS = 60_000;
+export const DEFAULT_TIMEOUT_MS = 120_000;
 /** 模型未给出可解析评分时的中性值（不触发 AIMD 的放宽分支）。 */
 export const DEFAULT_QUALITY_SCORE = 0.5;
-
-/** 归一化 baseURL：允许传入 `https://host/v1`、`.../v1/` 甚至完整 `/chat/completions`。 */
-export function normalizeBaseURL(baseURL?: string): string {
-  const raw = (baseURL ?? '').trim() || DEFAULT_DISPATCHER_BASE_URL;
-  const withoutSlash = raw.replace(/\/+$/u, '');
-  const withoutEndpoint = withoutSlash.replace(/\/chat\/completions$/u, '');
-  return withoutEndpoint.replace(/\/+$/u, '') || DEFAULT_DISPATCHER_BASE_URL;
-}
-
-/** 计算 Chat Completions 端点（幂等）。 */
-export function chatCompletionsUrl(baseURL?: string): string {
-  return `${normalizeBaseURL(baseURL)}/chat/completions`;
-}
 
 function resolveApiKey(configKey?: string): string | undefined {
   const direct = configKey?.trim();
@@ -347,10 +358,14 @@ type SectionKey =
   | 'tags'
   | 'status'
   | 'discard'
+  | 'narrative'
+  | 'glossary'
   | 'other';
 
 const SECTION_MATCHERS: ReadonlyArray<{ key: SectionKey; pattern: RegExp }> = [
   { key: 'status', pattern: /状态|status/iu },
+  { key: 'narrative', pattern: /讨论脉络|主题综述|脉络|narrative/iu },
+  { key: 'glossary', pattern: /名词注|术语|glossary|terminology/iu },
   { key: 'title', pattern: /标题|title/iu },
   { key: 'summary', pattern: /摘要|概要|一句话|总结|summary|tl;?dr/iu },
   { key: 'background', pattern: /背景|起因|语境|background|context/iu },
@@ -439,6 +454,8 @@ export function parseMarkdownAnalysis(text: string): Record<string, unknown> | u
   const result: Record<string, unknown> = {};
   const summary: string[] = [];
   const background: string[] = [];
+  const narrative: string[] = [];
+  const glossaryLines: string[] = [];
   const consensus: string[] = [];
   const openQuestions: string[] = [];
   const participants: string[] = [];
@@ -519,6 +536,12 @@ export function parseMarkdownAnalysis(text: string): Record<string, unknown> | u
       case 'background':
         background.push(body);
         break;
+      case 'narrative':
+        narrative.push(body);
+        break;
+      case 'glossary':
+        glossaryLines.push(body);
+        break;
       case 'consensus':
         consensus.push(body);
         break;
@@ -570,6 +593,14 @@ export function parseMarkdownAnalysis(text: string): Record<string, unknown> | u
 
   if (summary.length > 0) result.summary = truncateText(summary.join(' '), 300);
   if (background.length > 0) result.background = truncateText(background.join(' '), 800);
+  if (narrative.length > 0) result.narrative = narrative.join('\n\n');
+  if (glossaryLines.length > 0) {
+    const glossary = glossaryLines
+      .map((line) => /^\*\*(.+?)\*\*\s*[:：]\s*(.+)$/u.exec(line) ?? /^(.+?)\s*[:：]\s*(.+)$/u.exec(line))
+      .map((match) => (match ? { term: match[1].trim(), note: match[2].trim() } : undefined))
+      .filter((item): item is { term: string; note: string } => item !== undefined);
+    if (glossary.length > 0) result.glossary = glossary;
+  }
   if (consensus.length > 0) result.consensus = consensus;
   if (openQuestions.length > 0) result.openQuestions = openQuestions;
   if (participants.length > 0) result.participants = dedupeStrings(participants);
@@ -693,6 +724,47 @@ function coerceDebatePoints(value: unknown): WikiDebatePoint[] {
     points.push(point);
   }
   return points;
+}
+
+/** 词条主体叙事的上限（字符）。 */
+const NARRATIVE_MAX_CHARS = 4_000;
+/** 名词注条目上限与字段长度上限。 */
+const GLOSSARY_MAX_ITEMS = 8;
+const GLOSSARY_TERM_MAX_CHARS = 24;
+const GLOSSARY_NOTE_MAX_CHARS = 160;
+
+/**
+ * 归一化讨论脉络 / 主题综述正文：保留段落空行（`\r\n` 归一、≥3 个换行折叠为段落分隔），
+ * 不做单行化截断，只在超长时按字符数截断。供沉淀词条与主题综述共用。
+ */
+export function coerceNarrative(value: unknown): string {
+  const raw = toText(value);
+  if (!raw) return '';
+  const normalized = raw
+    .replace(/\r\n?/gu, '\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+  return normalized.length > NARRATIVE_MAX_CHARS ? normalized.slice(0, NARRATIVE_MAX_CHARS).trimEnd() : normalized;
+}
+
+/**
+ * 归一化名词注：只收 `{term, note}`（容忍 `词` / `释义` 键）对象，缺字段的条目丢弃；
+ * term ≤24 字、note ≤160 字，按 term 去重，最多保留 8 条。供沉淀词条与主题聚合共用。
+ */
+export function coerceGlossary(value: unknown): NonNullable<WikiEntry['glossary']> {
+  const items: NonNullable<WikiEntry['glossary']> = [];
+  const seen = new Set<string>();
+  for (const candidate of asArray(value)) {
+    if (items.length >= GLOSSARY_MAX_ITEMS) break;
+    const record = asRecord(candidate);
+    if (!record) continue;
+    const term = truncateText(toText(pickField(record, ['term', 'word', 'name', '词', '名词', '术语'])) ?? '', GLOSSARY_TERM_MAX_CHARS);
+    const note = truncateText(toText(pickField(record, ['note', 'meaning', 'definition', '释义', '含义', '解释'])) ?? '', GLOSSARY_NOTE_MAX_CHARS);
+    if (!term || !note || seen.has(term)) continue;
+    seen.add(term);
+    items.push({ term, note });
+  }
+  return items;
 }
 
 function coerceKeyQuotes(value: unknown): WikiEntry['keyQuotes'] {
@@ -868,9 +940,12 @@ export function buildWikiEntry(
     pickField(payload, ['keyQuotes', 'key_quotes', 'quotes', '关键发言', '精彩原话', '原句采撷']),
   );
   const summary = truncateText(toText(pickField(payload, ['summary', '摘要', '一句话摘要', 'tl;dr'])) ?? '', 300);
+  const narrative = coerceNarrative(pickField(payload, ['narrative', '讨论脉络', '脉络', '叙述']));
+  const glossary = coerceGlossary(pickField(payload, ['glossary', 'terms', '名词注', '术语']));
 
   const hasSubstance =
     summary.length > 0 ||
+    narrative.length > 0 ||
     debateMatrix.length > 0 ||
     consensus.length > 0 ||
     openQuestions.length > 0 ||
@@ -927,52 +1002,18 @@ export function buildWikiEntry(
     openQuestions,
     keyQuotes,
     metadata,
+    ...(narrative.length > 0 ? { narrative } : {}),
+    ...(glossary.length > 0 ? { glossary } : {}),
   };
 }
 
 /* ------------------------------------------------------------------ *
  * 八、响应体提取
+ *
+ * 具体形状由 `this.protocol.parse()` 负责；调度器只消费统一的三字段结果。
  * ------------------------------------------------------------------ */
 
-interface CompletionResponse {
-  text: string;
-  tokensUsed?: number;
-  finishReason?: string;
-}
-
-function extractContentText(value: unknown): string | undefined {
-  if (typeof value === 'string') return value.length > 0 ? value : undefined;
-  if (Array.isArray(value)) {
-    const parts: string[] = [];
-    for (const part of value) {
-      const record = asRecord(part);
-      if (!record) continue;
-      const text = toText(record.text);
-      if (text) parts.push(text);
-    }
-    return parts.length > 0 ? parts.join('') : undefined;
-  }
-  return undefined;
-}
-
-function extractCompletion(payload: unknown): CompletionResponse {
-  const root = asRecord(payload);
-  if (!root) throw new ModelResponseError('响应体不是 JSON 对象');
-  const choices = asArray(root.choices);
-  const first = asRecord(choices[0]);
-  if (!first) throw new ModelResponseError('响应缺少 choices[0]');
-
-  const message = asRecord(first.message);
-  const text = extractContentText(message?.content) ?? toText(first.text);
-  if (!text) throw new ModelResponseError('响应缺少 choices[0].message.content');
-
-  const usage = asRecord(root.usage);
-  const tokensUsed =
-    toFiniteNumber(pickField(usage ?? {}, ['total_tokens', 'totalTokens'])) ?? undefined;
-  const finishReason = toText(first.finish_reason);
-
-  return { text, tokensUsed, finishReason };
-}
+interface CompletionResponse extends ProtocolCompletion {}
 
 async function readErrorBody(response: Response): Promise<string> {
   try {
@@ -1002,13 +1043,16 @@ function isRetryableStatus(status: number): boolean {
  * ```
  */
 export class ModelDispatcher {
-  /** standalone 直连端点（仅在降级到独立 API 时使用，ChatLuna 通道不读取） */
+  /** 当前协议的实际端点（字段名为兼容旧调用方保留；随 `protocol` 变化） */
   readonly chatUrl: string;
+  /** 当前生效的端点协议 id。 */
+  readonly protocolId: ProtocolId;
   /** 显式模型标识；留空 = 继承 ChatLuna 平台默认模型 */
   readonly model: string;
   readonly temperature: number;
   readonly maxTokens: number;
 
+  private readonly protocol: ModelProtocol;
   private readonly apiKey?: string;
   /** 配置对象的实时引用：系统提示词（尤其是 `customSystemPrompt`）必须随热更新即时生效。 */
   private readonly config: DispatcherConfig;
@@ -1024,7 +1068,15 @@ export class ModelDispatcher {
     // 模型标识允许留空：ChatLuna 模式下留空即继承平台的默认模型（config.defaultModel），
     // 只有回退到 standalone 直连 API 时才必须具备显式模型（见 complete()）。
     this.model = typeof config.model === 'string' ? config.model.trim() : '';
-    this.chatUrl = chatCompletionsUrl(config.baseURL);
+    this.logger = runtime.logger;
+    this.protocol = resolveProtocol(config.protocol);
+    this.protocolId = this.protocol.id;
+    this.chatUrl = protocolUrl(this.protocol, config.baseURL);
+    if (config.protocol !== undefined && !isProtocolId(config.protocol)) {
+      this.logger?.warn?.(
+        `[patchouli] 未知端点协议 "${String(config.protocol)}"，已回退 ${DEFAULT_PROTOCOL_ID}`,
+      );
+    }
     this.temperature = clampNumber(
       typeof config.temperature === 'number' && Number.isFinite(config.temperature)
         ? config.temperature
@@ -1049,7 +1101,6 @@ export class ModelDispatcher {
     this.maxRetries = Math.max(0, Math.floor(runtime.maxRetries ?? 1));
     this.retryDelayMs = Math.max(0, Math.floor(runtime.retryDelayMs ?? 800));
     this.responseFormat = runtime.jsonMode === false ? 'text' : (config.responseFormat ?? 'json_object');
-    this.logger = runtime.logger;
     this.provider = config.provider ?? 'auto';
     this.chatlunaInvoker = runtime.chatluna;
   }
@@ -1259,6 +1310,23 @@ export class ModelDispatcher {
     }
   }
 
+  /**
+   * 直接透传一次模型调用（不解析、不校验、不落库）。
+   *
+   * 供主题聚合等外挂归约流程复用同一通道与重试 / 降级策略：
+   * chatluna 与 standalone 双轨、输出格式降级、SSE 流式解析、可重试传输错误全部由 `complete()` 承担。
+   * 失败原样向上抛（由调用方决定是否降级为 `model-failed`），绝不吞异常。
+   */
+  async invokeRaw(
+    messages: readonly PromptMessage[],
+    signal?: AbortSignal,
+  ): Promise<{ text: string; tokensUsed?: number }> {
+    const completion = await this.complete(messages, signal);
+    return completion.tokensUsed === undefined
+      ? { text: completion.text }
+      : { text: completion.text, tokensUsed: completion.tokensUsed };
+  }
+
   private redact(text: string): string {
     return redactSecrets(text, this.apiKey);
   }
@@ -1274,13 +1342,19 @@ export class ModelDispatcher {
     for (;;) {
       if (signal?.aborted) throw new RequestAbortedError();
       try {
-        const payload = await this.postCompletion(messages, format, signal);
-        return extractCompletion(payload);
+        const completion = await this.postCompletion(messages, format, signal);
+        if (completion.cachedTokens !== undefined && completion.cachedTokens > 0) {
+          this.logger?.info?.(
+            `[patchouli] ${this.protocol.label} 缓存命中 ${completion.cachedTokens} tokens`,
+          );
+        }
+        return completion;
       } catch (error) {
+        if (error instanceof ProtocolParseError) throw new ModelResponseError(error.message);
         if (signal?.aborted) throw new RequestAbortedError();
         if (error instanceof JsonModeUnsupportedError && format !== 'text') {
           this.logger?.debug?.(
-            `[patchouli] 端点不支持 response_format=${format}，降级为纯文本 JSON 输出`,
+            `[patchouli] ${this.protocol.label} 不支持 ${format} 输出，降级为纯文本 JSON 输出`,
           );
           format = 'text';
           continue;
@@ -1299,7 +1373,7 @@ export class ModelDispatcher {
     messages: readonly PromptMessage[],
     format: ResponseFormatMode,
     external?: AbortSignal,
-  ): Promise<unknown> {
+  ): Promise<ProtocolCompletion> {
     const controller = new AbortController();
     const onAbort = (): void => controller.abort();
     let timedOut = false;
@@ -1310,46 +1384,26 @@ export class ModelDispatcher {
     external?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const body: Record<string, unknown> = {
+      const request = this.protocol.build({
+        baseURL: normalizeBaseURL(this.config.baseURL),
+        apiKey: this.apiKey,
         model: this.model,
         messages,
         temperature: this.temperature,
-        max_tokens: this.maxTokens,
-        stream: false,
-      };
-      if (format === 'json_object') {
-        body.response_format = { type: 'json_object' };
-      } else if (format === 'structured') {
-        body.response_format = {
-          type: 'json_schema',
-          json_schema: {
-            name: 'patchouli_wiki_entry',
-            strict: true,
-            schema: MODEL_OUTPUT_JSON_SCHEMA,
-          },
-        };
-      }
+        maxTokens: this.maxTokens,
+        format,
+      });
 
-      const headers: Record<string, string> = {
-        'content-type': 'application/json',
-        accept: 'application/json',
-      };
-      if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
-
-      const response = await this.fetchImpl(this.chatUrl, {
+      const response = await this.fetchImpl(request.url, {
         method: 'POST',
-        headers,
-        body: JSON.stringify(body),
+        headers: request.headers,
+        body: JSON.stringify(request.body),
         signal: controller.signal,
       });
 
       if (!response.ok) {
         const detail = await readErrorBody(response);
-        if (
-          response.status === 400 &&
-          format !== 'text' &&
-          /response_format|json_object|json_schema|json mode|structured/iu.test(detail)
-        ) {
+        if (response.status === 400 && format !== 'text' && this.protocol.isFormatRejection(detail)) {
           throw new JsonModeUnsupportedError();
         }
         const message = `模型接口返回 HTTP ${response.status}${detail ? `：${detail}` : ''}`;
@@ -1357,16 +1411,13 @@ export class ModelDispatcher {
         throw new ModelResponseError(message);
       }
 
-      try {
-        return (await response.json()) as unknown;
-      } catch {
-        throw new ModelResponseError('模型接口返回了无法解析的响应体');
-      }
+      return await this.protocol.read(response);
     } catch (error) {
       if (
         error instanceof ModelResponseError ||
         error instanceof RetryableTransportError ||
-        error instanceof JsonModeUnsupportedError
+        error instanceof JsonModeUnsupportedError ||
+        error instanceof ProtocolParseError
       ) {
         throw error;
       }

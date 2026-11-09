@@ -103,12 +103,13 @@ sequenceDiagram
 | `deleteEntry` | `(id: string, title?: string) => Promise<WikiDeleteResult>` | 删除 `wiki/debates/<id>.md` 与 `raw/sessions/<id>.json`，并清除 `index.md` / `log.md` 对应行；`title` 省略时从词条 H1 反推；`ok` = 至少删除一项（重复删除幂等返回 `false`）；与 `saveEntry` 共用串行队列 |
 | `clearAllEntries` | `() => Promise<WikiClearResult>` | 删除 `wiki/debates/*.md` 与 `raw/sessions/*.json`（直接文件、不递归），`index.md` / `log.md` 重置为初始脚手架；目录骨架与 `.patchouli/` 仓储保留 |
 | `updateEntryMarkdown` | `(id: string, markdown: string, metadata?: { title?: string; summary?: string; date?: string }) => Promise<void>` | 覆写词条正文；给出任意元数据时 upsert `index.md` 单行（缺失字段从正文 H1 / `Date:` / `## 摘要` 反推；标题变更清除旧标题行，含连续改名时进程内记忆的上一个标题）；未给元数据时只写正文 |
+| `markSuperseded` | `(id: string, intoTitle: string) => Promise<{ path: string; title: string } \| undefined>` | 把词条标记为「已被归并」：`Status:` 改写为 `superseded` 并插入 `Merged-Into: [[目标标题]]`（正文其余逐行不动），从 `index.md` 移除该标题托管行，向 `log.md` 追加 `- <时间> [<channelId>] 归并 [[旧标题]] → [[目标标题]]`（复用脚手架与同标题去重，重复调用只有一行）；词条 Markdown 不存在时返回 `undefined` 且不写任何文件；与 `saveEntry` 共用串行队列 |
 
 纯函数（导出，便于无 I/O 断言）：
 
 | 函数 | 说明 |
 | :--- | :--- |
-| `renderEntryMarkdown(entry)` | `WikiEntry` → llmwiki 词条 Markdown，输出仅依赖入参（无时间戳，幂等） |
+| `renderEntryMarkdown(entry)` | `WikiEntry` → llmwiki 词条 Markdown，输出仅依赖入参（无时间戳，幂等）；`kind` 输出 `Kind:` 行，`sources` 长度 ≥2 输出多行 `Sources:` 列表（单源 / 缺省仍是 `Source: raw/sessions/<id>.json`），`related` 输出 `Related: [[A]], [[B]]`；`narrative` 非空时在 `## 背景` 之后插入 `## 讨论脉络`（）；`glossary` 非空时在摘句前插入 `## 名词注` |
 | `sourcePathOf(entryId)` | 词条头部 `Source:` 值：`raw/sessions/<id>.json` |
 | `toRawSessionDocument(session, entryId)` | `DiscussionSession` → `RawSessionDocument`（剥离 `ChatMessage.raw` 的 Koishi 事件对象） |
 | `formatIndexLine(entry, maxSummaryLength?)` | 渲染索引单行 `- [[标题]] - YYYY-MM-DD 摘要` |
@@ -134,7 +135,9 @@ sequenceDiagram
 | `updateEntry` | `(id: string, patch: WikiEntryPatch) => Promise<WikiEntryRecord>` | 局部更新 `title` / `summary` / `status` / `tags` / `participants`，刷新 `updatedAt`；不存在抛错，非法字段抛 `TypeError` |
 | `clearEntries` | `() => Promise<void>` | 清空全部词条元数据并原子写回，**`cadence` 原样保留**（调优参数不随清空丢失） |
 | `getEntry` | `(id: string) => Promise<WikiEntryRecord \| undefined>` | 按 id 取元数据（深拷贝，外部修改不污染缓存） |
-| `searchEntries` | `(keyword: string, channelId?: string, options?: { view?: 'meta'\|'full'; limit?: number }) => Promise<WikiEntryRecord[]>` | 关键词 AND 检索；默认 `view='full'`：先命中 `id/标题/摘要/标签`，未命中项再穿透 Markdown 正文（背景/矩阵/共识/分歧/引用）；空关键词 = 该范围内全部 |
+| `searchEntries` | `(keyword: string, channelId?: string, options?: { view?: 'meta'\|'full'; limit?: number }) => Promise<WikiEntryRecord[]>` | 关键词 AND 检索；默认 `view='full'`：先命中 `id/标题/摘要/标签`，未命中项再穿透 Markdown 正文（背景/矩阵/共识/分歧/引用）；空关键词 = 该范围内全部。**排序**：命中位置权重（标题 3 > id/摘要/标签 2 > 正文 1）逐词累加后倒序，同分按 `createdAt` 倒序、再按 `id` 升序 |
+| `listEntriesBetween` | `(fromMs: number, toMs: number, channelId?: string) => Promise<WikiEntryRecord[]>` | 按 `createdAt ∈ [fromMs, toMs)` 过滤（可选限定群），**升序**返回（同一时刻按 `id` 升序）；纯内存读，供主题聚合挑选当日材料 |
+| `listEntriesByStatus` | `(status: EntryStatus, channelId?: string) => Promise<WikiEntryRecord[]>` | 按状态取词条（可选限定群），日期倒序（同日按 `updatedAt` 倒序）；供主题聚合挑选回看窗口内仍待定 / 未决的材料 |
 | `listChannels` | `() => Promise<string[]>` | 已沉淀词条涉及的群聊（升序去重），供前端分群下拉 |
 | `getRecentEntries` | `(channelId?: string, limit?: number) => Promise<WikiEntryRecord[]>` | 日期倒序（同日按 `updatedAt` 倒序）；`limit` 缺省 20 |
 | `queryEntries` | `(query?: WikiEntryQuery) => Promise<WikiEntryRecord[]>` | 组合条件：`channelId/date/from/to/tag/status/keyword/view/limit`（`view` 默认 `full`） |
@@ -142,7 +145,7 @@ sequenceDiagram
 | `loadCadenceState` | `(channelId: string) => Promise<CadenceStateSnapshot \| undefined>` | 重启回灌单群 |
 | `listCadenceStates` | `() => Promise<CadenceStateSnapshot[]>` | 全量列出（`updatedAt` 倒序），供启动批量回灌 |
 
-`WikiEntryRecord` = `WikiEntry` 的检索向投影：`id/title/channelId/date/status/tags/summary/metadata{messageCount,participantCount,durationMinutes,peakRate}` + `path?` + `createdAt/updatedAt`。**正文不重复入库**，需要正文走 `WikiEngine.readEntry(id)`。
+`WikiEntryRecord` = `WikiEntry` 的检索向投影：`id/title/channelId/date/status/tags/summary/metadata{messageCount,participantCount,durationMinutes,peakRate}` + `kind?` + `sources?` + `path?` + `createdAt/updatedAt`。**正文不重复入库**，需要正文走 `WikiEngine.readEntry(id)`。
 
 ---
 
@@ -197,9 +200,11 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 
 ## 摘要
 ## 背景
+## 讨论脉络 / 主题综述       # 词条主体叙事，非空才输出
 ## 观点碰撞矩阵              # Markdown 表格（反驳列标注 `(质疑者: X)`）+ `### 论据细分` 逐点展开
 ## 共识与结论                # 有序列表
 ## 未决分歧与开放思考        # 无序列表
+## 名词注                    # `- **术语**：释义` 列表，glossary 非空才输出
 ## 原始言论 / 金句采撷       # 引用块 + 语境
 ```
 
@@ -208,6 +213,19 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 - `Status` 取 `verified | tentative | open` 原值，不做翻译或降级。
 - `Tags` 一律渲染为双链 `[[tag]]`；空标签集写 `_（未标注）_`。
 - `Source` 恒为 `raw/sessions/<id>.json`（相对 llmwiki 根目录），与本轮真理源 dump 同名，可反查原始消息。
+  归并 / 主题这类**多源**词条（`WikiEntry.sources` 长度 ≥2）改输出 `Sources:` 多行列表：
+
+  ```markdown
+  Sources:
+    - raw/sessions/<id-a>.json
+    - raw/sessions/<id-b>.json
+  ```
+
+- `Kind:` 行只在 `WikiEntry.kind` 存在时输出（`debate` / `topic`），旧词条无此字段即无此行。
+- `Related:` 行只在 `WikiEntry.related` 非空时输出，逐条渲染双链：`Related: [[甲]], [[乙]]`。
+- `narrative` 非空时，在 `## 背景` 之后插入 `## 讨论脉络` 小节；正文按空行分段，不做单行折叠。
+- `Status` 增加第四态 `superseded`：历史归并留下的碎片由 `WikiEngine.markSuperseded` 改写头部，
+  并插入 `Merged-Into: [[目标标题]]`；这类词条保留在 `wiki/debates/` 作为历史证据，但不再出现在 `index.md`。
 - `Participants` 来自 `WikiEntry.participants`，逐名渲染双链（`[[群友A]], [[群友B]]`）；空名单写 `_（未记录）_`，该行恒存在。
 - 词条头部**不再渲染 `Metrics:` 行**：规模信息（消息数 / 参与人数 / 时长 / 峰值速率）保留在 `.patchouli/store.json` 的 `metadata` 与 `log.md` 的「共 N 条消息」中，头部只留 llmwiki 规范字段。
 - 观点碰撞矩阵的「反驳 / 质疑」列在正文后追加 `(质疑者: A、B)`（来自 `WikiDebatePoint.opponents`）；`### 论据细分` 使用 `- **质疑/反驳** (质疑者: A、B)：` 标题行，无障碍地暴露反方发言人。

@@ -1,6 +1,61 @@
 # 开发状态记录 (STATE.md)
 
-- **当前阶段**：Phase 15 增量（丢弃轮次留证 / 线上首日零沉淀归因）
+- **当前阶段**：Phase 19 增量（相册候选动态 schema + 知识周报 cron 可配）
+- **运维事件（2026-11-09）**：线上实例被 11-07 19:23 的 market-next 依赖安装退回 `0.7.5` 代码（0.8.0 此前只用 `lib/` + `client/dist/` 文件覆盖部署，实例 `package.json` 一直声明 0.7.5，`npm install` 按声明重抽 tarball 即静默回滚）。恢复＝本地 `tsc -b` + `npm pack` 出真 `0.8.0` 包 → 覆盖 `local-packages`，同步实例 `package.json` 与 `package-lock.json`（依赖行、lock 根依赖、`node_modules` 条目的 version/resolved/integrity）→ 解包进 `node_modules`（**不跑 npm install**）→ `koishi.yml` 补 `dispatcher.provider: chatluna` 与 `topicDelivery.cron: 30 4 * * 1` → 重启。验收：`知识周报已排程: 30 4 * * 1（Asia/Shanghai）`、`已接入 ctx['miyako-delivery']`、`群相册候选 39 个（覆盖 7 个群）`、`/patchouli/api/self-check?probe=1` 返回 `ok`、Console 出现「知识周报 / 接入基座」。备份 `/root/backups/patchouli-restore-20261109-164753/`（含 0.7.5 node_modules 快照）。
+- **Phase 19 增量（2026-11-02，0.8.0）**：「新建推送项探测不到相册」与「周报 cron 不可配」两处线上问题。
+  1. **相册候选项的真因是通知链，不是探测**：旧实现运行时直接改写 `Config.dict.topicDelivery.dict.albums.inner`，而 Console 的配置表单读 `console.services.packages` 里的 `runtime.schema`，该数据只在 `internal/fork` / `hmr/reload` 时重播 ⇒ 新建相册后**必须重启插件 / 重开页面**才出现在「添加项目」下拉；另外探测范围只有 `channels` 白名单，机器人新进群 + 建相册根本不在探测集合里；缓存路径绑死 `process.cwd()`，自定义 `wikiDir` 时启动候选为空。线上取证：`albums.json` 只覆盖 4 个白名单群（38 条），而机器人实际在 7 个群。
+  2. **改法**：`src/plugin/albums.ts`（新增）——`Schema.array(Schema.dynamic('patchouli.album'))` + `ctx.schema.set(...)` 注入（`SchemaService.set` → `internal/schema` → Console 广播）；探测范围＝白名单 ∪ `get_group_list`（上限 40 群）；按群合并旧缓存（本轮为空的群保留旧候选，退群才丢）；`get_qun_album_list` 翻页兼容 `data.attach_info` / `data.has_more`（旧回退分支只看顶层字段，SnowLuma 的实际响应嵌在 `data` 里 ⇒ 只能拿到第一页 10 条）；缓存落 `<wikiDir>/.patchouli/albums.json`，apply 先读、ready 后真探测、此后 15 分钟复探，**并在 `console/connection` 时按 60s 节流补探一次**（打开控制台即可见新相册）；union 首位固定 `''`（Console 用第一个 const 当新行默认值，新行必须默认「不上传相册」）。
+  3. **隐藏 Bot 刷屏修复（跨仓）**：`chatluna-sandbox` 注册了一个 `hidden = true` 的 onebot Bot，`internal` 是 Proxy，任何动作都会抛 `SandboxDomainError: NapCat 基线不支持 OneBot action：_get` 并由它自己打 `[E]`——每次相册探测刷 4~6 行，且 `miyako-delivery` 的 `resolveBot` 按 platform 取第一个 Bot 时会**先拿到这个模拟实例**。修法：`miyako-delivery` 0.3.1 在 `resolveBot` / `listGroupAlbums` 跳过 `hidden === true`；patchouli 的 `probeGroupAlbums` / `listBotGroupIds` 同样过滤。实测重启后 3 分钟窗口内 `NapCat 基线不支持` 计数 **0**，探测仍覆盖 7 群 / 39 候选。
+  4. **知识周报 cron**：`src/plugin/weekly-schedule.ts`（新增）+ `topicDelivery.cron`（Schema 顺序第一，默认 `30 4 * * 1`）。底层 `scheduleCron` 来自 `ctx['miyako-delivery']`，表达式与时区（固定 `Asia/Shanghai`）由本插件给；段数不足或宿主解析抛错 ⇒ 不注册 + 告警，绝不静默改期。去重键从 ISO 周改为**触发分钟桶**（`Math.floor(firedAt/60_000)`），cron 改成每天 / 每月不会被「本周已跑」误拦；投递 `scope` 同步改为 `patchouli:weekly-album`。
+  5. **验证**：`pnpm build` 通过；`pnpm test` **192 项全绿**（新增 ALBUM-01..09、WEEKLY-01..05、CONFIG-06；`miyako-delivery` 0.3.1 为 31 项）。bren9np 实机（`/root/backups/20261102-pre-album-cron/` 备份 → `lib/` 覆盖 → flock 重启）：日志 `知识周报已排程: 30 4 * * 1（Asia/Shanghai）`、`群相册候选 39 个（本轮新探测 39 个 / 覆盖 7 个群）`；Console 配置页「知识周报」首项为 cron 输入框，相册下拉 **40 个选项**（含此前从未探测过的 `106174958 / 奈亚`），新增行默认「不上传相册（留空即跳过）」。cron 走配置实测：yml 写 `cron: 0 12 * * 0` → 重启日志 `已排程: 0 12 * * 0`，删掉后回默认 `30 4 * * 1`（yml 语义 diff 与备份一致）。打开控制台触发补探实测：22:20:29 多出一次探测日志；60 秒内重开页面无额外探测（节流生效）。
+
+- **Phase 18 增量（2026-11-02）**：
+  1. **语义切分**：普通 `debate` 词条只做时刻沉淀；`Kind: topic` 是跨天长期聚合，由每日校准作业把未归档词条归入旧主题或新建主题。**不再生成每日 `recall`**，来源词条**不标 superseded、不改写**。
+  2. **内核**：`src/wiki/topics.ts` 的 `TopicCurator`；窗口内未分配词条 → 确定性候选分组（已有主题按标签优先挂靠）→ 一次模型写 `主题综述 + 时间轴贡献` → 已有主题沿用 id 追加时间轴，新主题 `<日期>-topic-<hash>`。`## 主题综述` / `## 时间轴` 落 Markdown，`timeline` 持久化进 `store.json` 与 API 详情。
+  3. **聚类修正**：首轮把 43 条「明日方舟」串成单主题——改为**完全链接**（新条目必须与簇内每个成员达阈值）+ 去除高频通用词（如「明日方舟」）后才聚类；实机重建得到 3 个主题（乌萨斯主线 / 泰拉世界观遗产 / 跨作品设定），归入 14 条新词条。
+  4. **前端**：「回想」页签改为「主题」，词条页排除 `kind:'topic'`，主题页只列 topic；主题详情为 导语 → 主题综述 → **竖向时间轴** → 落点 → 名词注 → 附录；公开页同构。相关线索、名词注、落点、对照表样式保留并统一为无外框发丝线结构。
+  5. **配置稳定性**：dispatcher 条件 Schema 会在配置写回时丢失 `provider: standalone`（被 chatluna 默认值覆盖），改为扁平 Schema；线上按用户要求保持 `provider=chatluna`、`model=xzz/gemini-3.8-flash`，协议字段仅作 standalone 后备。
+  6. **delivery 可见性**：`koishi-plugin-delivery` 从折叠的 `group:basic` 移到独立 `group:delivery`（标签「投递服务」、默认展开），Console `/plugins` 已可见其 Schema 配置页。
+  7. **验证**：`pnpm build` 通过；`pnpm test` **200 项全绿**；线上 `/api/topics` 实跑创建 3 个主题，`/patchouli` 主题页与时间轴截图核对通过。
+
+- **Phase 17 增量（端点协议可插拔化：默认 OpenAI Responses）**
+- **Phase 17 增量（LLM 端点协议 Seam，2026-11-02）**：
+  1. **问题**：`ModelDispatcher` 把 URL、请求体（`messages` / `max_tokens` / `response_format`）与响应解析（`choices[0].message.content`）硬编码在传输函数里，换协议必须改主链路。
+  2. **拆分**：新增 `src/dispatcher/protocols/`：
+     - `types.ts`：`ModelProtocol`（`url / build / parse / isFormatRejection`）、`ProtocolId`、`ProtocolFormat`、`ProtocolParseError`；
+     - `responses.ts`：默认协议，`POST {baseURL}/responses`，system → `instructions`、其余 → `input[]`，`max_output_tokens`，结构化输出走 `text.format`；**SSE 流式**（`stream:true`，累加 `response.output_text.delta`，从 `response.completed` 取 usage/完整 output，网关返回 JSON 时自动回退），`prompt_cache_key='patchouli-knowledge'` 稳定缓存路由，解析 `usage.input_tokens_details.cached_tokens` 并打 debug 命中日志；
+     - `chat-completions.ts`：旧协议保留为兼容选项（`messages` + `max_tokens` + `response_format`）；
+     - `index.ts`：注册表 `MODEL_PROTOCOLS`、`resolveProtocol`（未知 id 回退 `responses`）、`normalizeBaseURL`（同时剥离 `/responses` 与 `/chat/completions`）、`protocolUrl`。
+  3. **传输层**：`dispatcher.ts` 只负责 fetch、超时、取消、重试与 400 格式降级；请求体/解析全部委托协议。`protocolId` 成为公开只读字段，`chatUrl` 保留为「当前协议实际端点」的兼容字段。
+  4. **配置**：`DispatcherConfig.protocol?: 'responses' | 'chat-completions'`，默认 `responses`；Standalone 表单新增选择项，`responseFormat` 语义改为「输出格式」，由协议映射到各自字段。
+  5. **ChatLuna**：不经过协议层（由 ChatLuna 适配器负责）。启动时打印 `dispatcher.protocol 仅对 standalone 生效`；`provider=chatluna` 且服务未就绪时打印明确告警。`/api/self-check` 新增 `protocol` 字段（ChatLuna 回 `chatluna-adapter`）。
+  6. **实机部署（bren9np，2026-11-02 11:28–11:38）**：
+     - 备份：`/root/backups/20261102-pre-recall/`（`koishi.yml`、`package.json`、旧 tgz、旧 `node_modules/koishi-plugin-patchouli-knowledge`）。
+     - patchouli `0.2.2` 覆盖实例；`koishi.yml` 切到 `dispatcher.provider=standalone` + `protocol=responses` + `model=gemini-3.8-flash`（newapi xzz 凭据），新增 `recall` / `recallDelivery` / `query`。
+     - `koishi-plugin-delivery`（包名，配置键 `delivery:patch01`）安装并加载；日志确认 `已接入 ctx.delivery`。
+     - 启动自检 `?probe=1`：`protocol=responses`、`ok`、约 3.6–5.1s；公开页 `/k/<merge-id>` 200、`superseded` 404。
+     - 手动触发 `POST /patchouli/api/recall`：966138163 归并 **3** 篇常青词条、**12** 篇源词条标 `superseded`（塔露拉强度 / 乌萨斯篇收尾 / 雷德结局三簇）；854365377 生成回想、无归并。`index.md` 旧行已移除，`log.md` 有归并流水。
+     - 实机发现并修复：流式读取超过 60s 时 abort 被误分类为「响应不可解析」，导致 966 首次调度失败；改为透传传输错误、默认超时提到 120s，并新增 `PROTOCOL-05` 回归。
+  7. **阅读区视觉重整（0.4.1 / 0.4.2）**：相关线索改为无外框分隔行（序号 + 标题/摘要 + 箭头，悬停浅绿），附录改为固定列宽对照表（# / 立场 / 支持 / 质疑 / 论据 / 反驳）+ 竖线摘句，名词注改为两列网格，落点去掉卡片、内联昵称放大到 0.95em；回想列表改用琥珀色 scroll-text 图标，与词条 spore 图标区分。双端同步并由 `WEBUI-23` 锁定。
+  8. **验证**：`pnpm build` 通过；`pnpm test` **198 项全绿**。`DISPATCH-04` 断言默认请求 `/responses`、`text.format`、`max_output_tokens`、`instructions`/`input`，并保留 chat-completions 分支断言；新增 `PROTOCOL-01..05`（未知协议回退 / SSE 增量 / 缺 output 回退 / 流式失败 / 超时分类）与 `API-RECALL-01`。另用本地 HTTP SSE 假端点跑通真实 `fetch` 冒烟：请求 `stream:true`、`prompt_cache_key` 正确，增量拼出完整 JSON，`cached_tokens=80` 进日志。其余测试的 mock 响应统一改为 Responses 形状。
+
+- **Phase 16 增量（roadmap Phase 5 / 6 落地，2026-11-02）**：
+  1. **每日「帕秋莉的回想」（Phase 5）**：
+     - 内核 `src/wiki/recall.ts`：最近 24h 新词条 + 30 天未收敛上下文 → 标签 Jaccard / 标题共享词确定性聚类 → 一次模型调用同时产出 `recall` 与簇内 `merges`；越界 merge 逐条丢弃，模型失败零写入。
+     - 词条契约扩展：`kind: 'debate' | 'recall'`、多源 `sources`、`narrative`、`related`、`status: 'superseded'`；`WikiEngine.markSuperseded` 改写正文并移除索引行 / 追加归并流水；单源旧格式 `Source:` 保持兼容。
+     - 调度 `src/plugin/recall-scheduler.ts`：本地时区每日 04:00 按群各自成篇；日切水位 `<wikiDir>/.patchouli/recall-state.json`，重启补跑、成功封盘、`model-failed` 30 分钟退避；`runNow(force)` 供 `patchouli.recall`。
+     - 提示词 `RECALL_SYSTEM_PROMPT`（闭馆后翻阅残页的第一人称语体）；`ModelDispatcher.invokeRaw` 复用 chatluna/standalone 双轨。
+  2. **`koishi-plugin-notifier` 运行时（基础设施）**：从零实现 `DeliveryService`（**服务名 `ctx['miyako-delivery']`**）、JSON Write-Ahead 去重库（`pending` 视为已发）、错误二分与指数退避、多目标独立 Outcome、`gateDailySlot` 日切水位、`quietHours`、`forceSilent`、album 目标（`get_qun_album_list` 反查 + `upload_image_to_qun_album` 逐张 `base64://`）。18 项单测。
+     - **关键事实**：目标宿主已装 `@koishijs/plugin-notifier`，其 `NotifierService` 占用 `ctx.notifier`（Console 通知中心）。因此投递服务改用独立命名空间；包名 / 插件名 / 服务名现统一为 `miyako-delivery`，patchouli 只读 `ctx['miyako-delivery']`。
+  3. **查询面（Phase 6）**：
+     - `src/wiki/public-view.ts` + `src/web/public.ts`：`/k/:id` 与 `/k/api/entries/:id`（`query.publicListing` 默认关闭，不开放全库枚举）；只出脱敏 `PublicWikiView`，`superseded` 对外不存在，`api/*` 先注册。
+     - `src/plugin/ask.ts`：检索前置、零幻觉；0/1/多命中 → miss/hit/choices；选择态 TTL 5 分钟、仅持态者发纯数字才消费；3 秒 / 8 次每分钟频控。
+     - `src/plugin/card.ts`：宿主 `ctx.puppeteer` 渲染 720px 自包含卡片；无服务返回 `null`。`src/plugin/delivery.ts`：优先 `ctx['miyako-delivery']`，缺省频道降级 `bot.sendMessage`，相册结构化失败。
+     - 指令：`patchouli.ask`、`patchouli.recall`；`.show` 卡片优先；`.recent` / `.search` 追加 `/k/<id>`。
+     - 相册：`recallDelivery.albumGroupId/albumId` 非空时每日回想卡片上传；无 puppeteer 告警跳过。
+  4. **验证**：patchouli `pnpm build` 零错误、`pnpm test` **176 项全绿**（新增 RECALL-01..07、RECALL-SCHED-01..05、public-view/ask/card-delivery 共 40 项）；notifier `pnpm build` + `pnpm test` 18 项全绿。额外冒烟：真实 `Koishi App` 启动 → `apply` 注册全部 7 个子指令；`system.runRecall` → 回想词条 → `AskService` 选择态 → `/k/:id` HTML（不含群号）→ 卡片 HTML（无脚本）。
+  5. **未做 / 下一步**：① 未部署到 bren9np（需确认后再覆盖 `local-packages` 与 `koishi.yml`）；② Phase 4 话题边界仍为预案；③ WebUI 归约治理看板未实施；④ 合并转发（OneBot 节点式）未实施，按用户要求以卡片图为主。
+
 - **Phase 15 增量（丢弃留证 + 首日归因：群聊无料 ≠ 管线损坏）**：
   1. **线上首日事实（bren9np，`/api/telemetry` + journal + `analytics.message` + OneBot `get_group_msg_history` 四源交叉）**：
      - 消息是真的在流：10-26 收 3604 条、10-27 收 3131 条（23:02 小号被冻结，23 时只剩 19 条、其后 0 条到次日 12 时）、10-28 12:30 解冻后恢复（12 时 27 → 13 时 45 → 14 时 218 → 15 时 244 条）。
@@ -130,3 +185,101 @@
 - **演进预案留档（已写入 `roadmap.md`，日后实施）**：
   1. **Phase 4 话题边界优化预案 (Boundary Annotator & Jev-like Gatekeeper，待激活)**：L0 词汇凝聚 + L2 异步决策模型（如 `openrouter/typesafe/jev-1.14`），前置拦截 70% 低价值会话、消除 ~200 行伪启发式硬编码规则，并将 120 条条数硬切升级为单论题精准切分；外部 API 鉴权/网络失败一律无条件降级；下次开启相关课题时直接以此契约激活实施。
   2. **Phase 5 知识常青与图谱归约预案 (Knowledge Consolidation & Grooming)**：真理源 `raw/sessions/` 永久不可变，词条作为物化视图支持多源溯源（`Sources: [...]`）；通过标签 Jaccard 相似度与主实体拓扑零成本聚类候选合并集，由 `WikiConsolidator` 读取多个 raw 消息流提交大模型进行二次综合归约，将碎片词条合并为演进式常青词条。
+- **Phase 13 增量（词条结构重排：讨论脉络为主体）**：
+  1. **数据契约**：`WikiEntry` 新增 `glossary`（名词注 `{term,note}[]`）；`narrative` 升格为双语义主体（debate=第三人称讨论脉络，recall=第一人称回想），段落以空行分隔。
+  2. **Prompt 契约**：`MODEL_OUTPUT_SKELETON` / `MODEL_OUTPUT_JSON_SCHEMA` 字段序调整为 `narrative` 先于 `debateMatrix`、新增 `glossary`（均入 `required`）；系统提示字段规范重写——导语 ≤60 字、起因 ≤80 字、脉络 3~5 段 / 600~1200 字第三人称、争点对照每方 1~2 条、名词注 0~6 条、原话 2~4 条；精简提示与 `buildAnalysisPrompt` 同步。回想 Prompt 骨架补 `glossary` 与归并项 `narrative`。
+  3. **解析与归一化**：`dispatcher.ts` 导出 `coerceNarrative`（保段落空行、`\r\n` 归一、上限 4000 字）与 `coerceGlossary`（缺字段丢弃、去重、上限 8 条），recall 词条与归并词条共用；`hasSubstance` 认叙事为实质内容。
+  4. **Markdown**：`## 讨论脉络`（recall 为 `## 回想`）位于 `## 背景` 之后、`## 观点碰撞矩阵` 之前；`## 名词注` 位于摘句之前；空字段省略小节。
+  5. **详情 API**：`GET /api/entries/:id` 从正文解析 `narrative` / `glossary` / `related` / `kind`。
+  6. **管理面板与公开页**：详情重排为 导语+起因 → 脉络/回想 → 相关线索（recall，可点击跳转）→ 争点对照（默认折叠 `<details>`，开合态跨重绘保持）→ 落点双列（已收敛/仍悬而未决）→ 名词注 → 摘句（recall 永不显示）；空栏目不再渲染大占位块；`client/dist/index.js` 同步同构实现；公开页同一顺序。
+  7. **生成预算**：插件默认 `maxTokens` 3000 → 6000（脉络长度要求）。
+  8. **兼容性**：旧词条无 `narrative` 时详情页保留 `背景` 小节兜底；矩阵与摘句仍完整保留在数据与 Markdown（llmwiki 契约）。
+- **Phase 14 增量（叙事质量二轮 + 回想页签 + 昵称胶囊 + 线索重排）**：
+  1. **Prompt 收紧**：讨论脉络改为「按问题如何推进」组织（3~5 段、700~1400 字、每段点名 ≤3 人、段间因果/转折承接、末段写实落点），明文禁止「A 指出…；B 则…」逐人罗列；新增署名规范——群友直接写昵称原文、不加「」『』/引号/括号（「」只用于逐字原话），沉淀 §三、精简提示与回想 §二事实红线同步；名词注禁止用外部知识补全作品设定/年份/活动名/别称、不收通用词（沉淀、精简、回想与归并四处同规则）；争点对照每条一句 ≤50 字。
+  2. **详情页重排（沉淀词条）**：导语(+起因) → 讨论脉络 → 落点 → 名词注 → **附录**——争点对照与摘句合并为单个 `<details class="ptx-appendix">`（summary 行列出内含物；两者皆空整区消失；**无脉络旧词条默认展开**）；开合态经 `state.folds`（key→bool，`data-fold` 捕获监听）跨整页重绘保持；公开页同款附录折叠。
+  3. **回想页签**：TAB_SPECS 增加 `recalls`（scroll-text 图标）；`isRecallEntry` 以 `kind` 优先、id 形态回退（`^\d{4}-\d{2}-\d{2}-recall-` 且非 `-recall-merge-`——归并常青词条留在词条页）；`state.listStage` 记住进入正文的来源页签，返回键与页签高亮回到它；两个列表共用搜索/群聊/视图切换，底栏统计按过滤后列表计算；回想列表有独立空态文案。
+  4. **正文昵称胶囊**：`mentionize(text, names)`（转义→联合正则命中「昵称」/裸昵称→占位符→「…」原话高亮→还原为 `<span class="ptx-node is-inline">`）应用于脉络段落、起因/背景、落点列表、名词注释义、争点对照论点行；字母数字边界的昵称要求相邻字符非字母数字（「7」不误伤「17」）；公开页不上胶囊（隐私）。
+  5. **相关线索重排**：序号（两位补零）+ 标题 + 一行摘要 + 箭头的整行按钮；未命中索引降级为「未入索引」旗标行；超过 8 条折叠进「其余 N 条」。
+  6. **镜像**：`client/dist/index.js` 全量同步；测试新增 PROMPT-R2/WEBUI-R2/MENTION 用例。
+
+
+## 2026-11-02 阅读面板运行时旋钮补齐
+- 设置页新增「主题校准」：`hour/minute/lookbackDays/mergeThreshold/minEntries` 五输入 + 保存，走 `GET/POST <base>/api/topics/settings`；只读状态行展示 provider / protocol / model 与 `lastRun` 的创建 / 更新 / 归入计数。
+- 运行时覆盖值原子落盘 `<wikiDir>/.patchouli/topics-settings.json`（version 1），启动时 `Object.assign(config.recall, overlay)` 回灌；调度器持有同一配置对象，因此保存即热生效。
+- 设置页新增第二套「主题聚合提示词」编辑器，`POST /api/prompt { customTopicPrompt }` 独立落盘 `.patchouli/custom-topic-prompt.txt`，与词条提示词互不覆盖。
+- 触发器门限增加 `minDiscussionMessages`（6–16）；设置页仍不含 provider / baseURL / apiKey / model / wikiDir / channels / 投递目标，凭据与部署边界留在 Console。
+- 验证：`pnpm build` + 203/203 测试全绿；远端 `systemctl restart koishi` 后浏览器实测设置页加载、保存 toast 与只读状态行。
+
+
+## 2026-11-02 配置面减法收口
+- Console 只保留部署身份与产品边界：`dispatcher.provider/model`（standalone 分支额外 `baseURL/apiKey`）、`enabled`、`channels`、`recallDelivery`、`query.enabled`、`storage`。
+- 隐藏并保留默认值：`trigger.*`（面板按群校准三个旋钮）、`recall.*`（面板管理）、`notifyOnSummarized`、`observability.discardDumps`、`query` 明细、`dispatcher` 的 protocol / responseFormat / temperature / maxTokens / enableAutoTuning。
+- 主题校准面板去掉 hour/minute 输入，固定 04:00，仅保留每日开关与回看天数 / 聚类门限 / 最少词条。
+- 主题卡状态文案由「x 条时间线」改为「x 条相关词条」。
+- 投递设施包更名为 `koishi-plugin-miyako-delivery`（包名 / 插件名 / 服务名统一为 `miyako-delivery`）；远端安装目录与配置键同步更名，旧 `koishi-plugin-delivery` 已移除。
+
+
+## 2026-11-02 彻底移除「回想」功能
+- 删除 `src/wiki/recall.ts`（RecallConsolidator）与 `src/plugin/recall-scheduler.ts`；新增 `src/plugin/topic-scheduler.ts`，只负责每日主题校准的日切水位 / 重试。
+- 删除 `RECALL_*` 提示词与 `Kind: recall` 分支；`WikiEntry.kind` 只剩 `debate` / `topic`。
+- 配置键 `recall` / `recallDelivery` 更名为 `topics` / `topicDelivery`，日切水位改为 `.patchouli/topics-state.json`。
+- 删除 `.recall` 指令、`/api/recall` 端点、`runRecall` 别名、UI 的回忆图标 / 卡片 / 详情分支。
+- 线上 2 篇 `Kind: recall` 词条已通过 DELETE 入口删除；归并产生的普通 debate 词条保留。
+
+
+## 2026-11-02 配色与设置页结构升级
+- 新增紫色辅助令牌 `--bio-violet / --bio-violet-strong / --bio-violet-bg / --bio-violet-border`，浅色取 `#7c3aed`、深色取 `#a78bfa`；起因标签、落点栏目标签、附录小标题、表头 / 行标题、日期与待定状态改用紫色。
+- 争点对照表头与行标题去掉底色，只保留发丝线分隔。
+- 设置页改为双栏：左栏「大纲」自动从各分区标题生成并支持快捷跳转；每个分区标题可点击折叠，折叠态持久化到 `collapsedSections`。
+- 验证：双端同源测试 `WEBUI-25`，远端浏览器实测大纲 8 项、折叠类与紫色计算色生效、表头背景透明。
+
+
+## 2026-11-02 配色收敛：紫为点睛
+- 主色仍为葱绿 `#0ea44f`，深色阶改官绿 `#2a6e3f`；辅色加入法翠 `#108b96`、天水碧 `#5aa4ae`、青黛 `#45465e`。
+- 紫色只保留两处：`ptx-spore-status.is-open`（`#7c3aed`）与落点「仍悬而未决」标签（`#5b21b6`）；起因、附录标题、表头、行标题、日期、设置大纲全部回到青绿 / 青黛 / 中性墨色。
+- 表格表头与行标题保持无底色；时间轴节点改用次级蓝绿。
+- 验证：187/187 测试全绿，远端浏览器实测大纲标题为官绿、起因标签为青黛、未决状态为紫色。
+
+
+## 2026-11-02 投递面收敛（无公开端点）
+- 删除 `/k` 公开路由与 `src/web/public.ts`；消息、卡片、命令输出不再带公开链接；保留 `toPublicView` 作为脱敏卡片视图。
+- 卡片改为 PNG 输出（`page.screenshot type:'png'`），修复 JPEG 25KB 发糊；同时补 `setViewport({width,height:900})`，并裁到 `.card` 实际高度，修掉底部大片空白。
+- 测试群 `836510950`：`patchouli.search` / `patchouli.recent` 自动去掉 channel 过滤；新增 `patchouli.deliver-test` 一次发送文本 / 静默文本 / PNG 卡片 / 群相册；新增 `patchouli.album-weekly`。
+- 每周相册改为「周一 04:30 一张本周主题总结卡」，不再逐主题日常上传；`gateDailySlot('patchouli:album-weekly', ISO周键)` 做周去重。
+- 远端实测：文本、静默文本、PNG 卡片、群相册均 `ok`；相册 `upload_number` 7；每周总结卡 274KB 上传成功。
+
+
+## 2026-11-02 指令收敛 / 知识周报下拉 / Console 产物回补
+- 群聊指令只保留 `patchouli.status`；其余查询、调参、手动投递命令全部移除。
+- `topicDelivery` 收敛为纯「知识周报」：不再有每日频道推送；每周一 04:30 只上传一张本周主题总结卡。
+- 相册不再暴露 groupId / albumId / albumName：启动时读 `.patchouli/albums.json` 生成静态下拉，后台探测刷新缓存；控制台只显示「群名（群号）/ 相册名」。
+- Console 组件此前“修改丢失”的真因是多次只部署 `lib/` 未部署 `client/dist/`；本次已同时回补，远端文件包含 `ptx-settings-shell` / `decorateSettings` / `bio-violet-strong`。
+- 卡片改为 PNG 并修 `setViewport({height:900})`、按 `.card` 实际高度裁剪，解决 1440×1106 JPEG 25KB 发糊与底部空白。
+
+
+## 2026-11-02 知识周报定稿
+- `topicDelivery` 只剩 `albums`；删除每日频道推送与 platform/channels 字段。
+- 相册探测改扫 `config.channels` 全量群白名单，不再依赖投递频道；实测一次探测得到 854/966/836 共 13 个相册候选（含 966 的封神榜、wiki每周热点检索汇总、1）。
+- 控制台 `albums` 为真实下拉（静态缓存 + `.patchouli/albums.json`），只显示「群名（群号）/ 相册名」，不再暴露 ID；`query` 配置整组隐藏。
+- 群聊指令只剩 `patchouli.status`。
+
+
+## 2026-11-02 知识周报定时器与配置文案收口
+- 移除 `cron` 可选服务依赖，新增 `WeeklyAlbumScheduler`：自管本地时区每周一 04:30 的 setTimeout，触发后重排；周去重仍由 `gateDailySlot` 的 ISO 周键负责。这样不再出现「可选服务 cron 未加载」提示，也不受官方 cron 缺陷影响。
+- 相册探测改扫全局 `channels`，实测 854/966/836 共 13 个候选；控制台 `albums` 下拉只显示群名/相册名。
+- 配置文案只保留短字段提示（群白名单、知识周报目标相册、provider 枚举、model 继承、库路径），删除长句说明；`provider` 的紫色必填标记通过移除分支 `.required()` 消除。
+- Console `client/dist` 已重新部署，设置页大纲/折叠/配色恢复。
+
+
+## 2026-11-02 定时能力下沉 miyako-delivery
+- 删除 patchouli 自有的 `WeeklyAlbumScheduler`；`miyako-delivery` 新增 `scheduleCron(expr, run)` 与极简五段 cron 解析器（列表/区间/步长，周 0/7）。
+- patchouli 通过 `ctx.inject(['miyako-delivery'])` 注册 `30 4 * * 1`，服务就绪后挂载，服务缺失时告警但不阻断主流程。
+- 周去重仍由 `gateDailySlot('patchouli:album-weekly', ISO周键)` 承担；新增 `CRON-01..03` 测试。
+- **修订（Phase 19，0.8.0）**：`30 4 * * 1` 不再是硬编码——知识周报 cron 上移到 `topicDelivery.cron`（Console 表单首项），时区固定 `Asia/Shanghai`；去重键由 ISO 周改为触发分钟桶，投递 `scope` 改名 `patchouli:weekly-album`；相册候选改由 `ctx.schema.set` 注入，探测范围扩到机器人所在全部群。
+
+
+## 2026-11-04 相册探测改为生命周期驱动
+- 删除 15 分钟空闲轮询与控制台连接复探；现在只在插件 `ready`（启动 / 重载）探测一次。
+- 新主题词条产生时（`TopicCurator` 返回 created/updatedTopicIds 非空）再探测一次，保证周报目标新增条目时刷新候选。
+- `refreshAlbumSchema` 去掉了 minGap 节流参数；实测启动日志只出现一次「群相册候选 28 个」。
+- 192/192 测试全绿。

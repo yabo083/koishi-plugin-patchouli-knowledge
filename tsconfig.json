@@ -4,7 +4,8 @@
     "module": "CommonJS",
     "moduleResolution": "Node",
     "lib": [
-      "ES2022"
+      "ES2022",
+      "ES2024.Promise"
     ],
     "outDir": "lib",
     "rootDir": "src",

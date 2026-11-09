@@ -20,6 +20,16 @@ import {
   registerWebUi,
 } from '../lib/index.js';
 
+function responsesPayload(text, tokens = 10) {
+  return {
+    id: 'resp_test',
+    object: 'response',
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: tokens },
+  };
+}
+
 const TELEMETRY_WIKI_DIR = path.resolve('tmp', 'telemetry-llmwiki');
 const CHANNEL = 'telemetry-channel';
 const BASE_TIME = 1_700_000_000_000;
@@ -36,13 +46,8 @@ function makeMessage(overrides = {}) {
   };
 }
 
-const MODEL_RESPONSE = {
-  id: 'chatcmpl-telemetry',
-  choices: [
-    {
-      message: {
-        role: 'assistant',
-        content: JSON.stringify({
+const MODEL_RESPONSE = responsesPayload(
+  JSON.stringify({
           shouldDiscard: false,
           title: '微服务与单体架构演进的边界',
           summary: '群友讨论了业务初期单体向微服务拆分的时机与隐形成本。',
@@ -62,12 +67,9 @@ const MODEL_RESPONSE = {
           keyQuotes: [{ author: '甲', quote: '先做单体并不丢人。' }],
           qualityScore: 0.9,
           discardReason: null,
-        }),
-      },
-    },
-  ],
-  usage: { total_tokens: 1200 },
-};
+  }),
+  1200,
+);
 
 const mockFetch = async () => ({
   ok: true,

@@ -103,7 +103,8 @@
 - 优先通过 `ctx.chatluna.createChatModel()` 获取模型实例进行纯语义推理，完全复用 ChatLuna 的渠道凭据、负载均衡与代理配置；
 - **ChatLuna 模式下不需要配置 `apiKey` / `baseURL`**：凭据与渠道全部由 ChatLuna 平台的 platformService 接管，插件从不读取这两项；
 - `dispatcher.model` 留空时自动继承 ChatLuna 平台的当前默认模型（`config.defaultModel`），也可显式写成 `<platform>/<model>`；
-- 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）。
+- 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）；
+- **端点协议只作用于 standalone**：默认 `responses`（OpenAI Responses `POST /responses`，`input` + `max_output_tokens` + `text.format`，**SSE 流式**，`prompt_cache_key` 稳定缓存路由），可切 `chat-completions` 兼容旧网关；ChatLuna 通道由 ChatLuna 自身适配器负责，启动日志会明确提示，`provider=chatluna` 而服务缺失时打印告警。
 
 ### 2.5 llmwiki 规范沉淀
 - 目录架构与本地 `llmwiki` 仓库逐字对齐（`wikiDir` 默认落在 Koishi 实例 data 目录下的 `llmwiki`）：
@@ -136,8 +137,8 @@
 - 广义检索：顶栏关键词输入即时就地匹配，先命中标题 / 摘要 / 标签，未命中项再穿透 Markdown 正文（背景、观点碰撞矩阵、共识、分歧、原始引用），`/api/entries?keyword=...&scope=meta` 可退回纯元数据检索；
 - 索引布局：词条索引标题行右端提供卡片 / 列表分段切换（26px 胶囊、24×22 双按钮，几何恒定），选择持久化到 `patchouli-view-mode`（缺省卡片），设置页「索引视图」提供同一份状态的双向绑定配置项；列表模式为单列紧凑横向条（最小 46px、垂直居中、标题单行截断省略并隐藏多行摘要，保留日期 / 状态 / 向右箭头），三端共用同一份状态与样式。
 - 编辑与治理：`PUT /api/entries/:id` 接受 `{ title?, summary?, status?, tags?, markdown? }`（`status` 仅 verified / tentative / open），正文按需落盘并触发 `index.md` 单行索引同步，响应回传与 `GET /api/entries/:id` 完全同构的详情（含解析出的观点矩阵 / 共识 / 分歧 / 金句）；`DELETE /api/entries/:id` 删除词条正文、原始会话与元数据；`POST /api/clear` 清空知识库并保留目录骨架与群聊节奏快照。宿主缺少对应能力时按 `LocalStore` / `WikiEngine` 逐级回退，绝不伪造成功；
-- 面板设置：侧栏底部齿轮进入独立设置页，集中控制闲置自动收纳、最新词条轮播条数（默认6，范围1–20）与间隔（默认5秒，范围3–60秒）；修改立即生效并保存到当前站点的 `patchouli.panel-settings`。设置页另有「触发器门限」分区，就地校准当前群聊的突发倍率与平息等待（走 `POST /api/tune`，保存即热生效）；监控页只做观测，不再承载调参控件。可拖动窗口四边与四角调整尺寸，最小尺寸随视口缩小。
-- 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher` 只保留 provider / model / temperature / maxTokens / enableAutoTuning），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
+- 面板设置：侧栏底部齿轮进入独立设置页，集中控制闲置自动收纳、最新词条轮播条数（默认6，范围1–20）与间隔（默认5秒，范围3–60秒）；修改立即生效并保存到当前站点的 `patchouli.panel-settings`。设置页左栏提供「大纲」快捷跳转，每个分区可单独折叠；另设「触发器门限」分区，就地校准当前群聊的突发倍率、平息等待与沉淀下限 `minDiscussionMessages`；Console 不再展示 `trigger.*` 与 `topics.*`，其余触发参数全部内部常量（走 `POST /api/tune`，保存即热生效）；「主题校准」分区可调每日触发时刻、回看天数、聚类门限与最少词条（`GET/POST /api/topics/settings`，落盘 `.patchouli/topics-settings.json`，保存即热生效），并用只读状态行展示 provider / protocol / model 与上轮创建 / 更新 / 归入计数；凭据、模型路由、库路径、投递目标与白名单仍只在 Console。监控页只做观测，不再承载调参控件。可拖动窗口四边与四角调整尺寸，最小尺寸随视口缩小。
+- 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher` 的 ChatLuna 分支只保留 provider / model（standalone 分支另留 baseURL / apiKey），temperature / maxTokens / responseFormat / enableAutoTuning / protocol 全部内部常量），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；同端点以 `customTopicPrompt` 独立管理「主题聚合提示词」（落盘 `.patchouli/custom-topic-prompt.txt`），两套提示词互不覆盖；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
 - 管理端：群聊频率监控、AIMD 门限与触发器参数校准全部就地完成，绝不跳转外部页面；监控页呈现实时流量、四项检测指标与当前两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻（`/api/status` 的 `tuning` 字段），门限本身在设置页「触发器门限」区校准，`POST /api/tune` 的两个闸门按键自动夹进硬限幅并刷新时间基准，响应回传夹紧字段；
 - 实时流量图：位于监控页上方，四项指标位于其下。横轴为真实本地时间（服务器墙钟对齐），持续滚动显示最近5分钟；纵轴为每个5秒周期接收到的消息条数，使用整数刻度。最多60个闭合周期，未监测历史留空，已监测静默周期为真实0；四项检测器指标仍分别使用条/分、倍率与缓存条数。
 - 无闪烁局部更新：首次进入监控页才创建 DOM；后续轮询、手动刷新与分群切换只修改指标文本、坐标标签和同一个 SVG path，不重建面板。最新消息根据消息 ID 与富消息元素指纹更新，仅新消息才重建预览节点。正在播放/展开内容得以保留；后台回前台立即获取快照，不按请求次数追加历史。缺失周期不补造 0。
@@ -145,6 +146,25 @@
 - 当前群最新消息：流量图下方、指标磁贴上方，显示发送者、时间和富消息内容；支持图片放大、可展开合并转发、视频/音频原生控件、卡片封面与安全链接、引用、表情、文件及 @。媒体仅接受 HTTP(S)，不自动播放；用户内容用文本节点渲染。被引用的原消息已撤回或过期时显示「引用消息不可用」并保留引用者名字，不写告警日志。消息在每群内存仅保留一条，服务重启后重新等待。
 - 底栏轮播：移除装饰脉冲，独立轮播最新若干篇词条，点击直接阅读；`GET /api/latest?limit=<1..20>` 获取最新序列，不受索引搜索或群聊过滤影响，每30秒刷新序列。结构为双槽位单向滑入：容器内恒定只有一个激活行，步进时下一节点自下方滑入、旧节点向上滑出后 400ms 直接移出 DOM——没有长轨道，因而没有首尾循环的反向倒退回滚，Tab 焦点也只会落在当前唯一可见的条目上。
 - 已知环境问题（**非本插件缺陷**）：Windows 11 24H2 及之后（实测 26H2 / build 29000）的 DWM 多平面叠加（MPO）与 Chromium 系合成层冲突，表现为**拖动浮层窗口时边缘撕裂 / 拖影**，只在真机肉眼可见——截图（强制重新光栅）与 Xbox Game Bar 录屏（抓 DWM 合成后的 framebuffer）都拍不到，因为缺陷发生在送显阶段。判别与处置：① 关掉 Chrome「在可用时使用图形加速」后消失；② 同机 Edge 症状减轻但不消失；③ 页面侧可排除——窗口祖先链无 `transform / filter / backdrop-filter / will-change / contain`，几何对齐整设备像素，拖动期间帧间隔稳定无丢帧。修法在系统侧：25H2+ 在 `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` 建 DWORD `DisableOverlays = 1` 并清除旧键，24H2 及更早用 `HKLM\SOFTWARE\Microsoft\Windows\Dwm` 的 `OverlayMinFPS = 0`（或 `OverlayTestMode = 5`），改完重启；浏览器侧保底为关闭图形加速。详见 `.context/STATE.md` 与 `.context/LESSONS.md` L-06。
+
+### 2.7 跨时间「主题」聚合
+- 普通 `debate` 词条是**时刻沉淀**的原子记录，保留在词条页；主题是跨天的长期聚合视图（`Kind: topic`），由每日 04:00 的校准作业维护；
+- 作业扫描回看窗口内**尚未归入任何主题**的普通词条，先用「标签 Jaccard + 标题共享词」做确定性候选分组（已有主题优先挂靠），再由一次模型调用写主题综述与时间轴贡献；
+- 主题词条正文为 `## 主题综述` + `## 时间轴`（`- YYYY-MM-DD 《标题》 — 贡献`），网页端用竖向时间轴渲染（圆点 + 竖线 + 可点击来源词条）；
+- 来源词条**不标 superseded、不改写**，仍出现在词条页；主题沿用已有 id 追加时间轴，新主题 id 为 `<日期>-topic-<hash>`；
+- 幂等：已进入时间轴的条目不再参与；模型失败 / JSON 不可解析零写入；日切水位在 `.patchouli/topics-state.json`；
+- 手动触发：`POST /patchouli/api/topics`，body `{ "channelId"?: "...", "force"?: true }`。
+
+### 2.8 群内查询与投递
+- 每日主题校准只写库，不做频道推送；**知识周报**按 `topicDelivery.cron` 的 cron 表达式（默认每周一 04:30，`Asia/Shanghai`）向所选群相册上传一张近 7 天主题总结卡，不逐主题日常灌相册；
+- 调度器由 `ctx['miyako-delivery'].scheduleCron` 提供，**触发规则归本插件**：改表达式保存即重新排程；表达式无效时不排程并留告警，绝不静默改期；
+- 相册候选由插件自动探测（白名单群 ∪ 机器人所在全部群，每 15 分钟复探一次），通过 `ctx.schema.set('patchouli.album', …)` 注入控制台 `Schema.dynamic` 下拉，**在线页面即时生效**，不需要重启插件；单群探测失败时保留该群上一次的候选；
+- 测试群 `836510950` 是唯一跨群读取全库的群：`.search` / `.recent` 在该群自动去掉 channel 过滤；
+- 测试群可发 `patchouli.deliver-test` 一次验证文本、静默文本、PNG 卡片与相册四种形态；
+- `patchouli.ask <问题>`：**检索前置、零幻觉**——先查本地真实词条，0 条直接答「馆里未曾记载过此事」，绝不唤醒模型编造；1 条直接命中，多条按编号选择（TTL 5 分钟，只有持选择态的问询者发纯数字才会被消费），同一问询者最小间隔 3 秒 / 每分钟 8 次；
+- 命中优先输出卡片图（宿主提供 puppeteer 时），否则回 1~3 行纯文本；卡片为自包含 PNG（米白底、720px 宽、无脚本无外链），超长按底部截断；不再输出任何公开链接；
+- 不提供公开只读网页 / JSON 端点；知识只在群内以文字或卡片图交付，管理面仍是鉴权的 `/patchouli`；
+- 投递优先桥接宿主 `ctx['miyako-delivery']`（koishi-plugin-miyako-delivery **>= 0.3.1**，从 0.3.1 起跳过 `hidden` 的模拟 Bot），缺失时频道目标透明降级为 `bot.sendMessage`，相册目标返回结构化失败。
 
 ---
 
@@ -175,13 +195,14 @@ plugins:
       # --- provider: chatluna ---
       # model：控制台从 ChatLuna 已有渠道实时下拉；留空 = 继承平台 defaultModel
       model: null
-      # 此分支不呈现、不校验 baseURL / apiKey，凭据完全由 ChatLuna 平台接管
+      # 此分支不呈现、不校验 baseURL / apiKey / protocol，凭据与端点协议完全由 ChatLuna 平台接管
       # ChatLuna 角色预设（sydney 等）已彻底移除：系统提示词统一由本插件接管
       # --- provider: standalone ---
+      # protocol: responses             # responses (OpenAI Responses，默认) | chat-completions (旧版兼容)
       # baseURL: https://api.openai.com/v1
       # apiKey: sk-xxx                  # 必填，role: secret
       # model: gpt-4o-mini              # 手填模型标识符
-      # responseFormat: json_object     # json_object | structured | text
+      # responseFormat: json_object     # json_object | structured | text（按协议映射到 text.format / response_format）
       temperature: 0.3
       maxTokens: 3000
       # 系统提示词不在这里配置：默认即内置最高品质的帕秋莉专属提示词
@@ -190,6 +211,23 @@ plugins:
     storage:
       wikiDir: data/llmwiki  # 相对路径按 Koishi 实例 baseDir 锚定；绝对路径原样使用
                              # 默认 data/llmwiki → <baseDir>/data/llmwiki
+    topics:                  # 每日「主题校准」
+      enabled: true
+      hour: 4                # 本地时区 04:00，按群各自校准
+      minute: 0
+      mergeThreshold: 0.5    # 标签 Jaccard 候选簇门限
+      minEntries: 1          # 窗口内可归入词条少于此数则跳过
+      lookbackDays: 30       # 回看未收敛旧词条的天数
+      maxSessionsPerRun: 20
+      maxMessagesPerSession: 60
+    topicDelivery:           # 知识周报（相册需要宿主加载 koishi-plugin-miyako-delivery）
+      cron: '30 4 * * 1'     # 五段 cron，按 Asia/Shanghai 解释；改完保存即重新排程
+      albums: []             # 目标相册：控制台下拉选择（自动探测白名单群 ∪ 机器人所在群）
+    query:
+      enabled: true
+      askEnabled: true
+      cardImages: true       # 宿主有 puppeteer 时查询结果直接出卡片图
+      cardMaxHeight: 3000
 ```
 
 ---
@@ -199,10 +237,6 @@ plugins:
 | 指令 | 作用 | 示例 |
 | :--- | :--- | :--- |
 | `patchouli.status` | 查看当前群的瞬时速率、EWMA 基线、突发倍率、状态机阶段与 AIMD 双闸门（含上次校准时刻） | `patchouli.status` |
-| `patchouli.recent [limit]` | 查阅当前群最近沉淀的馆藏词条列表 | `patchouli.recent 5` |
-| `patchouli.search <关键词>` | 检索包含指定关键词的词条（标题/摘要/标签） | `patchouli.search 架构` |
-| `patchouli.show <id>` | 翻阅指定词条的完整观点碰撞矩阵、共识与群友金句 | `patchouli.show 2026-10-25-ai-debate` |
-| `patchouli.tune <key> <val>` | 【管理员】手动微调该群触发参数并立即落盘 | `patchouli.tune burstMultiplier 3.0` |
 
 ---
 

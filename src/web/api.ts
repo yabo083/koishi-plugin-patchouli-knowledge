@@ -7,10 +7,13 @@ import { LATEST_ENTRIES_LIMIT, MEDIA_PROXY_SEGMENT, TRAFFIC_CAPACITY, TRAFFIC_SA
 import {
   PATCHOULI_SYSTEM_PROMPT,
   PATCHOULI_SYSTEM_PROMPT_CONCISE,
+  TOPIC_CURATOR_SYSTEM_PROMPT,
   resolveSystemPrompt,
+  resolveTopicSystemPrompt,
 } from '../dispatcher/prompts';
 import type { WikiEntryRecord } from '../wiki/storage';
-import { persistCustomPrompt } from '../plugin/custom-prompt';
+import { persistCustomPrompt, persistTopicPrompt } from '../plugin/custom-prompt';
+import { TOPIC_SETTING_LIMITS } from '../plugin/topic-settings';
 import {
   DEFAULT_TUNING_PARAMETERS,
   HIGH_QUALITY_THRESHOLD,
@@ -221,6 +224,84 @@ function parseMarkdownQuotes(content: string): Array<{ author: string; quote: st
   return quotes;
 }
 
+/** llmwiki 占位文本（`_（…）_`）：解析时一律视为空。 */
+const PLACEHOLDER_LINE = /^_?（[^）]*）_?$/u;
+
+/** 抽取 `## 讨论脉络` / `## 主题综述` 正文，空行分段原样保留；只有占位文本时返回空串。 */
+function parseMarkdownNarrative(content: string): string {
+  const lines = content.split('\n');
+  const paragraphs: string[] = [];
+  let inSection = false;
+  let buffer: string[] = [];
+
+  const flush = (): void => {
+    if (buffer.length === 0) return;
+    const text = buffer.join(' ').trim();
+    if (text !== '' && !PLACEHOLDER_LINE.test(text)) paragraphs.push(text);
+    buffer = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('## ')) {
+      if (inSection) break;
+      if (trimmed.includes('讨论脉络') || trimmed.includes('主题综述')) inSection = true;
+      continue;
+    }
+    if (!inSection) continue;
+    if (trimmed === '') {
+      flush();
+    } else {
+      buffer.push(trimmed);
+    }
+  }
+  flush();
+  return paragraphs.join('\n\n');
+}
+
+/** 解析 `## 名词注` 的 `- **术语**：释义` 列表。 */
+function parseMarkdownGlossary(content: string): Array<{ term: string; note: string }> {
+  const lines = content.split('\n');
+  const items: Array<{ term: string; note: string }> = [];
+  let inSection = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('## ')) {
+      if (inSection) break;
+      if (trimmed.includes('名词注')) inSection = true;
+      continue;
+    }
+    if (!inSection) continue;
+    const matched = /^[-*+]\s+\*\*(.+?)\*\*\s*[:：]\s*(.+)$/u.exec(trimmed);
+    if (matched === null) continue;
+    const term = matched[1].trim();
+    const note = matched[2].trim();
+    if (term !== '' && note !== '' && !PLACEHOLDER_LINE.test(note)) items.push({ term, note });
+  }
+  return items;
+}
+
+/** 解析词条头部 `Related: [[甲]], [[乙]]` 行，输出标题列表。 */
+function parseMarkdownRelated(content: string): string[] {
+  const matched = /^\s*Related\s*[:：]\s*(.+)$/imu.exec(content);
+  if (!matched) return [];
+  const titles: string[] = [];
+  for (const link of matched[1].matchAll(/\[\[([^\]]+)\]\]/gu)) {
+    const title = link[1].trim();
+    if (title !== '') titles.push(title);
+  }
+  return titles;
+}
+
+/** 解析词条头部 `Kind: debate|topic` 行；缺失或非合法值返回 undefined。 */
+function parseMarkdownKind(content: string): WikiEntry['kind'] | undefined {
+  const matched = /^\s*Kind\s*[:：]\s*(\S+)\s*$/imu.exec(content);
+  if (!matched) return undefined;
+  const value = matched[1].toLowerCase();
+  return value === 'debate' || value === 'topic' ? value : undefined;
+}
+
 /**
  * 把缓存中的最新消息转成**浏览器可直接消费**的副本。
  *
@@ -416,14 +497,21 @@ async function buildEntryDetail(record: WikiEntryRecord): Promise<Record<string,
   try {
     const md = await fs.readFile(record.path, 'utf8');
     const parsedParticipants = parseMarkdownParticipants(md);
+    const narrative = parseMarkdownNarrative(md);
+    const glossary = parseMarkdownGlossary(md);
+    const related = parseMarkdownRelated(md);
     return {
       ...record,
+      kind: record.kind ?? parseMarkdownKind(md),
       participants: parsedParticipants.length > 0 ? parsedParticipants : record.participants,
       markdown: md,
       debateMatrix: parseMarkdownDebateMatrix(md),
       consensus: parseMarkdownBulletSection(md, '共识'),
       openQuestions: parseMarkdownBulletSection(md, '分歧'),
       keyQuotes: parseMarkdownQuotes(md),
+      ...(narrative !== '' ? { narrative } : {}),
+      ...(glossary.length > 0 ? { glossary } : {}),
+      ...(related.length > 0 ? { related } : {}),
     };
   } catch {
     // 正文不可读：仍然回传元数据，绝不 500——列表与编辑元数据不应被正文故障拖死。
@@ -486,6 +574,14 @@ export interface PromptStatePayload {
   effectivePrompt: string;
   /** 是否有非空自定义提示词正在生效。 */
   isCustom: boolean;
+  /** 主题聚合默认提示词全文。 */
+  topicDefaultPrompt: string;
+  /** 主题聚合当前自定义提示词；未设置时为空串。 */
+  topicCustomPrompt: string;
+  /** 主题聚合实际生效的完整系统提示词。 */
+  topicEffectivePrompt: string;
+  /** 是否有非空主题聚合自定义提示词。 */
+  isTopicCustom: boolean;
 }
 
 function dispatcherConfigOf(system: PatchouliKnowledgeSystem): DispatcherConfig | undefined {
@@ -499,6 +595,8 @@ export function readPromptState(system: PatchouliKnowledgeSystem): PromptStatePa
   const config = dispatcherConfigOf(system);
   const customPrompt = typeof config?.customSystemPrompt === 'string' ? config.customSystemPrompt : '';
   const custom = customPrompt.trim();
+  const topicCustomPrompt = typeof config?.customTopicPrompt === 'string' ? config.customTopicPrompt : '';
+  const topicCustom = topicCustomPrompt.trim();
   // 与调度器同一条解析路径（`ModelDispatcher.systemPrompt`），保证「看到的就是生效的」。
   const dispatcherPrompt = system.dispatcher?.systemPrompt;
 
@@ -511,6 +609,10 @@ export function readPromptState(system: PatchouliKnowledgeSystem): PromptStatePa
         ? dispatcherPrompt
         : resolveSystemPrompt(custom.length > 0 ? custom : undefined),
     isCustom: custom.length > 0,
+    topicDefaultPrompt: TOPIC_CURATOR_SYSTEM_PROMPT,
+    topicCustomPrompt,
+    topicEffectivePrompt: resolveTopicSystemPrompt(topicCustom.length > 0 ? topicCustom : undefined),
+    isTopicCustom: topicCustom.length > 0,
   };
 }
 
@@ -531,13 +633,16 @@ export function registerWebUi(
   options: WebUiOptions = {},
 ): void {
   // Koishi 4.18 的 `ctx.router` 只是 `server` 服务的别名，在插件作用域内不可见；
-  // `ctx.server` 本身继承自 Koa Router，因此二者取其一即可注册路由。
-  const rawCtx = ctx as unknown as { router?: KoishiRouter; server?: KoishiRouter } | undefined;
+  // `ctx.server` 本身继承自 Koa Router，因此只读 `server`，避免未注册属性警告。
+  const rawCtx = ctx as unknown as { server?: KoishiRouter; router?: KoishiRouter } | undefined;
   if (!rawCtx || typeof rawCtx !== 'object') {
     return;
   }
 
-  const router = rawCtx.router ?? rawCtx.server;
+  // 只在测试替身 / 旧宿主显式持有 `router` 自有属性时回退；
+  // 直接读取未注册属性会触发 Koishi 的 "not registered" 警告。
+  const legacyRouter = Object.prototype.hasOwnProperty.call(rawCtx, 'router') ? rawCtx.router : undefined;
+  const router = rawCtx.server ?? legacyRouter;
   if (!router || typeof router.get !== 'function') {
     return;
   }
@@ -602,7 +707,7 @@ export function registerWebUi(
 
   // 2e. API: 系统提示词热更新并持久化（空 customPrompt = 恢复默认内置提示词）
   router.post(`${cleanBase}/api/prompt`, async (kCtx: KoishiKoaContext) => {
-    const body = kCtx.request.body as { customPrompt?: unknown } | undefined;
+    const body = kCtx.request.body as { customPrompt?: unknown; customTopicPrompt?: unknown } | undefined;
     if (body !== undefined && (typeof body !== 'object' || body === null)) {
       kCtx.status = 400;
       kCtx.body = { ok: false, error: 'Invalid payload' };
@@ -623,10 +728,23 @@ export function registerWebUi(
       return;
     }
 
+    const hasEntry = typeof body?.customPrompt === 'string';
+    const hasTopic = typeof body?.customTopicPrompt === 'string';
+    if (!hasEntry && !hasTopic) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: '至少提供 customPrompt 或 customTopicPrompt' };
+      return;
+    }
+
     // 原样保存用户输入（含换行缩进）：先原子落盘，再热更新实时配置；
-    // 空白内容由 `isCustom` / `effectivePrompt` 一侧收敛回内置提示词，同时删除落盘文件。
+    // 空白内容收敛回内置提示词，同时删除落盘文件。
     try {
-      await persistCustomPrompt(wikiDir, dispatcherConfig, typeof body?.customPrompt === 'string' ? body.customPrompt : '');
+      if (hasEntry) {
+        await persistCustomPrompt(wikiDir, dispatcherConfig, String(body?.customPrompt));
+      }
+      if (hasTopic) {
+        await persistTopicPrompt(wikiDir, dispatcherConfig, String(body?.customTopicPrompt));
+      }
     } catch (err: unknown) {
       kCtx.status = 500;
       kCtx.body = { ok: false, error: `系统提示词落盘失败：${errorMessage(err)}` };
@@ -635,6 +753,40 @@ export function registerWebUi(
 
     kCtx.type = 'application/json';
     kCtx.body = { ok: true, ...readPromptState(system) };
+  });
+
+  // 2f. API: 主题校准运行时参数（面板可调：时/分、回看天数、聚类门限、最少条数）
+  router.get(`${cleanBase}/api/topics/settings`, (kCtx: KoishiKoaContext) => {
+    kCtx.type = 'application/json';
+    kCtx.body = {
+      ok: true,
+      settings: system.getTopicSettings(),
+      limits: TOPIC_SETTING_LIMITS,
+      lastRun: system.lastTopicRun,
+      dispatcher: {
+        provider: String(system.config.dispatcher.provider ?? 'auto'),
+        protocol: system.dispatcher?.protocolId ?? 'responses',
+        model: String(system.config.dispatcher.model ?? ''),
+      },
+    };
+  });
+
+  router.post(`${cleanBase}/api/topics/settings`, async (kCtx: KoishiKoaContext) => {
+    const body = kCtx.request.body as { settings?: unknown } | undefined;
+    const patch = body && typeof body === 'object' && 'settings' in body ? body.settings : body;
+    if (typeof patch !== 'object' || patch === null) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: 'Invalid payload' };
+      return;
+    }
+    try {
+      const settings = await system.updateTopicSettings(patch);
+      kCtx.type = 'application/json';
+      kCtx.body = { ok: true, settings, limits: TOPIC_SETTING_LIMITS };
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+    }
   });
 
   // 3. API: 获取单篇词条详情 (融合 Markdown 解析数据)
@@ -809,6 +961,41 @@ export function registerWebUi(
     kCtx.body = { ok: true, message: '知识库已清空，保留默认骨架' };
   });
 
+  // 3e. API: 手动触发「主题校准」（运维入口；默认 force，忽略日切幂等）
+  const runTopicCalibration = async (kCtx: KoishiKoaContext): Promise<void> => {
+    const body = kCtx.request.body as { channelId?: unknown; force?: unknown } | undefined;
+    const bodyChannel = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
+    const queryChannel = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId.trim() : '';
+    const channelId = bodyChannel || queryChannel;
+    const force = body?.force !== false;
+
+    const runTopics = readCapability<[string, { force?: boolean }], Promise<unknown>>(system, 'runTopics');
+    if (!runTopics) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: '当前宿主不支持主题校准' };
+      return;
+    }
+
+    try {
+      const targets = channelId
+        ? [channelId]
+        : system.config.channels.length > 0
+          ? [...system.config.channels]
+          : await system.localStore.listChannels();
+      const results: unknown[] = [];
+      for (const target of targets) {
+        results.push(await runTopics(target, { force }));
+      }
+      kCtx.type = 'application/json';
+      kCtx.body = { ok: true, force, results };
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+    }
+  };
+
+  router.post(`${cleanBase}/api/topics`, runTopicCalibration);
+
   // 4. API: 监控指标（含 5 秒粒度真实流量桶，供面板按真实时间轴绘制曲线）
   router.get(`${cleanBase}/api/status`, (kCtx: KoishiKoaContext) => {
     const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
@@ -825,6 +1012,13 @@ export function registerWebUi(
       options,
       // AIMD 维度：当前生效的两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻。
       tuning: readTuningSnapshot(system, channelId, options),
+      // 只读部署状态：provider / protocol / model 由 Console 管，面板只展示。
+      dispatcher: {
+        provider: String(dispatcherConfigOf(system)?.provider ?? 'auto'),
+        protocol: system.dispatcher?.protocolId ?? 'responses',
+        model: String(dispatcherConfigOf(system)?.model ?? ''),
+      },
+      topics: system.lastTopicRun,
       // 当前群最新一条被接受消息的只读预览（浏览器就绪副本）；该群尚无被接受消息时为 null。
       latestMessage: toBrowserLatestMessage(system, channelId, cleanBase),
     };
@@ -885,6 +1079,7 @@ export function registerWebUi(
       configuredModel: dispatcher.model.length > 0 ? dispatcher.model : null,
       inheritsChatLunaDefaultModel: !dispatcher.hasExplicitModel,
       usesChatLunaCredentials: route === 'chatluna',
+      protocol: route === 'chatluna' ? 'chatluna-adapter' : dispatcher.protocolId,
       apiKeyConfigured: Boolean(system.config.dispatcher.apiKey),
       baseURLUsed: route === 'chatluna' ? null : dispatcher.chatUrl,
     };

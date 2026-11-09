@@ -26,7 +26,7 @@ sequenceDiagram
     Dispatcher-->>Plugin: DispatcherResult (WikiEntry + qualityScore + discardReason)
     Plugin->>Storage: WikiEngine.saveEntry & LocalStore.saveEntry
     Plugin->>Detector: AIMD 控制器 updateParameters (闭环动态调节)
-    Plugin-->>User: ctx.broadcast (沉淀成功通知轻提示)
+    Plugin-->>User: ctx['miyako-delivery'] / bot.sendMessage (沉淀通知，默认静默)
 ```
 
 ---
@@ -35,11 +35,33 @@ sequenceDiagram
 
 | 指令 | 级别 | 参数 | 功能描述 |
 | :--- | :--- | :--- | :--- |
+| `patchouli.ask` | 群友 | `<query:text>` | 向馆藏提问：检索前置、零幻觉；多条给编号选择，命中出卡片或短文本（不输出公开链接） |
 | `patchouli.status` | 群友 | 无 | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率与状态机阶段 |
-| `patchouli.recent` | 群友 | `[limit:number]` | 查看当前群最近写入的 llmwiki 词条清单 |
-| `patchouli.search` | 群友 | `<keyword:text>` | 检索包含指定关键词的词条（标题/摘要/标签） |
-| `patchouli.show` | 群友 | `<id:string>` | 阅读指定词条的正文、观点碰撞矩阵与原始引用 |
+| `patchouli.recent` | 群友 | `[limit:number]` | 查看当前群最近写入的 llmwiki 词条清单（附公开直链） |
+| `patchouli.search` | 群友 | `<keyword:text>` | 检索包含指定关键词的词条（标题/摘要/标签/正文） |
+| `patchouli.show` | 群友 | `<id:string>` | 阅读指定词条；有 `ctx.puppeteer` 时直接出卡片图，否则文本 + 直链 |
+| `patchouli.topics` | 管理员 | `[force:boolean]` | 立即执行一次「主题校准」：把未归档词条归入旧主题或新建主题 |
 | `patchouli.tune` | 管理员 | `<key> <value>` | 校准触发器参数并立即持久化到本地状态表 |
+
+## 2.1 投递与查询的服务边界
+
+- 投递统一走 `ctx['miyako-delivery']`（`koishi-plugin-miyako-delivery`）；**不是** `ctx.notifier`——目标宿主上后者已被 `@koishijs/plugin-notifier` 占用。服务缺失时频道目标降级为 `bot.sendMessage`，相册目标返回结构化失败。
+- 每日主题校准由 `src/plugin/topic-scheduler.ts` 调度，内核在 `src/wiki/topics.ts`；调度器只记日切水位与重试，绝不直接调用模型或写词条。
+
+## 2.2 群相册候选目录（`src/plugin/albums.ts`）
+
+- 配置项 `topicDelivery.albums` 是 `Schema.array(Schema.dynamic(ALBUM_SCHEMA_KEY))`；候选项由 `ctx.schema.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(...))` 注入，Console 数据服务订阅 `internal/schema` 后向在线页面广播，**无需重启插件或刷新页面**。
+- 探测范围＝`channels` 白名单 ∪ 机器人 `get_group_list` 返回的全部群（上限 40）；相册是**投递**目标，与**监听**白名单语义独立。
+- 探测优先 `ctx['miyako-delivery'].listAlbums`，空结果/服务缺失时回退 bot 直查（`get_qun_album_list` + `attach_info` 翻页，兼容顶层与 `data` 两种响应形状）。
+- **隐藏 Bot 不参与探测**：`chatluna-sandbox` 会注册一个 `hidden = true` 的 onebot Bot，其 `internal` 是 Proxy——任何动作都回「NapCat 基线不支持 OneBot action：_get」，不跳过就会每次探测刷一屏 `[E]`；`probeGroupAlbums` / `listBotGroupIds` 都按 `hidden !== true` 过滤（`miyako-delivery` 0.3.1 起 `resolveBot` / `listAlbums` 同样跳过）。
+- 合并规则：本轮有结果的群整体覆盖；本轮为空的群**保留旧候选**（掉线 / 限流不得抹掉下拉项）；退群的群丢弃。缓存落 `<wikiDir>/.patchouli/albums.json`，apply 阶段先读缓存填下拉，`ready` 后再真探测，此后每 15 分钟复探；`console/connection`（有人打开控制台）也会按 60 秒节流补探一次——新建相册后打开配置页即可见。
+- union 首位是空值 `''`：控制台「添加项目」以第一个 const 作新行默认值，新行必须是「不上传相册」。
+
+## 2.3 知识周报排程（`src/plugin/weekly-schedule.ts`）
+
+- 定时能力由 `ctx['miyako-delivery'].scheduleCron(expr, run, { timeZone })` 提供；**表达式归本插件配置**（`topicDelivery.cron`，默认 `DEFAULT_WEEKLY_CRON = '30 4 * * 1'`），时区固定 `Asia/Shanghai`。
+- 表达式先归一（收敛空白 / 空值回落默认）并检查段数为 5；`scheduleCron` 抛解析错误时不注册、只留告警——绝不静默回落到默认值改期。
+- 去重键是**本次触发的分钟桶**（`Math.floor(firedAt / 60_000)`）：同一分钟内插件重载不重复上传，下一次触发必然是新区间，因此 cron 改成每天 / 每月都不会被「本周已跑」误拦。
 
 ---
 
@@ -159,8 +181,8 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 ## 4. 宿主服务接入契约（Koishi 4.18 实测）
 
-- **HTTP 路由**：Koishi 4.18 的 `ctx.router` 只是 `server` 服务的别名，插件作用域内实测为 `undefined`；
-  `server` 服务本身继承 Koa Router，因此 `registerWebUi()` 取 `ctx.router ?? ctx.server` 注册 `/patchouli`。
+- **HTTP 路由**：Koishi 4.18 的 `ctx.router` 只是 `server` 服务的别名，插件作用域内不注册也不可见；
+  `server` 服务本身继承 Koa Router，因此 `registerWebUi()` 只取 `ctx.server` 注册 `/patchouli`，不再声明 `router` 可选注入。
 - **ChatLuna**：`chatluna` 服务在插件 ctx 上不可见（服务按配置分组隔离），必须在
   `ctx.inject(['chatluna'], (injectedCtx) => …)` 回调内取句柄；桥接调用器常驻，触发时再解析平台。
 - **模型就绪**：`chatluna.awaitLoadPlatform(platform, 30_000)` 之后 `createChatModel('<platform>/<model>')`

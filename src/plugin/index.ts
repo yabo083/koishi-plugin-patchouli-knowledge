@@ -1,7 +1,7 @@
 import { promises as fs, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
-import { Context, Schema, Session } from 'koishi';
+import { Context, Schema, Session, h } from 'koishi';
 import type {
   CadenceStateSnapshot,
   ChatMessage,
@@ -16,9 +16,41 @@ import type {
   TuningSnapshot,
   WikiStorageConfig,
 } from '../types';
-import { LATEST_MESSAGE_MAX_CHARS, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../types';
+import { DEFAULT_WEEKLY_CRON, LATEST_MESSAGE_MAX_CHARS, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../types';
+import {
+  ALBUM_SCHEMA_KEY,
+  albumSchemaUnion,
+  channelGroupIds,
+  listBotGroupIds,
+  mergeAlbumCandidates,
+  probeGroupAlbums,
+  readAlbumCache,
+  writeAlbumCache,
+  type AlbumBot,
+  type AlbumCandidate,
+  type AlbumServiceLike,
+} from './albums';
+import { registerWeeklyCron, type CronSchedulerLike } from './weekly-schedule';
 import { MediaRegistry } from './media-registry';
-import { persistCustomPrompt, readCustomPromptFile } from './custom-prompt';
+import {
+  persistCustomPrompt,
+  persistTopicPrompt,
+  readCustomPromptFile,
+  readTopicPromptFile,
+  writeTopicPromptFile,
+} from './custom-prompt';
+import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } from './topic-settings';
+import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
+import { TopicCurator, type TopicRunResult } from '../wiki/topics';
+import { AskService, type AskOutcome } from './ask';
+import { renderEntryCardPng, renderWeeklyAlbumSummaryPng } from './card';
+import { deliverCardPng, deliverElements } from './delivery';
+import { toPublicView } from '../wiki/public-view';
+import { TopicScheduler } from './topic-scheduler';
+
+/** 投递实测群：允许跨群读取全库，仅用于验证投递链路。 */
+const TEST_CHANNEL_ID = '836510950';
+const WEEK_MS = 7 * 86_400_000;
 import {
   collectMediaUrls,
   freezeElements,
@@ -55,10 +87,21 @@ import type { PatchouliInspector } from '../telemetry/inspector';
  */
 export {
   persistCustomPrompt,
+  persistTopicPrompt,
   readCustomPromptFile,
+  readTopicPromptFile,
   resolveCustomPromptPath,
+  resolveTopicPromptPath,
   writeCustomPromptFile,
+  writeTopicPromptFile,
 } from './custom-prompt';
+export {
+  TOPIC_SETTING_LIMITS,
+  normalizeTopicSettingsPatch,
+  readTopicSettings,
+  writeTopicSettings,
+  type TopicSettingsPatch,
+} from './topic-settings';
 
 export const name = 'patchouli-knowledge';
 
@@ -303,55 +346,98 @@ export function registerConsoleEntry(ctx: Context, logger: PluginLogger): void {
  * ——系统提示词固定使用内置最高品质的帕秋莉提示词，需要改动就去悬浮窗设置页
  * （`POST <base>/api/prompt`），控制台配置表单不提供任何提示词项。
  */
-const chatLunaDispatcherSchema = Schema.object({
-  provider: Schema.const('chatluna').description('继承 ChatLuna 平台渠道与凭据'),
-  model: Schema.dynamic('model').description('ChatLuna 平台模型（从已有渠道实时下拉选择）'),
+/**
+ * 调度器配置（扁平 Schema）。
+ *
+ * 旧版用 `Schema.intersect` + `Schema.union` 做条件表单：provider 决定渲染 chatluna
+ * 还是 standalone 分支。线上实测该结构在配置写回时会丢失 `provider: standalone`
+ * （被公共默认值 chatluna 覆盖），重启后静默退回 ChatLuna。因此改为一份扁平声明：
+ * 所有字段始终存在、写回稳定；运行时再按 provider 取舍。端点字段只对 standalone 生效。
+ */
+const dispatcherCommonFields = () => ({
+  model: Schema.string().default('').description('留空继承 ChatLuna 默认模型'),
+  temperature: Schema.number().default(0.3).description('采样温度（高级覆盖）').hidden(),
+  maxTokens: Schema.number().default(6000).description('单次总结最大生成 Token（高级覆盖）').hidden(),
+  enableAutoTuning: Schema.boolean().default(true).description('允许调度器自动微调触发参数（高级覆盖）').hidden(),
 });
 
-/** Standalone 分支：直连 OpenAI 兼容端点，凭据与响应协议必须显式声明。 */
-const standaloneDispatcherSchema = Schema.object({
-  provider: Schema.const('standalone').required(),
+const dispatcherStandaloneFields = (hidden = false) => ({
+  protocol: Schema.union(['responses', 'chat-completions'] as const)
+    .default('responses')
+    .hidden()
+    .description('端点协议（高级覆盖，默认 responses）'),
   baseURL: Schema.string()
     .default('https://api.openai.com/v1')
-    .description('OpenAI 兼容 API 基础地址（可含 /v1，插件会自动拼出 /chat/completions）'),
+    .hidden(hidden)
+    .description('OpenAI 兼容 API 基础地址（按所选协议拼出 /responses 或 /chat/completions）'),
   apiKey: Schema.string()
     .role('secret')
-    .required()
-    .description('API Key（standalone 直连模式必填；绝不写入日志或词条）'),
-  model: Schema.string()
-    .default('gpt-4o-mini')
-    .description('模型标识符（手填，如 gpt-4o-mini / deepseek-chat / qwen-plus）'),
+    .hidden(hidden)
+    .description('API Key（绝不写入日志或词条）'),
   responseFormat: Schema.union(['json_object', 'structured', 'text'] as const)
     .default('json_object')
-    .description(
-      '响应协议：json_object（OpenAI JSON 模式，默认）| structured（Structured Outputs 严格 JSON Schema，字段最完整）| text（纯文本，靠 Prompt 约束并本地解析）',
-    ),
+    .hidden()
+    .description('输出格式（高级覆盖，默认 json_object）'),
 });
 
 /**
- * 调度器条件表单：`provider` 决定呈现哪一个分支。
+ * 调度器配置：provider 决定表单分支（Intersect + Union 联动）。
  *
- * `Schema.intersect` 负责公共字段 + 条件分支的顺序求值，`Schema.union` 依据
- * `Schema.const(provider)` 精确匹配；未命中的分支字段在面板中完全不渲染，也不参与校验。
+ * ChatLuna 分支只显示模型覆盖与采样参数；standalone / auto 分支才显示
+ * protocol / baseURL / apiKey / responseFormat。provider 本身留在公共段，
+ * 分支用 `Schema.const(...).required()` 标记，避免分支默认值反向覆盖用户选择。
  */
 const dispatcherSchema = Schema.intersect([
   Schema.object({
-    provider: Schema.union(['chatluna', 'standalone'] as const)
-      .default('chatluna')
-      .description(
-        'AI 接入基座：chatluna（继承 ChatLuna 渠道/凭据，模型实时下拉）| standalone（直连 OpenAI 兼容 API）',
-      ),
-    temperature: Schema.number().default(0.3).description('采样温度'),
-    maxTokens: Schema.number().default(3000).description('单次总结最大生成 Token'),
-    enableAutoTuning: Schema.boolean().default(true).description('允许调度器根据群聊特征自动微调触发参数'),
-  }).description('大模型调度器：provider = chatluna 时继承平台凭据；provider = standalone 时直连 API'),
-  Schema.union([chatLunaDispatcherSchema, standaloneDispatcherSchema]),
-]);
+    provider: Schema.union(['auto', 'chatluna', 'standalone'] as const).default('chatluna').description('auto / chatluna / standalone'),
+  }).description('接入基座'),
+  Schema.union([
+    Schema.object({
+      provider: Schema.const('chatluna'),
+      ...dispatcherStandaloneFields(true),
+      ...dispatcherCommonFields(),
+    }).description('ChatLuna 通道'),
+    Schema.object({
+      provider: Schema.const('standalone'),
+      ...dispatcherStandaloneFields(),
+      ...dispatcherCommonFields(),
+    }).description('Standalone 直连'),
+    Schema.object({
+      provider: Schema.const('auto'),
+      ...dispatcherStandaloneFields(),
+      ...dispatcherCommonFields(),
+    }).description('Auto'),
+  ]),
+]).description('大模型调度器').default({ provider: 'chatluna', model: '', temperature: 0.3, maxTokens: 6000, enableAutoTuning: true, protocol: 'responses', baseURL: 'https://api.openai.com/v1', apiKey: '', responseFormat: 'json_object' });
 
 export const Config: Schema<PluginOptions> = Schema.object({
-  enabled: Schema.boolean().default(true).description('是否全局启用沉淀监听'),
-  channels: Schema.array(Schema.string()).default(['854365377', '966138163']).description('群聊白名单（默认包含内测群 854365377 与 966138163，留空则对所有群生效）'),
-  notifyOnSummarized: Schema.boolean().default(false).description('【绝对静默原则】沉淀完成后是否在群内轻提示（默认 false，内测期间严禁主动打扰）'),
+  enabled: Schema.boolean().default(true).description('启用沉淀监听'),
+  channels: Schema.array(Schema.string()).default(['854365377', '966138163']).description('群聊白名单，留空监听全部群'),
+  notifyOnSummarized: Schema.boolean().default(false).description('【绝对静默原则】沉淀完成后是否在群内轻提示（内部常量 false）').hidden(),
+  topics: Schema.object({
+    enabled: Schema.boolean().default(true).description('是否启用每日「主题校准」作业（把新词条归入长期主题）'),
+    hour: Schema.number().default(4).description('每日触发时刻（本地时区，0~23）'),
+    minute: Schema.number().default(0).description('每日触发分钟（0~59）'),
+    mergeThreshold: Schema.number().default(0.5).description('标签 Jaccard 相似度门限，达到即归入同一主题 / 同簇'),
+    minEntries: Schema.number().default(1).description('窗内待归入词条少于此数则不跑校准'),
+    lookbackDays: Schema.number().default(30).description('回看窗口天数：只看窗口内尚未归入任何主题的词条'),
+    maxSessionsPerRun: Schema.number().default(20).description('单次最多读取多少个原始会话'),
+    maxMessagesPerSession: Schema.number().default(60).description('单个会话最多提交多少条原始消息'),
+  }).description('每日「主题校准」：把窗口内未归档的词条并入已有主题或新建主题（面板可调，控制台不再展示）').hidden(),
+  topicDelivery: Schema.object({
+    cron: Schema.string()
+      .default(DEFAULT_WEEKLY_CRON)
+      .description('知识周报定时表达式（标准五段 cron：分 时 日 月 周，默认本地时区）。调度器由 miyako-delivery 提供，触发规则由本插件决定；改完保存即重新排程'),
+    albums: Schema.array(Schema.dynamic(ALBUM_SCHEMA_KEY))
+      .default([])
+      .description('知识周报目标相册：候选由控制台自动探测（白名单群 ∪ 机器人所在群），探测结果在线刷新，无需重启'),
+  }).description('知识周报'),
+  query: Schema.object({
+    enabled: Schema.boolean().default(true).description('是否开放群内问询'),
+    askEnabled: Schema.boolean().default(true).description('是否启用 patchouli.ask 与编号选择态（高级覆盖）').hidden(),
+    cardImages: Schema.boolean().default(true).description('查询结果优先渲染为卡片图（高级覆盖）').hidden(),
+    cardMaxHeight: Schema.number().default(3000).description('卡片图最大高度（CSS px；高级覆盖）').hidden(),
+  }).description('群内查询与卡片图（内部配置，控制台不展示）').hidden(),
   trigger: Schema.object({
     windowSizeSeconds: Schema.number().default(60).description('瞬时滑动窗口（秒）'),
     burstMultiplier: Schema.number().default(2.5).description('突发讨论倍率阈值'),
@@ -361,23 +447,19 @@ export const Config: Schema<PluginOptions> = Schema.object({
     minDiscussionMessages: Schema.number().default(12).description('单次有效沉淀最低消息条数'),
     maxBufferMessages: Schema.number().default(500).description('最大缓存消息数'),
     baselineEwmaAlpha: Schema.number().default(0.05).description('动态基线 EWMA 平滑系数'),
-  }).description('自适应突发与平息触发器配置'),
+  }).description('自适应突发与平息触发器配置（面板按群校准，控制台不展示）').hidden(),
   dispatcher: dispatcherSchema,
   storage: Schema.object({
-    wikiDir: Schema.string()
-      .default(DEFAULT_WIKI_SUBDIR)
-      .description(
-        'llmwiki 知识库根目录：相对路径按 Koishi 实例 baseDir 锚定解析（默认 data/llmwiki），绝对路径原样使用',
-      ),
-    databasePath: Schema.string().description('本地持久化索引数据库/存储路径（可选，默认 <wikiDir>/.patchouli/store.json）'),
-  }).description('本地持久化与 Wiki 存储配置'),
+    wikiDir: Schema.string().default(DEFAULT_WIKI_SUBDIR).description('知识库根目录'),
+    databasePath: Schema.string().description('索引存储路径'),
+  }).description('存储'),
   observability: Schema.object({
     discardDumps: Schema.boolean()
       .default(false)
       .description(
         '把被判定不沉淀的整轮讨论留证到 <wikiDir>/.patchouli/discards/（排障用；默认关闭，开启后仍受 40 份 / 8 MiB / 单条 2000 字三重上限）',
       ),
-  }).description('可观测性与排障留证（内存侧遥测恒定开启且有硬上限，本项只管落盘）'),
+  }).description('可观测性与排障留证（高级覆盖）').hidden(),
 }) as unknown as Schema<PluginOptions>;
 
 export class PatchouliKnowledgeSystem {
@@ -385,6 +467,13 @@ export class PatchouliKnowledgeSystem {
   public readonly dispatcher: ModelDispatcher;
   public readonly wikiEngine: WikiEngine;
   public readonly localStore: LocalStore;
+  /**
+   * 跨时间「主题聚合」内核：捡未分配词条 → 确定性分组 → 模型写主题综述 → 落盘主题。
+   * 调度（每日 04:00 / 失败重试）由 `apply()` 层的 `TopicScheduler` 负责。
+   */
+  private readonly topicCurator: TopicCurator;
+  /** 最近一次主题校准结果（只读状态面；进程重启后归零）。 */
+  public lastTopicRun: TopicRunResult | null = null;
   /**
    * 可观测性 AOP 检查器：挂载即通过实例级猴子补丁织入触发器 / 调度器 / AIMD 关键路径，
    * `dispose()` 时 100% 还原（原型方法与内部状态与从未挂载完全一致）。
@@ -437,7 +526,25 @@ export class PatchouliKnowledgeSystem {
     this.discardsDir = resolveWikiLayout(this.wikiDir).discardsDir;
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
     this.localStore = new LocalStore({ ...config.storage, wikiDir: this.wikiDir });
-    this.dispatcher = new ModelDispatcher(config.dispatcher, dispatcherRuntime);
+    const loggerRef = this.logger;
+    const dispatcherRuntimeWithLogger: DispatcherRuntimeOptions = { ...dispatcherRuntime };
+    if (dispatcherRuntimeWithLogger.logger === undefined && loggerRef !== undefined) {
+      dispatcherRuntimeWithLogger.logger = {
+        info: (message: string) => loggerRef.info(message),
+        warn: (message: string) => loggerRef.warn(message),
+        error: (message: string) => loggerRef.error(message),
+      };
+    }
+    this.dispatcher = new ModelDispatcher(config.dispatcher, dispatcherRuntimeWithLogger);
+    this.topicCurator = new TopicCurator({
+      engine: this.wikiEngine,
+      store: this.localStore,
+      invoke: async (messages) => this.dispatcher.invokeRaw(messages),
+      systemPrompt: () => resolveTopicSystemPrompt(this.config.dispatcher.customTopicPrompt),
+      logger: loggerRef
+        ? { info: (message: string) => loggerRef.info(message), warn: (message: string) => loggerRef.warn(message) }
+        : undefined,
+    });
 
     this.detector = new BurstQuiescenceDetector({
       options: config.trigger,
@@ -484,7 +591,25 @@ export class PatchouliKnowledgeSystem {
    */
   private async initialize(): Promise<void> {
     await this.ensureStorageLayout();
+    await this.restoreTopicSettings();
     await this.restoreCustomPrompt();
+  }
+
+  /** 回灌阅读面板保存的主题校准运行时参数（覆盖 koishi.yml 的同名字段）。 */
+  private async restoreTopicSettings(): Promise<void> {
+    try {
+      const overlay = await readTopicSettings(this.wikiDir);
+      Object.assign(this.config.topics, overlay);
+      if (Object.keys(overlay).length > 0) {
+        this.logger?.info(
+          `[Patchouli] 已载入主题校准运行时参数: ${Object.entries(overlay)
+            .map(([key, value]) => `${key}=${String(value)}`)
+            .join(', ')}`,
+        );
+      }
+    } catch (error: unknown) {
+      this.logger?.warn(`[Patchouli] 读取主题校准参数失败，沿用配置文件: ${String(error)}`);
+    }
   }
 
   /**
@@ -495,6 +620,8 @@ export class PatchouliKnowledgeSystem {
     try {
       const prompt = await readCustomPromptFile(this.wikiDir);
       this.config.dispatcher.customSystemPrompt = prompt;
+      const topicPrompt = await readTopicPromptFile(this.wikiDir);
+      this.config.dispatcher.customTopicPrompt = topicPrompt;
       if (prompt.length > 0) {
         this.logger?.info(
           `[Patchouli] 已载入自定义系统提示词（.patchouli/custom-prompt.txt，${prompt.length} 字符），内置提示词被整段覆盖`,
@@ -512,6 +639,31 @@ export class PatchouliKnowledgeSystem {
    */
   public async saveCustomPrompt(prompt: string): Promise<void> {
     await persistCustomPrompt(this.wikiDir, this.config.dispatcher, prompt);
+  }
+
+  /** 保存主题聚合提示词：原子落盘 + 热更新，只影响主题校准。 */
+  public async saveTopicPrompt(prompt: string): Promise<void> {
+    await persistTopicPrompt(this.wikiDir, this.config.dispatcher, prompt);
+  }
+
+  /** 当前主题校准运行时参数（只读副本）。 */
+  public getTopicSettings(): typeof this.config.topics {
+    return { ...this.config.topics };
+  }
+
+  /** 更新并持久化主题校准运行时参数；未知字段丢弃、数值夹进硬限幅。 */
+  public async updateTopicSettings(patch: unknown): Promise<typeof this.config.topics> {
+    const normalized = normalizeTopicSettingsPatch(patch);
+    Object.assign(this.config.topics, normalized);
+    await writeTopicSettings(this.wikiDir, {
+      enabled: this.config.topics.enabled,
+      hour: this.config.topics.hour,
+      minute: this.config.topics.minute,
+      lookbackDays: this.config.topics.lookbackDays,
+      mergeThreshold: this.config.topics.mergeThreshold,
+      minEntries: this.config.topics.minEntries,
+    });
+    return this.getTopicSettings();
   }
 
   /**
@@ -862,6 +1014,27 @@ export class PatchouliKnowledgeSystem {
   }
 
   /**
+   * 立即对指定群执行一次「主题校准」。
+   *
+   * 幂等由聚合器把守：已归入任何主题的词条不再参与，窗口内没有剩余条目时返回 `no-entries`；
+   * 模型失败返回 `model-failed` 且零写入。调度器与管理指令共用这一入口。
+   */
+  public async runTopics(
+    channelId: string,
+    options: { force?: boolean; now?: number } = {},
+  ): Promise<TopicRunResult> {
+    const result = await this.topicCurator.runChannel(channelId, this.config.topics, options);
+    this.lastTopicRun = result;
+    return result;
+  }
+
+  /** 主题校准日切水位文件（`<wikiDir>/.patchouli/topics-state.json`）。 */
+  /** 主题校准日切水位文件（`<wikiDir>/.patchouli/topics-state.json`）。 */
+  public get topicsStatePath(): string {
+    return joinPath(this.wikiDir, '.patchouli', 'topics-state.json');
+  }
+
+  /**
    * 删除单个知识词条：词条 Markdown、原始会话 dump、`index.md` / `log.md` 托管行
    * 与 `.patchouli/store.json` 元数据一并清除。
    *
@@ -903,7 +1076,7 @@ export class PatchouliKnowledgeSystem {
 }
 
 export const inject = {
-  optional: ['chatluna', 'server', 'router', 'console'],
+  optional: ['chatluna', 'server', 'console', 'miyako-delivery', 'puppeteer'],
 };
 export function apply(ctx: Context, config: PluginOptions): void {
   const logger = ctx.logger('patchouli');
@@ -914,7 +1087,36 @@ export function apply(ctx: Context, config: PluginOptions): void {
   ctx.inject(['chatluna'], (injectedCtx: Context) => {
     chatlunaHost = getChatLunaHost(injectedCtx);
     if (chatlunaHost) {
-      logger.info('[Patchouli] 已接入 ChatLuna 服务，知识萃取将经由模型适配器调度');
+      const isPrimary = config.dispatcher.provider !== 'standalone';
+      logger.info(
+        `[Patchouli] ChatLuna 服务可用（当前 provider=${config.dispatcher.provider ?? 'auto'}，` +
+          `${isPrimary ? '优先使用 ChatLuna 适配器' : '仅作后备，当前走 standalone'}）`,
+      );
+    }
+  });
+
+  // 协议选择只在 standalone 生效；ChatLuna 通道由 ChatLuna 自己的适配器负责。
+  const protocolId = config.dispatcher.protocol ?? 'responses';
+  const formatId = config.dispatcher.responseFormat ?? 'json_object';
+  if (config.dispatcher.provider !== 'chatluna') {
+    logger.info(
+      `[Patchouli] standalone 端点协议: ${protocolId}` +
+        `（流式=${protocolId === 'responses'}，缓存键=${protocolId === 'responses' ? 'patchouli-knowledge' : 'n/a'}，` +
+        `输出格式 ${formatId}；baseURL=${config.dispatcher.baseURL ?? '默认'}）`,
+    );
+  }
+  ctx.on('ready', () => {
+    if (config.dispatcher.provider !== 'chatluna') return;
+    if (chatlunaHost) {
+      logger.info(
+        `[Patchouli] ChatLuna 通道已就绪：端点协议由 ChatLuna 适配器决定，` +
+          `dispatcher.protocol=${protocolId} 仅对 standalone 生效（当前模型: ${config.dispatcher.model?.trim() || '继承平台默认'}）`,
+      );
+    } else {
+      logger.warn(
+        '[Patchouli] 配置要求 ChatLuna 通道，但 ChatLuna 服务未就绪：沉淀将失败。' +
+          '请确认 koishi-plugin-chatluna 已加载且平台凭据有效，或把 provider 改为 standalone。',
+      );
     }
   });
 
@@ -986,12 +1188,229 @@ export function apply(ctx: Context, config: PluginOptions): void {
     async (channelId: string, text: string) => {
       // 静默红线二次防线：严禁未经允许向群发任何广播
       if (!config.notifyOnSummarized) return;
-      await ctx.broadcast([channelId], text);
+      const platform = 'onebot';
+      await deliverElements(
+        ctx,
+        { kind: 'channel', channelId: channelId.includes(':') ? channelId : `${platform}:${channelId}` },
+        [h.text(text)],
+      );
     },
     { chatluna: chatlunaInvoker },
     ctx.baseDir,
   );
   logger.info(`[Patchouli] llmwiki 存储根目录: ${system.wikiDir}`);
+
+  // 服务加载顺序不由本插件决定：`optional` 注入不会等待 delivery 就绪，
+  // 因此把探测推迟到 ready，避免「服务明明存在却报未接入」的假告警。
+  ctx.on('ready', () => {
+    const deliveryHost = ctx as unknown as Record<string, unknown>;
+    if (deliveryHost['miyako-delivery'] && typeof (deliveryHost['miyako-delivery'] as { deliver?: unknown }).deliver === 'function') {
+      logger.info("[Patchouli] 已接入 ctx['miyako-delivery']（主题推送与群相册上传可用）");
+    } else {
+      logger.warn("[Patchouli] 未检测到 ctx['miyako-delivery']：主题推送与群相册上传不可用，频道消息将回退 bot 直发");
+    }
+  });
+
+
+  // 群内问询服务：检索前置、零幻觉；候选选择态与频控只驻留内存。
+  const ask =
+    config.query.enabled && config.query.askEnabled
+      ? new AskService(system)
+      : undefined;
+
+  /**
+   * 群内问询的统一回包：命中优先卡片图，宿主没有 puppeteer 时退回 1~3 行文本 + 直链。
+   *
+   * 返回 `undefined` 表示已经通过投递层发出去（调用方不要再返回字符串，否则会重复发一次）。
+   */
+  async function replyAsk(session: Session, outcome: AskOutcome): Promise<string | undefined> {
+    switch (outcome.kind) {
+      case 'busy':
+        return `馆内正在整理书架，请 ${Math.max(1, Math.ceil(outcome.retryAfterMs / 1000))} 秒后再问。`;
+      case 'miss':
+        return outcome.voiceLine;
+      case 'choices':
+        return (
+          `[INDEX] 馆藏里有 ${outcome.candidates.length} 篇相关记载：\n` +
+          outcome.candidates.map((candidate, index) => `${index + 1}. 《${candidate.title}》(${candidate.date})`).join('\n') +
+          '\n回复编号查看。'
+        );
+      case 'hit': {
+        if (config.query.cardImages) {
+          const png = await renderEntryCardPng(ctx, outcome.view, { maxHeight: config.query.cardMaxHeight });
+          if (png !== null) {
+            const channelId = `${session.platform || 'onebot'}:${session.channelId}`;
+            const delivered = await deliverCardPng(ctx, { kind: 'channel', channelId }, png);
+            if (delivered.ok) return undefined;
+          }
+        }
+        return outcome.voiceLine;
+      }
+    }
+  }
+
+  function deliveryAlbumService(): AlbumServiceLike | undefined {
+    const host = ctx as unknown as Record<string, unknown>;
+    const service = host['miyako-delivery'] as AlbumServiceLike | undefined;
+    return service !== undefined && typeof service.listAlbums === 'function' ? service : undefined;
+  }
+
+  /** 把候选注入控制台：`Schema.dynamic` 角色按 key 读取，注入后在线页面立即刷新。 */
+  function applyAlbumSchema(albums: readonly AlbumCandidate[]): void {
+    const schemaHost = (ctx as unknown as { schema?: { set?: (key: string, value: unknown) => void } }).schema;
+    if (typeof schemaHost?.set !== 'function') return;
+    schemaHost.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(albums, config.topicDelivery.albums));
+  }
+
+  /**
+   * 探测群相册 → 合并旧缓存 → 刷新控制台候选。
+   *
+   * 探测范围是「白名单群 ∪ 机器人所在全部群」：相册是投递目标，与监听白名单无关，
+   * 新拉进群并建好相册后无需改 `channels` 也无需重启。
+   * `minGapMs > 0` 时按上次探测时间节流（供控制台连接时按需触发）。
+   */
+  async function refreshAlbumSchema(): Promise<void> {
+    const bots = ctx.bots.filter((bot) => bot.platform === 'onebot') as unknown as AlbumBot[];
+    const groupIds: string[] = channelGroupIds(config.channels);
+    for (const groupId of await listBotGroupIds(bots)) {
+      if (!groupIds.includes(groupId)) groupIds.push(groupId);
+    }
+    if (groupIds.length === 0) {
+      applyAlbumSchema(await readAlbumCache(system.wikiDir));
+      return;
+    }
+    const discovered = await probeGroupAlbums({ groupIds, bots, service: deliveryAlbumService() });
+    const previous = await readAlbumCache(system.wikiDir);
+    const merged = mergeAlbumCandidates(previous, discovered, groupIds);
+    applyAlbumSchema(merged);
+    if (merged.length > 0) await writeAlbumCache(system.wikiDir, merged);
+    logger.info(
+      `[Patchouli] 群相册候选 ${merged.length} 个（本轮新探测 ${discovered.length} 个 / 覆盖 ${groupIds.length} 个群）`,
+    );
+  }
+
+  /** ISO 周键（YYYY-Www），作为 `gateDailySlot` 的周期键。 */
+  function isoWeekKey(at: number): string {
+    const date = new Date(Date.UTC(new Date(at).getFullYear(), new Date(at).getMonth(), new Date(at).getDate()));
+    const day = date.getUTCDay() || 7;
+    date.setUTCDate(date.getUTCDate() + 4 - day);
+    const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+    const week = Math.ceil(((date.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+    return `${date.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+  }
+
+  /**
+   * 知识周报上传：把最近 7 天新建 / 更新的主题渲成一张总结卡，逐个目标相册上传。
+   *
+   * 去重键是**本次触发的分钟桶**：同一分钟内插件重载不会重复上传，
+   * 而下一次触发（无论 cron 改成每天还是每月）一定是新键。
+   * `force` 仅给管理指令测试用，跳过去重。
+   */
+  async function runWeeklyAlbumUpload(
+    options: { force?: boolean; firedAt?: number } = {},
+  ): Promise<{ ok: boolean; reason?: string; uploaded: number }> {
+    const albumValues = config.topicDelivery.albums.filter((value) => /^[^/]+\/.+$/u.test(value));
+    if (albumValues.length === 0) {
+      return { ok: false, reason: 'album-not-configured', uploaded: 0 };
+    }
+    const deliveryHost = ctx as unknown as Record<string, unknown>;
+    const delivery = deliveryHost['miyako-delivery'] as { gateDailySlot?: (slot: string, key: string) => Promise<boolean> } | undefined;
+    const firedAt = options.firedAt ?? Date.now();
+    const weekKey = isoWeekKey(firedAt);
+    const fireKey = String(Math.floor(firedAt / 60_000));
+    if (options.force !== true) {
+      if (typeof delivery?.gateDailySlot !== 'function') {
+        return { ok: false, reason: 'delivery-unavailable', uploaded: 0 };
+      }
+      if (!(await delivery.gateDailySlot('patchouli:weekly-album', fireKey))) {
+        return { ok: false, reason: 'already-ran', uploaded: 0 };
+      }
+    }
+    const since = firedAt - WEEK_MS;
+    const recent = await system.localStore.getRecentEntries(undefined, 500);
+    const topicIds = recent
+      .filter((record) => record.kind === 'topic' && (record.updatedAt ?? 0) >= since)
+      .map((record) => record.id);
+    if (topicIds.length === 0) {
+      logger.info(`[Patchouli] 知识周报 ${weekKey}: 最近 7 天没有新主题`);
+      return { ok: true, reason: 'no-topics', uploaded: 0 };
+    }
+    const views = await Promise.all(
+      topicIds.map(async (id) => {
+        const record = await system.localStore.getEntry(id);
+        if (record === undefined) return undefined;
+        return toPublicView(record, await system.wikiEngine.readEntry(id));
+      }),
+    );
+    const summaryViews = views.filter((view): view is NonNullable<typeof view> => view !== undefined);
+    const png = await renderWeeklyAlbumSummaryPng(ctx, summaryViews, {
+      maxHeight: config.query.cardMaxHeight,
+      weekLabel: weekKey,
+    });
+    if (png === null) {
+      logger.warn('[Patchouli] 知识周报渲染失败：宿主未提供 puppeteer 或截图异常');
+      return { ok: false, reason: 'render-failed', uploaded: 0 };
+    }
+    let uploaded = 0;
+    for (const value of albumValues) {
+      const separator = value.indexOf('/');
+      const groupId = value.slice(0, separator).trim();
+      const albumId = value.slice(separator + 1).trim();
+      if (groupId === '' || albumId === '') continue;
+      const outcome = await deliverCardPng(
+        ctx,
+        {
+          kind: 'album',
+          channelId: `onebot:${groupId}`,
+          albumId,
+        },
+        png,
+        { scope: 'patchouli:weekly-album', dedupeKey: `${fireKey}:${value}` },
+      );
+      if (outcome.ok && outcome.skipped === undefined) uploaded += 1;
+      else if (!outcome.ok && outcome.skipped === undefined) {
+        logger.warn(`[Patchouli] 知识周报上传 ${value} 失败: ${outcome.error?.code ?? 'UNKNOWN'} ${outcome.error?.message ?? ''}`);
+      }
+    }
+    logger.info(`[Patchouli] 知识周报 ${weekKey}: ${summaryViews.length} 个主题，上传 ${uploaded}/${albumValues.length} 个相册`);
+    return { ok: uploaded > 0, uploaded, reason: uploaded > 0 ? undefined : 'upload-failed' };
+  }
+
+  // 每日主题校准：04:00 按群各自归并；失败 30 分钟后重试，日切水位落盘。
+  const topicScheduler = new TopicScheduler(config.topics, {
+    channels: async () =>
+      config.channels.length > 0 ? config.channels : await system.localStore.listChannels(),
+    run: async (channelId, options) => {
+      const result = await system.runTopics(channelId, options);
+      // 只有产生新 / 更新的主题词条时才重探相册：周报目标变化时才需要刷新候选。
+      if (result.createdTopicIds.length > 0 || result.updatedTopicIds.length > 0) {
+        void refreshAlbumSchema();
+      }
+      return result;
+    },
+    statePath: system.topicsStatePath,
+    logger: { info: (message: string) => logger.info(message), warn: (message: string) => logger.warn(message) },
+  });
+  void topicScheduler.start().catch((error: unknown) => {
+    logger.warn(`[Patchouli] 主题校准调度启动失败: ${error instanceof Error ? error.message : String(error)}`);
+  });
+
+  // 知识周报：定时由 miyako-delivery 承载，触发规则（cron 表达式）来自本插件配置；
+  // 服务就绪后再注册，避免 apply 顺序导致漏挂。改表达式保存即重载本插件、重新排程。
+  ctx.inject(['miyako-delivery'], (deliveryCtx: Context) => {
+    const deliveryHost = deliveryCtx as unknown as Record<string, unknown>;
+    const stop = registerWeeklyCron({
+      scheduler: deliveryHost['miyako-delivery'] as CronSchedulerLike | undefined,
+      expression: config.topicDelivery.cron,
+      run: () => {
+        void runWeeklyAlbumUpload({ firedAt: Date.now() });
+      },
+      logger,
+    });
+    if (stop === undefined) return;
+    deliveryCtx.on('dispose', stop);
+  });
+
   // 挂载「不动的大图书馆」WebUI 词条阅读页与管理 API
   const tryRegisterWeb = () => {
     try {
@@ -1001,8 +1420,14 @@ export function apply(ctx: Context, config: PluginOptions): void {
     }
   };
   tryRegisterWeb();
+  // 先用上一次的探测缓存填满下拉（直接读 wikiDir，不依赖 cwd），ready 后再真探测。
+  void readAlbumCache(system.wikiDir)
+    .then((cached) => applyAlbumSchema(cached))
+    .catch((): undefined => undefined);
   ctx.on('ready', () => {
     tryRegisterWeb();
+    // 生命周期驱动：仅在启动 / 重载时探测一次；后续由新主题词条产生触发。
+    void refreshAlbumSchema();
   });
 
   // LLMWiki 阅读器以 Console 下属组件形式就地注入（绝对 node_modules 路径，静态服务放行 200），
@@ -1016,6 +1441,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
   });
 
   ctx.on('dispose', () => {
+    topicScheduler.dispose();
+    ask?.dispose();
     system.dispose();
   });
   // 监听群聊消息：使用 Koishi 框架级作用域过滤（ctx.intersect）。
@@ -1053,19 +1480,31 @@ export function apply(ctx: Context, config: PluginOptions): void {
     });
   });
 
+  // 编号取件：只在该问询者确实持有未过期选择态时消费纯数字消息。
+  if (ask !== undefined) {
+    ctx.middleware(async (session, next) => {
+      const channelId = session.channelId;
+      const userId = session.userId;
+      if (session.isDirect || !channelId || !userId) return next();
+      const content = session.content?.trim() ?? '';
+      if (!/^\d{1,2}$/u.test(content)) return next();
+      if (!ask.hasSelection(channelId, userId)) return next();
+      const outcome = await ask.select(channelId, userId, content);
+      const reply = await replyAsk(session, outcome);
+      if (reply !== undefined) await session.send(reply);
+      return undefined;
+    });
+  }
+
   // 注册群聊指令体系
   const cmd = ctx.command('patchouli', '「不动的大图书馆」llmwiki 词条沉淀与查阅系统')
     .action(() => {
       return (
         `[PATCHOULI] llmwiki 知识阅读器 // Patchouli Knowledge\n` +
         `基于群聊频率自适应突发检测的迟智知识沉淀与 llmwiki 词条生成系统。\n\n` +
-        `[WEB] 词条阅读端点：/patchouli\n\n` +
+        `[WEB] 词条阅读端点：/patchouli\n` +
         `可用指令：\n` +
-        `- patchouli.status: 查看当前群实时速率与基线状态\n` +
-        `- patchouli.recent [条数]: 查看最近写入的词条\n` +
-        `- patchouli.search <关键词>: 检索词条\n` +
-        `- patchouli.show <词条ID>: 阅读词条正文、观点碰撞矩阵与原始引用\n` +
-        `- patchouli.tune <参数> <数值>: [管理员] 校准触发器参数`
+        `- patchouli.status: 查看当前群实时速率与基线状态\n`
       );
     });
 
@@ -1093,101 +1532,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
       );
     });
 
-  cmd.subcommand('.recent [limit:number]', '查看最近写入的 llmwiki 词条')
-    .action(async ({ session }, limit = 5) => {
-      const channelId = session?.channelId;
-      const count = Math.min(Math.max(1, limit ?? 5), 20);
-      const entries: WikiEntryRecord[] = await system.localStore.getRecentEntries(channelId, count);
 
-      if (entries.length === 0) {
-        return '本群暂无词条记录。当群聊讨论触发突发并平息后，将自动写入 llmwiki 词条。';
-      }
-
-      const lines = entries.map((e, idx) => {
-        const tags = e.tags?.length ? ` [${e.tags.join(', ')}]` : '';
-        return `${idx + 1}. 《${e.title}》(${e.date})${tags}\n   ID: ${e.id}\n   摘要: ${e.summary}`;
-      });
-
-      return `[ENTRIES] 最近词条 (共 ${entries.length} 篇)\n` + lines.join('\n\n');
-    });
-
-  cmd.subcommand('.search <keyword:text>', '按关键词检索 llmwiki 词条')
-    .action(async ({ session }, keyword) => {
-      if (!keyword?.trim()) return '请输入搜索关键词，例如: patchouli.search 架构';
-      const entries: WikiEntryRecord[] = await system.localStore.searchEntries(keyword.trim(), session?.channelId);
-
-      if (entries.length === 0) {
-        return `未检索到包含「${keyword}」的词条。`;
-      }
-
-      const lines = entries.slice(0, 10).map((e, idx) => {
-        return `${idx + 1}. 《${e.title}》(${e.date})\n   ID: ${e.id}\n   摘要: ${e.summary}`;
-      });
-
-      return `[SEARCH] 检索结果: ${keyword} (匹配 ${entries.length} 篇)\n` + lines.join('\n\n');
-    });
-
-  cmd.subcommand('.show <id:string>', '阅读指定词条的正文与观点碰撞矩阵')
-    .action(async (_, id) => {
-      if (!id?.trim()) return '请指定词条 ID，例如: patchouli.show 2026-10-25-ai-debate';
-      const record: WikiEntryRecord | undefined = await system.localStore.getEntry(id.trim());
-
-      if (!record) {
-        return `未找到 ID 为「${id}」的词条。`;
-      }
-
-      // 若有落盘的 Markdown 原文，直接读取原文展示；否则基于 record 结构化展示
-      if (record.path) {
-        try {
-          const content = await fs.readFile(record.path, 'utf8');
-          // 群聊消息长度防护：若超过 1800 字符做自适应截断
-          if (content.length > 1800) {
-            return content.slice(0, 1750) + '\n\n...（篇幅过长已自动截断，完整内容请在本地 wiki 查看）';
-          }
-          return content;
-        } catch {
-          // 降级使用 record 摘要
-        }
-      }
-
-      let text = `[ENTRY] 《${record.title}》\n`;
-      text += `日期: ${record.date} | 状态: ${record.status} | 群聊: ${record.channelId}\n`;
-      if (record.tags?.length) text += `标签: ${record.tags.map((t: string) => `[[${t}]]`).join(' ')}\n`;
-      if (record.participants?.length) {
-        text += `发言人: ${record.participants.map((name: string) => `[[${name}]]`).join(' ')}\n`;
-      }
-      text += `\n【摘要 Summary】\n${record.summary}\n`;
-      text += `\n【规模】共 ${record.metadata.messageCount} 条发言，${record.metadata.participantCount} 位成员参与。`;
-      return text.trim();
-    });
-
-  cmd.subcommand('.tune <key:string> <value:number>', '【管理员】校准该群的触发器参数')
-    .action(async ({ session }, key, value) => {
-      if (!session?.channelId) return '请在群聊中操作。';
-      if (!key || typeof value !== 'number' || Number.isNaN(value)) {
-        return '用法: patchouli.tune <burstMultiplier|quiescenceSeconds|minBurstRate|coolingRatioThreshold> <数值>';
-      }
-
-      const allowedKeys: (keyof TriggerOptions)[] = [
-        'burstMultiplier',
-        'quiescenceSeconds',
-        'minBurstRate',
-        'coolingRatioThreshold',
-        'minDiscussionMessages',
-        'windowSizeSeconds',
-      ];
-
-      if (!allowedKeys.includes(key as keyof TriggerOptions)) {
-        return `不支持调节参数「${key}」，可选: ${allowedKeys.join(', ')}`;
-      }
-
-      const tunedKey = key as keyof TriggerOptions;
-      const updatePayload: Partial<TriggerOptions> = { [tunedKey]: value };
-      system.detector.updateOptions(session.channelId, updatePayload);
-      const updated = await system.persistCadenceState(session.channelId);
-
-      return `[OK] 参数校准成功: ${key} 已设为 ${value} (已持久化；当前 ${key}=${String(updated.options[tunedKey])})`;
-    });
 }
 export const schema = Config;
 

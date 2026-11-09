@@ -73,9 +73,11 @@ const MODEL_BODY = {
 function makeModelResponse() {
   const body = JSON.stringify(MODEL_BODY);
   return {
-    id: 'chatcmpl-discard-test',
-    choices: [{ message: { role: 'assistant', content: body } }],
-    usage: { total_tokens: 900 },
+    id: 'resp_discard_test',
+    object: 'response',
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: body }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 900 },
   };
 }
 

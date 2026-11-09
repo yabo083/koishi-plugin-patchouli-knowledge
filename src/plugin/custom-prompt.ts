@@ -70,3 +70,49 @@ export async function persistCustomPrompt(
   await writeCustomPromptFile(wikiDir, next);
   dispatcher.customSystemPrompt = next;
 }
+
+/** 主题聚合自定义提示词文件的绝对路径。 */
+export function resolveTopicPromptPath(wikiDir: string): string {
+  return resolveWikiLayout(wikiDir).customTopicPromptPath;
+}
+
+/** 读取主题聚合自定义提示词；不存在 / 空白一律视为内置默认。 */
+export async function readTopicPromptFile(wikiDir: string): Promise<string> {
+  try {
+    const raw = await fs.readFile(resolveTopicPromptPath(wikiDir), 'utf8');
+    return raw.trim().length > 0 ? raw : '';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
+    throw error;
+  }
+}
+
+/** 原子写入主题聚合自定义提示词；空白内容等价于恢复默认（删除文件）。 */
+export async function writeTopicPromptFile(wikiDir: string, prompt: string): Promise<void> {
+  const target = resolveTopicPromptPath(wikiDir);
+  if (typeof prompt !== 'string' || prompt.trim().length === 0) {
+    await fs.rm(target, { force: true });
+    return;
+  }
+  await fs.mkdir(dirnamePath(target), { recursive: true });
+  const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(temp, prompt, 'utf8');
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch((): undefined => undefined);
+    throw error;
+  }
+}
+
+/** 「保存并应用」主题提示词：先落盘，再热更新调度器配置。 */
+export async function persistTopicPrompt(
+  wikiDir: string,
+  dispatcher: DispatcherConfig,
+  prompt: string,
+): Promise<void> {
+  const raw = typeof prompt === 'string' ? prompt : '';
+  const next = raw.trim().length > 0 ? raw : '';
+  await writeTopicPromptFile(wikiDir, next);
+  dispatcher.customTopicPrompt = next;
+}

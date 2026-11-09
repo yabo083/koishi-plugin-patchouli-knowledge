@@ -30,6 +30,7 @@ import { trafficRuntime } from './traffic-runtime';
 
 const TAB_SPECS: ReadonlyArray<{ key: string; label: string; tip: string; icon: string }> = [
   { key: 'entries', label: '词条', tip: '词条索引', icon: 'entries' },
+  { key: 'topics', label: '主题', tip: '跨时间主题聚合', icon: 'topics' },
   { key: 'metrics', label: '监控', tip: '实时监控', icon: 'metrics' },
 ];
 
@@ -54,6 +55,12 @@ const RUNTIME_ICONS: Record<string, string> = {
   moon:
     `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">` +
     `<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></g>`,
+  /* Lucide layers：主题页签——长期聚合视图，与词条页的列表图标明确区分 */
+  topics:
+    `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">` +
+    `<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/>` +
+    `<path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>` +
+    `<path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></g>`,
   /* Lucide chevron-down：organic.ts 的 chevron 是右向箭头，下拉开合需要向下的等价图标 */
   chevronDown:
     `<g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2">` +
@@ -292,6 +299,8 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     channel: readStoredChannel(),
     keyword: "",
     stage: "entries",
+    /* 进入正文时记住来源列表页签：返回键与页签高亮都回到它 */
+    listStage: "entries",
     viewMode: readStoredViewMode(),
     activeId: null,
     detail: null,
@@ -317,8 +326,12 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     editingEntryId: null,
     deleteArmed: false,
     clearArmed: false,
+    /* <details> 开合态记忆（key → true/false）：render() 会整页重写 innerHTML，
+       用户开过 / 关过的折叠区（附录、其余线索）不能弹回默认态；缺省值由渲染处给出 */
+    folds: {},
     /* 系统提示词：服务端真值，进入设置页时拉取；data 为 null 表示尚未读取 */
-    prompt: { data: null, error: "" }
+    prompt: { data: null, error: "" },
+    topicSettings: { data: null, error: "" }
   };
 
 
@@ -365,7 +378,8 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     return {
       autoDock: true,
       tickerCount: TICKER_COUNT_DEFAULT,
-      tickerInterval: TICKER_INTERVAL_DEFAULT
+      tickerInterval: TICKER_INTERVAL_DEFAULT,
+      collapsedSections: {}
     };
   }
 
@@ -380,6 +394,12 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     if (typeof parsed.autoDock === "boolean") out.autoDock = parsed.autoDock;
     out.tickerCount = clampInt(parsed.tickerCount, TICKER_COUNT_MIN, TICKER_COUNT_MAX, out.tickerCount);
     out.tickerInterval = clampInt(parsed.tickerInterval, TICKER_INTERVAL_MIN, TICKER_INTERVAL_MAX, out.tickerInterval);
+    if (parsed.collapsedSections && typeof parsed.collapsedSections === "object") {
+      var collapsed = parsed.collapsedSections;
+      Object.keys(collapsed).forEach(function (key) {
+        if (collapsed[key] === true) out.collapsedSections[String(key)] = true;
+      });
+    }
     return out;
   }
 
@@ -388,7 +408,8 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify({
         autoDock: state.settings.autoDock,
         tickerCount: state.settings.tickerCount,
-        tickerInterval: state.settings.tickerInterval
+        tickerInterval: state.settings.tickerInterval,
+        collapsedSections: state.settings.collapsedSections
       }));
     } catch (err) { /* 隐私模式或配额异常时静默降级：仅本次会话生效 */ }
   }
@@ -581,6 +602,110 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     toast.__timer = setTimeout(function () { toastEl.classList.remove("is-visible"); }, 2400);
   }
 
+  /* ---------------- 词条种类与列表过滤 ---------------- */
+
+  /* kind 判定（主题）：主题是跨时间的长期聚合视图，单独成页；
+     早期主题词条可能还没有 kind 字段，此时以 timeline 非空兜底。 */
+  function isTopicEntry(entry) {
+    if (!entry) return false;
+    if (entry.kind === "topic") return true;
+    if (entry.kind === "debate") return false;
+    return Array.isArray(entry.timeline) && entry.timeline.length > 0;
+  }
+
+  /* 当前列表页签下的可见词条（state.entries 恒为全量，过滤只发生在渲染） */
+  function listEntries() {
+    var wantTopic = state.stage === "topics";
+    return state.entries.filter(function (entry) {
+      return entry && isTopicEntry(entry) === wantTopic;
+    });
+  }
+
+  /* 主题时间轴的日期覆盖范围：取首尾两条来源日期（后端按 date 升序）；
+     没有时间线时回退词条自身日期，绝不显示空占位。 */
+  function topicRange(entry) {
+    var items = Array.isArray(entry.timeline) ? entry.timeline : [];
+    var dates = [];
+    for (var i = 0; i < items.length; i += 1) {
+      var value = String((items[i] && items[i].date) || "").trim();
+      if (value) dates.push(value);
+    }
+    if (!dates.length) return String(entry.date || "--");
+    var first = dates[0];
+    var last = dates[dates.length - 1];
+    return first === last ? first : first + " → " + last;
+  }
+
+  /* <details> 开合态：state.folds 只记用户碰过的键，未碰过的按 defaultOpen 渲染。 */
+  function foldOpen(key, defaultOpen) {
+    return Object.prototype.hasOwnProperty.call(state.folds, key)
+      ? state.folds[key] === true
+      : defaultOpen === true;
+  }
+
+  /* ---------------- 正文昵称高亮 ---------------- */
+
+  /* mentionize：把正文里的群友昵称渲染成 ptx-node 内联胶囊。
+     先整体转义，再用一条联合正则同时命中「昵称」与裸昵称（前者剥掉括号），
+     命中处暂存占位符；随后照常做「…」原话高亮，最后把占位符还原为胶囊——
+     三步分离保证胶囊与原话高亮不会互相嵌套出坏标签。
+     昵称首 / 尾字符是 ASCII 字母数字时要求相邻字符非字母数字（「7」不会误伤「17」）。 */
+  function mentionize(text, names) {
+    var safe = esc(text);
+    var list = [];
+    var seen = {};
+    var all = Array.isArray(names) ? names : [];
+    for (var i = 0; i < all.length; i += 1) {
+      var raw = String(all[i] == null ? "" : all[i]).trim();
+      if (!raw || seen[raw]) continue;
+      seen[raw] = 1;
+      /* 单字符非字母数字名（「，」「。」之类）不参与高亮，防止误伤标点 */
+      if (raw.length === 1 && !/[A-Za-z0-9]/.test(raw)) continue;
+      list.push(raw);
+    }
+    var wrapQuotes = function (m, inner) {
+      return '<span class="ptx-quote-span">「' + inner + "」</span>";
+    };
+    if (!list.length) {
+      return safe.replace(/「([^」]*)」/g, wrapQuotes);
+    }
+    /* 昵称也按 esc 规则转义后再进正则（正文是转义后的文本）；
+       长名在前，避免短名先吃掉长名的前缀。 */
+    var escNames = list
+      .map(function (n) { return esc(n); })
+      .sort(function (a, b) { return b.length - a.length; });
+    var alternation = escNames
+      .map(function (n) { return n.replace(/[.*+?^$\\{\\}()|[\\]\\\\]/g, "\\\\$&"); })
+      .join("|");
+    var re = new RegExp("「(" + alternation + ")」|(" + alternation + ")", "g");
+    var stash = [];
+    var staged = safe.replace(re, function (match, bracketed, bare, offset) {
+      var name = bracketed !== undefined ? bracketed : bare;
+      if (bracketed === undefined) {
+        var first = name.charAt(0);
+        var last = name.charAt(name.length - 1);
+        var before = offset > 0 ? safe.charAt(offset - 1) : "";
+        var after = safe.charAt(offset + match.length);
+        if (/[A-Za-z0-9]/.test(first) && /[A-Za-z0-9]/.test(before)) return match;
+        if (/[A-Za-z0-9]/.test(last) && /[A-Za-z0-9]/.test(after)) return match;
+      }
+      stash.push(name);
+      return "\\u0000" + (stash.length - 1) + "\\u0000";
+    });
+    staged = staged.replace(/「([^」]*)」/g, wrapQuotes);
+    return staged.replace(/\\u0000(\\d+)\\u0000/g, function (m, index) {
+      return '<span class="ptx-node is-inline">' + stash[Number(index)] + "</span>";
+    });
+  }
+
+  /* 列表项版 mentionize：与 bullets() 同形但正文走昵称胶囊化 */
+  function mentionBullets(items, names) {
+    if (!Array.isArray(items) || !items.length) return "";
+    return '<ul class="ptx-bul">' + items.map(function (line) {
+      return "<li>" + mentionize(line, names) + "</li>";
+    }).join("") + "</ul>";
+  }
+
   /* ---------------- 发言人链路 ---------------- */
 
   function names(list) {
@@ -707,6 +832,15 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
 
   function sporeHtml(entry) {
     var id = esc(entry.id);
+    var isTopic = isTopicEntry(entry);
+    var glyph = isTopic ? "topics" : "spore";
+    var glyphClass = isTopic ? " is-topic" : "";
+    var timelineCount = isTopic && Array.isArray(entry.timeline) ? entry.timeline.length : 0;
+    /* 主题永远处于待定态（跨时间聚合，不做「已核验」断言），状态位改报时间线条数 */
+    var statusHtml = isTopic
+      ? '<span class="ptx-spore-status is-topic">' + ((timelineCount || 0) + " 条相关词条") + "</span>"
+      : '<span class="ptx-spore-status is-' + esc(entryStatusKey(entry.status)) + '">' + esc(entryStatusLabel(entry.status)) + "</span>";
+    var dateText = isTopic ? topicRange(entry) : entry.date || "--";
     var nodes = names(entry.participants);
     var nodeHtml = nodes.length
       ? '<span class="ptx-nodes">' + nodes.map(function (name) {
@@ -714,11 +848,11 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
         }).join("") + "</span>"
       : "";
     return '<button class="ptx-spore" data-act="select" data-id="' + id + '"' + tipAttr("阅读词条") + ">" +
-      '<span class="ptx-spore-glyph">' + svg("spore", 14) + "</span>" +
+      '<span class="ptx-spore-glyph' + glyphClass + '">' + svg(glyph, 14) + "</span>" +
       '<span class="ptx-spore-main">' +
         '<span class="ptx-spore-top">' +
-          '<span class="ptx-spore-date">' + esc(entry.date || "--") + "</span>" +
-          '<span class="ptx-spore-status is-' + esc(entryStatusKey(entry.status)) + '">' + esc(entryStatusLabel(entry.status)) + "</span>" +
+          '<span class="ptx-spore-date">' + esc(dateText) + "</span>" +
+          statusHtml +
         "</span>" +
         '<span class="ptx-spore-title">' + esc(entry.title || "未命名词条") + "</span>" +
         '<span class="ptx-spore-sum">' + esc(clip(entry.summary || "", 96)) + "</span>" +
@@ -728,12 +862,12 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     "</button>";
   }
 
-  function stripHtml() {
+  function stripHtml(list) {
     var latest = "";
     var nodes = [];
     var channels = {};
-    for (var i = 0; i < state.entries.length; i += 1) {
-      var entry = state.entries[i];
+    for (var i = 0; i < list.length; i += 1) {
+      var entry = list[i];
       nodes = nodes.concat(names(entry.participants));
       if (entry.channelId) channels[entry.channelId] = 1;
       if (entry.date && entry.date > latest) latest = entry.date;
@@ -743,7 +877,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
         '<span class="ptx-stat-v">' + esc(value) + "</span></div>";
     };
     return '<div class="ptx-strip">' +
-      stat("词条", String(state.entries.length), "当前筛选下的词条数") +
+      stat(state.stage === "topics" ? "主题" : "词条", String(list.length), "当前筛选下的条目数") +
       stat("群聊", String(Object.keys(channels).length), "词条涉及的群聊数") +
       stat("发言人", String(uniqNames(nodes).length), "参与过讨论的发言人数") +
       stat("最近更新", latest || "--", "最新词条日期") +
@@ -751,21 +885,25 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
   }
 
   function sporesView() {
-    if (!state.entries.length) {
+    var isTopicList = state.stage === "topics";
+    var list = listEntries();
+    if (!list.length) {
       if (state.entriesError) {
-        return dormant("词条读取失败", "无法读取词条索引（" + state.entriesError + "）。请检查网络或点击底栏核心按钮刷新数据重试。");
+        return dormant("读取失败", "无法读取索引（" + state.entriesError + "）。请检查网络或点击底栏核心按钮刷新数据重试。");
       }
       if (!state.entriesLoaded) {
-        return dormant("正在加载词条", "正在读取词条索引，请稍候。");
+        return dormant("正在加载", isTopicList ? "正在读取主题索引，请稍候。" : "正在读取词条索引，请稍候。");
       }
       if (state.keyword) {
-        return dormant("没有匹配的词条", "当前关键词没有检索到词条；换个关键词，或清空搜索框查看全部。");
+        return dormant("没有匹配结果", "当前关键词没有检索到" + (isTopicList ? "主题" : "词条") + "；换个关键词，或清空搜索框查看全部。");
       }
-      return dormant("暂无词条", "群聊讨论平息后会自动生成词条；也可点击底栏核心按钮刷新数据重新读取。");
+      return isTopicList
+        ? dormant("暂无主题", "跨时间的同一话题被识别归并后，会在这里形成长期主题；也可点击底栏核心按钮刷新数据重新读取。")
+        : dormant("暂无词条", "群聊讨论平息后会自动生成词条；也可点击底栏核心按钮刷新数据重新读取。");
     }
-    return stripHtml() +
+    return stripHtml(list) +
       '<div class="ptx-spores' + (state.viewMode === "list" ? " is-list" : "") + '">' +
-      state.entries.map(sporeHtml).join("") + "</div>";
+      list.map(sporeHtml).join("") + "</div>";
   }
 
   /* ---------------- 系统提示词（服务端真值，热生效） ----------------
@@ -798,6 +936,13 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
       status.textContent = promptStatusLabel();
       status.classList.toggle("is-custom", Boolean(state.prompt.data && state.prompt.data.isCustom));
     }
+    var topicField = viewport.querySelector('[data-role="topic-system-prompt"]');
+    if (topicField && state.prompt.data) topicField.value = state.prompt.data.topicEffectivePrompt || state.prompt.data.topicDefaultPrompt || "";
+    var topicStatus = viewport.querySelector(".ptx-topic-prompt-status");
+    if (topicStatus && state.prompt.data) {
+      topicStatus.textContent = state.prompt.data.isTopicCustom ? "自定义主题提示词生效中" : "默认主题提示词生效中";
+      topicStatus.classList.toggle("is-custom", Boolean(state.prompt.data.isTopicCustom));
+    }
   }
 
   function loadPrompt() {
@@ -808,6 +953,47 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     }).catch(function (err) {
       state.prompt.error = err && err.message ? err.message : "未知错误";
       syncPromptUI();
+    });
+  }
+
+  function loadTopicSettings() {
+    return getJson(BASE + "/api/topics/settings").then(function (data) {
+      if (data && typeof data === "object") state.topicSettings.data = data;
+      state.topicSettings.error = "";
+      if (state.stage === "settings") render();
+    }, function (err) {
+      state.topicSettings.error = err && err.message ? err.message : "未知错误";
+      if (state.stage === "settings") render();
+    });
+  }
+
+  function postTopicSettings(payload) {
+    return getJson(BASE + "/api/topics/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  function saveTopicSettings() {
+    var read = function (role, fallback) {
+      var el = viewport ? viewport.querySelector('[data-role="' + role + '"]') : null;
+      var value = el ? Number(el.value) : NaN;
+      return isFinite(value) ? value : fallback;
+    };
+    var payload = {
+      enabled: !(state.topicSettings.data && state.topicSettings.data.settings && state.topicSettings.data.settings.enabled === false),
+      lookbackDays: read("topic-lookback", 30),
+      mergeThreshold: read("topic-threshold", 0.5),
+      minEntries: read("topic-min-entries", 1)
+    };
+    return postTopicSettings(payload).then(function () {
+      return loadTopicSettings();
+    }).then(function () {
+      toast("主题校准参数已保存并热生效");
+      render();
+    }).catch(function (err) {
+      toast("主题校准参数保存失败：" + (err && err.message ? err.message : "未知错误"));
     });
   }
 
@@ -835,6 +1021,39 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
       toast(next ? "自定义提示词已生效" : "已恢复默认提示词");
     }, function (err) {
       toast("提示词保存失败：" + (err && err.message ? err.message : "未知错误"));
+    }).then(function () {
+      if (button) button.classList.remove("is-busy");
+    });
+  }
+
+  function saveTopicPrompt() {
+    var field = viewport ? viewport.querySelector('[data-role="topic-system-prompt"]') : null;
+    var value = field ? String(field.value == null ? "" : field.value) : "";
+    var data = state.prompt.data;
+    var defaultText = data && typeof data.topicDefaultPrompt === "string" ? data.topicDefaultPrompt.trim() : "";
+    var next = value.trim() === "" || value.trim() === defaultText ? "" : value;
+    var button = viewport ? viewport.querySelector('[data-action="save-topic-prompt"]') : null;
+    if (button) button.classList.add("is-busy");
+    return postPrompt({ customTopicPrompt: next }).then(function (result) {
+      if (result && typeof result === "object") state.prompt.data = result;
+      toast(next ? "主题聚合提示词已生效" : "已恢复主题聚合默认提示词");
+      render();
+    }, function (err) {
+      toast("主题提示词保存失败：" + (err && err.message ? err.message : "未知错误"));
+    }).then(function () {
+      if (button) button.classList.remove("is-busy");
+    });
+  }
+
+  function resetTopicPrompt() {
+    var button = viewport ? viewport.querySelector('[data-action="reset-topic-prompt"]') : null;
+    if (button) button.classList.add("is-busy");
+    return postPrompt({ customTopicPrompt: "" }).then(function (result) {
+      if (result && typeof result === "object") state.prompt.data = result;
+      toast("已恢复主题聚合默认提示词");
+      render();
+    }, function (err) {
+      toast("恢复默认失败：" + (err && err.message ? err.message : "未知错误"));
     }).then(function () {
       if (button) button.classList.remove("is-busy");
     });
@@ -870,8 +1089,15 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var tuneOptions = (state.status && state.status.options) || {};
     var burst = num(tuneOptions.burstMultiplier, 2.5);
     var quiet = num(tuneOptions.quiescenceSeconds, 300);
+    var minMessages = num(tuneOptions.minDiscussionMessages, 12);
+    var topicData = (state.topicSettings.data && state.topicSettings.data.settings) || {};
+    var topicLast = state.topicSettings.data && state.topicSettings.data.lastRun;
+    var topicDispatch = (state.topicSettings.data && state.topicSettings.data.dispatcher) || {};
     return head("参数设置", "本机设置 · 服务端门限") +
       '<div class="ptx-settings-page">' +
+        '<div class="ptx-settings-shell">' +
+        '<nav class="ptx-settings-outline" aria-label="设置大纲"></nav>' +
+        '<div class="ptx-settings-main">' +
         section("面板行为",
           '<div class="ptx-settings-row">' +
             '<span class="ptx-settings-label">自动收纳<em>静置 5 秒后收回为呼吸胶囊，点击胶囊可重新展开。</em></span>' +
@@ -900,9 +1126,38 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
             '<span class="ptx-settings-label">平息等待<em>突发结束后静默多久才回到常态判定，单位秒，最小 30。</em></span>' +
             '<input class="ptx-input ptx-settings-num" id="' + IDS.tuneQuiet + '" data-role="tune-quiet" type="number" min="30" step="30" value="' + quiet + '" aria-label="平息等待（秒）">' +
           "</label>" +
+          '<label class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">沉淀下限<em>一轮讨论至少多少条消息才交给模型，硬限幅 6–16。</em></span>' +
+            '<input class="ptx-input ptx-settings-num" data-role="tune-min-messages" type="number" min="6" max="16" step="1" value="' + minMessages + '" aria-label="沉淀下限（条）">' +
+          "</label>" +
           '<div class="ptx-settings-row">' +
             '<span class="ptx-settings-label">保存校准<em>按当前群聊即时热生效，不重启服务，也不改动已沉淀的词条。</em></span>' +
             '<button class="ptx-btn is-primary" data-act="tune" type="button">' + svg("check", 13) + "<span>保存并校准</span></button>" +
+          "</div>") +
+        section("主题校准",
+          '<div class="ptx-settings-note">跨时间聚合的运行时旋钮；保存后立即作用于下一轮校准，与 Console 的部署配置分开存放。</div>' +
+          '<div class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">每日校准<em>固定 04:00 触发；关闭后不再自动归并。</em></span>' +
+            '<button class="ptx-switch' + (topicData.enabled === false ? "" : " is-on") + '" data-action="toggle-topic-enabled" role="switch" aria-checked="' + (topicData.enabled === false ? "false" : "true") + '" aria-label="每日主题校准"></button>' +
+          "</div>" +
+          '<label class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">回看天数<em>只扫描最近 N 天内尚未归入主题的词条，1–90。</em></span>' +
+            '<input class="ptx-input ptx-settings-num" data-role="topic-lookback" type="number" min="1" max="90" step="1" value="' + num(topicData.lookbackDays, 30) + '" aria-label="回看天数">' +
+          "</label>" +
+          '<label class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">聚类门限<em>标签 Jaccard 达到该值才进入候选组，0–1。</em></span>' +
+            '<input class="ptx-input ptx-settings-num" data-role="topic-threshold" type="number" min="0" max="1" step="0.05" value="' + num(topicData.mergeThreshold, 0.5) + '" aria-label="聚类门限">' +
+          "</label>" +
+          '<label class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">最少词条<em>窗口内可归入词条少于此数则跳过本轮，1–50。</em></span>' +
+            '<input class="ptx-input ptx-settings-num" data-role="topic-min-entries" type="number" min="1" max="50" step="1" value="' + num(topicData.minEntries, 1) + '" aria-label="最少词条">' +
+          "</label>" +
+          '<div class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">只读状态<em>' +
+              esc(String(topicDispatch.provider || "—")) + " · " + esc(String(topicDispatch.protocol || "—")) + " · " + esc(String(topicDispatch.model || "—")) +
+              (topicLast ? " · 上次创建 " + (topicLast.createdTopicIds ? topicLast.createdTopicIds.length : 0) + " / 更新 " + (topicLast.updatedTopicIds ? topicLast.updatedTopicIds.length : 0) + " / 归入 " + (topicLast.assignedEntryIds ? topicLast.assignedEntryIds.length : 0) : " · 本次尚未校准") +
+            "</em></span>" +
+            '<button class="ptx-btn is-primary" data-action="save-topic-settings" type="button">' + svg("check", 13) + "<span>保存主题参数</span></button>" +
           "</div>") +
         section("系统提示词",
           '<div class="ptx-editor">' +
@@ -917,6 +1172,19 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
               '<button class="ptx-btn is-primary" data-action="save-prompt" type="button">' + svg("check", 13) + "<span>保存并应用</span></button>" +
             "</div>" +
           "</div>") +
+        section("主题聚合提示词",
+          '<div class="ptx-editor">' +
+            '<label class="ptx-editor-field">' +
+              '<span class="ptx-editor-label">主题校准系统提示词 (TOPIC PROMPT)</span>' +
+              '<textarea class="ptx-input ptx-editor-area ptx-editor-md" data-role="topic-system-prompt" spellcheck="false" aria-label="主题聚合系统提示词">' + esc((state.prompt.data && (state.prompt.data.topicEffectivePrompt || state.prompt.data.topicDefaultPrompt)) || "") + "</textarea>" +
+            "</label>" +
+            '<div class="ptx-editor-foot">' +
+              '<span class="ptx-prompt-status ptx-topic-prompt-status' + (state.prompt.data && state.prompt.data.isTopicCustom ? " is-custom" : "") + '">' + esc(state.prompt.data && state.prompt.data.isTopicCustom ? "自定义主题提示词生效中" : "默认主题提示词生效中") + "</span>" +
+              '<span class="ptx-editor-hint">只影响主题聚合，保存即热生效</span>' +
+              '<button class="ptx-btn" data-action="reset-topic-prompt" type="button">恢复默认</button>' +
+              '<button class="ptx-btn is-primary" data-action="save-topic-prompt" type="button">' + svg("check", 13) + "<span>保存并应用</span></button>" +
+            "</div>" +
+          "</div>") +
         section("知识库维护",
           '<div class="ptx-maint">' +
             '<div class="ptx-maint-text">清空全部已沉淀条目与原始会话。保留默认目录结构与索引骨架。</div>' +
@@ -929,7 +1197,42 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
               : '<button class="ptx-btn is-danger" data-action="clear-kb" type="button">' + svg("trash", 13) + "<span>清空全部词条</span></button>") +
           "</div>") +
         '<div class="ptx-settings-note">面板行为与轮播设置保存在本机浏览器，独立页与 Console 内嵌面板共用同一份配置；触发器门限按群聊保存在服务端并即时热生效；系统提示词保存在服务端 .patchouli/custom-prompt.txt，保存即热生效且重启不丢失。数据刷新统一收在底栏核心按钮。</div>' +
-      "</div>";
+        "</div></div></div>";
+  }
+
+  /* 设置页大纲 + 单栏折叠：直接在当前 DOM 上装饰，不复制一份 section 结构。
+     折叠态存 state.settings.collapsedSections，只影响本机阅读偏好。 */
+  function decorateSettings() {
+    if (!viewport || state.stage !== "settings") return;
+    var shell = viewport.querySelector(".ptx-settings-shell");
+    if (!shell) return;
+    var outline = shell.querySelector(".ptx-settings-outline");
+    var main = shell.querySelector(".ptx-settings-main");
+    if (!outline || !main) return;
+    var sections = Array.prototype.slice.call(main.children).filter(function (node) {
+      return node && node.classList && node.classList.contains("ptx-sec");
+    });
+    outline.innerHTML = '<div class="ptx-outline-h">大纲</div>';
+    sections.forEach(function (sec, index) {
+      var head = sec.querySelector(".ptx-sec-h");
+      if (!head) return;
+      var id = "set-sec-" + index;
+      sec.setAttribute("data-sec", id);
+      var collapsed = state.settings.collapsedSections[id] === true;
+      sec.classList.toggle("is-collapsed", collapsed);
+      head.setAttribute("data-action", "toggle-section");
+      head.setAttribute("data-target", id);
+      head.setAttribute("role", "button");
+      head.setAttribute("tabindex", "0");
+      var title = (head.textContent || "").trim();
+      var item = document.createElement("button");
+      item.type = "button";
+      item.className = "ptx-outline-item";
+      item.setAttribute("data-action", "jump-section");
+      item.setAttribute("data-target", id);
+      item.textContent = title;
+      outline.appendChild(item);
+    });
   }
 
   /* 设置页控件回写：落库后显示值与生效值永远一致（切换页签回来也会重新渲染） */
@@ -948,35 +1251,41 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
 
   /* ---------------- 观点碰撞矩阵 ---------------- */
 
-  function matrixHtml(detail) {
+  function matrixHtml(detail, mentionNames) {
     var points = detail && Array.isArray(detail.debateMatrix) ? detail.debateMatrix : [];
-    if (!points.length) {
-      return dormant("暂无观点矩阵", "本条词条没有解析出观点、支持者或质疑者；可切换到「引用」查看原始发言。");
-    }
-    return '<div class="ptx-points">' + points.map(function (point) {
-      var support = names(point && point.proponents);
-      var dissent = names(point && point.opponents);
-      var args = Array.isArray(point && point.arguments) ? point.arguments : [];
-      var counters = Array.isArray(point && point.counterArguments) ? point.counterArguments : [];
-      var argsHtml = args.length
-        ? '<div class="ptx-point-line"><b>论据</b>' + esc(clip(args.join("；"), 220)) + "</div>" : "";
-      var counterHtml = counters.length
-        ? '<div class="ptx-point-line"><b>反驳</b>' + esc(clip(counters.join("；"), 220)) + "</div>" : "";
-      return '<div class="ptx-point">' +
-        '<div class="ptx-point-view">' + esc((point && point.viewpoint) || "未命名观点") + "</div>" +
-        voice("support", "支持", support) +
-        voice("dissent", "质疑", dissent) +
-        argsHtml + counterHtml +
-      "</div>";
-    }).join("") + "</div>";
+    if (!points.length) return "";
+    var empty = '<span class="ptx-td-empty">—</span>';
+    var side = function (list, tone) {
+      return list.length
+        ? list.map(function (name) { return nodeTag(name, tone); }).join("")
+        : empty;
+    };
+    var body = function (list) {
+      return list.length ? mentionize(clip(list.join("；"), 220), mentionNames) : empty;
+    };
+    var namesOfPoint = function (point, key) { return names(point && point[key]); };
+    var listOfPoint = function (point, key) { return Array.isArray(point && point[key]) ? point[key] : []; };
+    var head = '<tr><th class="ptx-th-corner">对照</th>' + points.map(function (_, index) {
+      return "<th>观点 " + (index + 1 < 10 ? "0" : "") + (index + 1) + "</th>";
+    }).join("") + "</tr>";
+    var row = function (label, render) {
+      return '<tr><th scope="row">' + label + "</th>" + points.map(render).join("") + "</tr>";
+    };
+    return '<div class="ptx-table-wrap"><table class="ptx-table ptx-compare"><thead>' + head + "</thead><tbody>" +
+      row("立场", function (point) {
+        return '<td class="ptx-td-view">' + esc((point && point.viewpoint) || "未命名观点") + "</td>";
+      }) +
+      row("支持", function (point) { return '<td class="ptx-td-side">' + side(namesOfPoint(point, "proponents"), "support") + "</td>"; }) +
+      row("质疑", function (point) { return '<td class="ptx-td-side">' + side(namesOfPoint(point, "opponents"), "dissent") + "</td>"; }) +
+      row("论据", function (point) { return '<td class="ptx-td-body">' + body(listOfPoint(point, "arguments")) + "</td>"; }) +
+      row("反驳", function (point) { return '<td class="ptx-td-body">' + body(listOfPoint(point, "counterArguments")) + "</td>"; }) +
+      "</tbody></table></div>";
   }
 
   /* ---------------- 原始引用 ---------------- */
 
   function quotesHtml(quotes) {
-    if (!Array.isArray(quotes) || !quotes.length) {
-      return dormant("暂无原始引用", "该词条没有保留原句引用；可返回词条索引查看其他词条。");
-    }
+    if (!Array.isArray(quotes) || !quotes.length) return "";
     return '<div class="ptx-quotes">' + quotes.map(function (item) {
       var author = (item && item.author) || "匿名成员";
       return '<div class="ptx-quote">' +
@@ -1061,12 +1370,138 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     for (var i = 0; i < fields.length; i += 1) growField(fields[i]);
   }
 
+  /* 讨论脉络正文：段落各自成 <p>；昵称变内联胶囊，「…」原话保持低调高亮。 */
+  function narrativeHtml(text, mentionNames) {
+    if (typeof text !== "string" || !text.trim()) return "";
+    var paragraphs = text.split(/\\n\\s*\\n|\\r\\n\\s*\\r\\n/).map(function (p) { return p.trim(); }).filter(Boolean);
+    return '<div class="ptx-narrative">' + paragraphs.map(function (p) {
+      return "<p>" + mentionize(p, mentionNames) + "</p>";
+    }).join("") + "</div>";
+  }
+
+  function glossaryHtml(items, mentionNames) {
+    if (!Array.isArray(items) || !items.length) return "";
+    return '<dl class="ptx-gloss">' + items.map(function (item) {
+      return '<div class="ptx-gloss-row"><dt>' + esc((item && item.term) || "") + "</dt>" +
+        "<dd>" + mentionize((item && item.note) || "", mentionNames) + "</dd></div>";
+    }).join("") + "</dl>";
+  }
+
+  /* 相关线索：命中索引的渲染为可点击行（序号 + 标题 + 一行摘要 + 箭头），
+     未命中的降级为「未入索引」条目；超过 8 条折叠进「其余 N 条」。 */
+  function relatedItemHtml(text, hit, index) {
+    var no = (index + 1 < 10 ? "0" : "") + (index + 1);
+    if (hit) {
+      return '<button type="button" class="ptx-link" data-act="select" data-id="' + esc(hit.id) + '" title="' + esc(text) + '">' +
+        '<span class="ptx-link-no">' + no + "</span>" +
+        '<span class="ptx-link-main">' +
+          '<span class="ptx-link-title">' + esc(text) + "</span>" +
+          '<span class="ptx-link-sum">' + esc(clip(hit.summary || "", 72)) + "</span>" +
+        "</span>" +
+        '<span class="ptx-link-go">' + svg("chevron", 12) + "</span>" +
+        "</button>";
+    }
+    return '<div class="ptx-link is-missing" title="' + esc(text) + '">' +
+      '<span class="ptx-link-no">' + no + "</span>" +
+      '<span class="ptx-link-main"><span class="ptx-link-title">' + esc(text) + "</span></span>" +
+      '<span class="ptx-link-flag">未入索引</span>' +
+      "</div>";
+  }
+
+  function relatedHtml(titles, entryId) {
+    if (!Array.isArray(titles) || !titles.length) return "";
+    var rows = titles.map(function (title, index) {
+      var text = String(title == null ? "" : title).trim();
+      if (!text) return "";
+      var hit = null;
+      /* 相关词条查找扫全量索引（state.entries 永为全量，页签过滤只影响列表渲染） */
+      for (var i = 0; i < state.entries.length; i += 1) {
+        if (state.entries[i] && state.entries[i].title === text) { hit = state.entries[i]; break; }
+      }
+      return relatedItemHtml(text, hit, index);
+    }).filter(Boolean);
+    if (!rows.length) return "";
+    var head = rows.slice(0, 8).join("");
+    var tail = rows.slice(8);
+    var html = '<div class="ptx-related">' + head + "</div>";
+    if (tail.length) {
+      var key = "relmore:" + (entryId || "");
+      html += '<details class="ptx-related-more"' + (foldOpen(key, false) ? " open" : "") +
+        ' data-fold="' + esc(key) + '"><summary>其余 ' + tail.length + " 条</summary>" +
+        '<div class="ptx-related">' + tail.join("") + "</div></details>";
+    }
+    return html;
+  }
+
+  /* 落点：已收敛 / 仍悬而未决 两列一栏；两列皆空则整栏隐藏。 */
+  function outcomeHtml(detail, mentionNames) {
+    var consensus = Array.isArray(detail.consensus) ? detail.consensus : [];
+    var openQuestions = Array.isArray(detail.openQuestions) ? detail.openQuestions : [];
+    if (!consensus.length && !openQuestions.length) return "";
+    var left = consensus.length
+      ? '<div class="ptx-outcome-col is-consensus"><span class="ptx-outcome-l">已收敛</span>' + mentionBullets(consensus, mentionNames) + "</div>" : "";
+    var right = openQuestions.length
+      ? '<div class="ptx-outcome-col is-open"><span class="ptx-outcome-l">仍悬而未决</span>' + mentionBullets(openQuestions, mentionNames) + "</div>" : "";
+    return '<div class="ptx-outcome">' + left + right + "</div>";
+  }
+
   /* ---------------- 词条正文 ---------------- */
 
+  /* 附录：争点对照 + 摘句 收进同一个折叠区，摘要行列出内含物；两者皆空则整区消失。
+     旧词条没有讨论脉络时默认展开（否则主体内容被藏进折叠区）。 */
+  function appendixHtml(detail, mentionNames) {
+    var points = Array.isArray(detail.debateMatrix) ? detail.debateMatrix : [];
+    var quotes = Array.isArray(detail.keyQuotes) ? detail.keyQuotes : [];
+    if (!points.length && !quotes.length) return "";
+    var parts = [];
+    if (points.length) parts.push("争点对照 " + points.length + " 个立场");
+    if (quotes.length) parts.push("摘句 " + quotes.length + " 条");
+    var hasNarrative = typeof detail.narrative === "string" && detail.narrative.trim() !== "";
+    var key = "appendix:" + (detail.id || "");
+    var inner =
+      (points.length ? '<div class="ptx-app-h">争点对照</div>' + matrixHtml(detail, mentionNames) : "") +
+      (quotes.length ? '<div class="ptx-app-h">摘句</div>' + quotesHtml(detail.keyQuotes) : "");
+    return '<details class="ptx-appendix"' + (foldOpen(key, !hasNarrative) ? " open" : "") +
+      ' data-fold="' + esc(key) + '"><summary>附录 · ' + parts.join(" · ") + "</summary>" +
+      inner + "</details>";
+  }
+
+  /* 主题时间轴：左侧一条发丝竖线 + 节点圆点，每条来源词条一行——
+     等宽日期 / 可点击标题（走 data-act=select）/ 一句贡献（缺省回退该条摘要）。
+     没有 timeline 时回退「相关线索」列表，但小节标题仍写「时间轴」。 */
+  function timelineHtml(detail, mentionNames) {
+    var items = Array.isArray(detail.timeline) ? detail.timeline : [];
+    if (!items.length) {
+      var related = Array.isArray(detail.related) ? detail.related : [];
+      if (!related.length) return '<div class="ptx-text">这条主题还没有累积来源词条。</div>';
+      return relatedHtml(related, detail.id);
+    }
+    return '<ol class="ptx-timeline">' + items.map(function (item) {
+      var entryId = String((item && item.entryId) || "").trim();
+      var title = String((item && item.title) || "未命名来源词条");
+      var date = String((item && item.date) || "--");
+      var note = String((item && (item.contribution || item.summary)) || "");
+      var titleHtml = entryId
+        ? '<button type="button" class="ptx-tl-title" data-act="select" data-id="' + esc(entryId) + '"' +
+          tipAttr("阅读来源词条") + ">" + esc(title) + "</button>"
+        : '<span class="ptx-tl-title is-static">' + esc(title) + "</span>";
+      return '<li class="ptx-tl">' +
+        '<span class="ptx-tl-dot" aria-hidden="true"></span>' +
+        '<div class="ptx-tl-main">' +
+          '<span class="ptx-tl-date">' + esc(date) + "</span>" +
+          titleHtml +
+          (note ? '<p class="ptx-tl-note">' + mentionize(note, mentionNames) + "</p>" : "") +
+        "</div>" +
+      "</li>";
+    }).join("") + "</ol>";
+  }
+
   function panoramaHtml() {
-    var backBtn = '<button class="ptx-back" data-act="stage" data-stage="entries"' + tipAttr("返回词条索引") + ' aria-label="返回词条索引">' + svg("back", 13) + "</button>";
+    var backLabel = state.listStage === "topics" ? "返回主题" : "返回词条索引";
+    var backBtn = '<button class="ptx-back" data-act="stage" data-stage="' + esc(state.listStage || "entries") + '"' +
+      tipAttr(backLabel) + ' aria-label="' + esc(backLabel) + '">' + svg("back", 13) + "</button>";
     if (state.detailLoading) {
-      return head("词条正文", "正在载入", backBtn) + dormant("正在载入", "正在读取词条正文并解析摘要、背景、观点矩阵与引用。");
+      return head("词条正文", "正在载入", backBtn) + dormant("正在载入", "正在读取词条正文并解析导语、脉络与结构字段。");
     }
     var detail = state.detail;
     if (!detail) {
@@ -1081,29 +1516,58 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
         }).join("") + "</div>"
       : "";
     var meta = detail.metadata || {};
+    var metaStatus = isTopicEntry(detail) ? "主题" : entryStatusLabel(detail.status);
     var metaRow = '<div class="ptx-meta">' +
       "<span>日期<b>" + esc(detail.date || "--") + "</b></span>" +
-      "<span>状态<b>" + esc(entryStatusLabel(detail.status)) + "</b></span>" +
+      "<span>状态<b>" + esc(metaStatus) + "</b></span>" +
       "<span>群聊<b>" + esc(detail.channelId || CHANNEL) + "</b></span>" +
       "<span>消息<b>" + num(meta.messageCount) + " 条</b></span>" +
       "<span>发言人<b>" + num(meta.participantCount) + " 人</b></span></div>";
     var background = markdownSection(detail.markdown, ["背景", "background"]);
+    /* 占位行（_（无额外背景信息）_）不是内容：主题同样不该在详情里显示这句空话 */
+    if (/^_?（[^）]*）_?$/.test(background.replace(/\\s+/g, " ").trim())) background = "";
 
     if (state.editingEntryId && state.editingEntryId === detail.id) {
       return head("修正词条", detail.date || "就地编辑", backBtn) + editorHtml(detail);
     }
+
+    var isTopic = isTopicEntry(detail);
+    var narrative = typeof detail.narrative === "string" ? detail.narrative : "";
+    var glossary = Array.isArray(detail.glossary) ? detail.glossary : [];
+    var mentionNames = speakersOf(detail);
+
+    /* 导语：summary 作导语；有脉络时起因收成一行小字，无脉络（旧词条）背景保留为独立小节。 */
+    var lead = '<div class="ptx-sec">' +
+      '<div class="ptx-lead">' + esc(detail.summary || "该词条未包含摘要") + "</div>" +
+      (narrative.trim() && background
+        ? '<div class="ptx-cause"><span class="ptx-cause-l">起因</span>' + mentionize(background, mentionNames) + "</div>"
+        : "") +
+      "</div>";
+
+    var body = lead;
+    if (!narrative.trim() && background) {
+      body += section("背景", '<div class="ptx-text">' + mentionize(background, mentionNames) + "</div>");
+    }
+    if (narrative.trim()) {
+      body += section(isTopic ? "主题综述" : "讨论脉络", narrativeHtml(narrative, mentionNames));
+    }
+    if (isTopic) {
+      body += section("时间轴", timelineHtml(detail, mentionNames));
+    }
+    var outcome = outcomeHtml(detail, mentionNames);
+    if (outcome) body += section("落点", outcome);
+    if (glossary.length) {
+      body += section("名词注", glossaryHtml(glossary, mentionNames));
+    }
+    var appendix = appendixHtml(detail, mentionNames);
+    if (appendix) body += '<div class="ptx-sec">' + appendix + "</div>";
 
     return head("词条正文", detail.date || "") +
       '<div class="ptx-r-title">' + esc(detail.title || "未命名词条") + "</div>" +
       metaRow + tags +
       entryActionsHtml() +
       speakersHtml(speakersOf(detail)) +
-      section("摘要", '<div class="ptx-text">' + esc(detail.summary || "该词条未包含摘要") + "</div>") +
-      section("背景", '<div class="ptx-text">' + esc(background || "该词条未包含背景段落") + "</div>") +
-      section("观点碰撞矩阵", matrixHtml(detail)) +
-      section("共识与结论", bullets(detail.consensus, "该词条暂未记录共识与结论")) +
-      section("未决分歧", bullets(detail.openQuestions, "该词条暂未记录未决分歧")) +
-      section("原始引用", quotesHtml(detail.keyQuotes));
+      body;
   }
 
   function render() {
@@ -1113,10 +1577,16 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     if (state.stage === "panorama") html = panoramaHtml();
     else if (state.stage === "metrics") html = metricsHtml();
     else if (state.stage === "settings") html = settingsHtml();
-    else html = head("词条索引", "共 " + state.entries.length + " 条", renderViewToggle()) + sporesView();
+    else {
+      var isTopicList = state.stage === "topics";
+      html = head(isTopicList ? "主题" : "词条索引",
+        "共 " + listEntries().length + (isTopicList ? " 个主题" : " 条"),
+        renderViewToggle()) + sporesView();
+    }
 
     var key = state.stage + "|" + (state.activeId || "");
     viewport.innerHTML = html;
+    if (state.stage === "settings") decorateSettings();
     if (state.stage === "metrics") updateMetrics();
     if (state.editingEntryId) growEditor();
     if (key !== state.lastView) {
@@ -1127,7 +1597,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
   }
 
   function syncTabs() {
-    var active = state.stage === "panorama" ? "entries" : state.stage;
+    var active = state.stage === "panorama" ? state.listStage : state.stage;
     var tabs = win.querySelectorAll(".ptx-tab");
     for (var i = 0; i < tabs.length; i += 1) {
       tabs[i].classList.toggle("is-active", tabs[i].getAttribute("data-stage") === active);
@@ -2052,6 +2522,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     state.editingEntryId = null;
     state.deleteArmed = false;
     state.clearArmed = false;
+    state.folds = {};
     return loadDetail(id).then(render);
   }
 
@@ -2175,7 +2646,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     });
   }
 
-  function handleAction(action) {
+  function handleAction(action, node) {
     if (action === "edit-entry") startEdit();
     else if (action === "delete-entry") { state.deleteArmed = true; render(); }
     else if (action === "cancel-delete-entry") { state.deleteArmed = false; render(); }
@@ -2187,6 +2658,27 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     else if (action === "confirm-clear-kb") clearKnowledgeBase().then(resetIdle);
     else if (action === "save-prompt") savePrompt().then(resetIdle);
     else if (action === "reset-prompt") resetPrompt().then(resetIdle);
+    else if (action === "save-topic-prompt") saveTopicPrompt().then(resetIdle);
+    else if (action === "reset-topic-prompt") resetTopicPrompt().then(resetIdle);
+    else if (action === "save-topic-settings") saveTopicSettings().then(resetIdle);
+    else if (action === "toggle-section") {
+      var target = node && node.getAttribute("data-target");
+      if (target) {
+        state.settings.collapsedSections[target] = state.settings.collapsedSections[target] !== true;
+        saveSettings();
+        decorateSettings();
+      }
+    }
+    else if (action === "jump-section") {
+      var jump = node && node.getAttribute("data-target");
+      var section = jump && viewport ? viewport.querySelector('[data-sec="' + jump + '"]') : null;
+      if (section) section.scrollIntoView({ block: "start", behavior: "smooth" });
+    }
+    else if (action === "toggle-topic-enabled") {
+      var topic = state.topicSettings.data;
+      if (topic && topic.settings) topic.settings.enabled = topic.settings.enabled === false;
+      render();
+    }
   }
 
 
@@ -2201,14 +2693,16 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var quietInput = byId(IDS.tuneQuiet);
     var burst = burstInput ? Number(burstInput.value) : NaN;
     var quiet = quietInput ? Number(quietInput.value) : NaN;
-    if (!isFinite(burst) || !isFinite(quiet)) {
+    var minInput = viewport ? viewport.querySelector('[data-role="tune-min-messages"]') : null;
+    var minMessages = minInput ? Number(minInput.value) : NaN;
+    if (!isFinite(burst) || !isFinite(quiet) || !isFinite(minMessages)) {
       toast("参数格式无效");
       return Promise.resolve();
     }
     return getJson(BASE + "/api/tune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channelId: channelScopeId(), options: { burstMultiplier: burst, quiescenceSeconds: quiet } })
+      body: JSON.stringify({ channelId: channelScopeId(), options: { burstMultiplier: burst, quiescenceSeconds: quiet, minDiscussionMessages: minMessages } })
     }).then(function () {
       return loadStatus();
     }).then(function () {
@@ -2251,6 +2745,8 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
   /* 就地切换阶段：轮询随阶段换挡（监控页 5 秒）；词条正文由 selectEntry 自行载入 */
   function enterStage(next) {
     state.stage = next;
+    /* 进入列表页签时记住来源：正文返回键与页签高亮都靠它指路 */
+    if (next === "entries" || next === "topics") state.listStage = next;
     /* 离开正文 / 设置即丢弃未提交的编辑与二次确认态，避免跨页签残留 */
     if (next !== "panorama") {
       state.editingEntryId = null;
@@ -2261,7 +2757,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     scheduleStatusPoll();
     render();
     /* 设置页打开即向服务端取一次提示词真值；返回后就地回填，不重绘整页 */
-    if (next === "settings") loadPrompt();
+    if (next === "settings") { loadPrompt(); loadTopicSettings(); }
   }
 
   host.addEventListener("click", function (event) {
@@ -2270,7 +2766,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
 
     var action = node.getAttribute("data-action");
     if (action) {
-      handleAction(action);
+      handleAction(action, node);
       return;
     }
 
@@ -2326,6 +2822,15 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     if (role === "ticker-count") applySettings({ tickerCount: field.value });
     else if (role === "ticker-interval") applySettings({ tickerInterval: field.value });
   });
+
+  /* <details> 的 toggle 不冒泡，捕获阶段监听即可把开合态记回 state.folds，
+     下次整页重绘时用 data-fold 键恢复，不被刷新弹回默认态。 */
+  host.addEventListener("toggle", function (event) {
+    var node = event.target;
+    if (node && node.getAttribute && node.getAttribute("data-fold")) {
+      state.folds[node.getAttribute("data-fold")] = !!node.open;
+    }
+  }, true);
 
   /* 修正页的摘要 / 正文随输入增高（到上限后由 CSS 接管内部滚动） */
   host.addEventListener("input", function (event) {

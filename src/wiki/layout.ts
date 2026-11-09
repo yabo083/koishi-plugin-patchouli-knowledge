@@ -33,6 +33,8 @@ export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
 /** 自定义系统提示词文件（相对 `wikiDir`，位于插件私有仓储内）。 */
 export const CUSTOM_PROMPT_FILE_NAME = 'custom-prompt.txt';
+/** `.patchouli/custom-topic-prompt.txt`：主题聚合专用系统提示词。 */
+export const CUSTOM_TOPIC_PROMPT_FILE_NAME = 'custom-topic-prompt.txt';
 
 export interface WikiLayout {
   /** llmwiki 根目录（绝对路径）。 */
@@ -54,6 +56,8 @@ export interface WikiLayout {
   storePath: string;
   /** `.patchouli/custom-prompt.txt`：悬浮窗设置页保存的自定义系统提示词。 */
   customPromptPath: string;
+  /** `.patchouli/custom-topic-prompt.txt`：主题聚合的自定义系统提示词。 */
+  customTopicPromptPath: string;
 }
 
 /** 由根目录推导完整布局（纯路径运算，不做 I/O）。 */
@@ -74,6 +78,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),
     customPromptPath: nodePath.join(patchouliDir, CUSTOM_PROMPT_FILE_NAME),
+    customTopicPromptPath: nodePath.join(patchouliDir, CUSTOM_TOPIC_PROMPT_FILE_NAME),
   };
 }
 

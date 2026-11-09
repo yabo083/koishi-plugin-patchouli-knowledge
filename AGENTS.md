@@ -14,10 +14,14 @@
 | :--- | :--- | :--- |
 | **突发与平息触发机制** | `src/trigger/README.md` | `BurstQuiescenceDetector`, `BaselineEstimator` |
 | **模型调度与 Prompt 矩阵** | `src/dispatcher/README.md` | `ModelDispatcher`, `PATCHOULI_SYSTEM_PROMPT` |
+| **端点协议（Responses / Chat）** | `src/dispatcher/README.md` §2.5 | `ModelProtocol`, `resolveProtocol`, `protocols/` |
 | **llmwiki 条目生成与存储** | `src/wiki/README.md` | `WikiEngine`, `LocalStore` |
+| **每日主题调度与日切水位** | `src/plugin/topic-scheduler.ts` | `TopicScheduler`, `TopicRunResult` |
+| **群内查询与投递** | `src/plugin/README.md` §2.1 | `AskService`, `toPublicView`, `renderEntryCardPng` |
+| **投递与卡片图** | `src/plugin/delivery.ts` / `card.ts` | `deliverElements`, `renderEntryCardPng`, `ctx.delivery` |
 | **Koishi 插件绑定与交互** | `src/plugin/README.md` | `apply`, `registerCommands` |
-| **时序与契约验证** | `tests/test-suite.md` | E2E 规格表 (BURST-01..05) |
-| **架构决策与踩坑记录** | `.context/{DECISIONS,LESSONS}.md` | ADR-001 ~ ADR-004 |
+| **时序与契约验证** | `tests/test-suite.md` | E2E 规格表 (BURST-01..05 / TOPIC) |
+| **架构决策与踩坑记录** | `.context/{DECISIONS,LESSONS}.md` | ADR-001 ~ ADR-011 |
 
 ---
 

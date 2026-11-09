@@ -56,8 +56,12 @@ const TOKENS = `
   --bg-porcelain: #f7f5f0;
   --bg-membrane: #fffdf9;
   --bio-primary: #0ea44f;
-  --bio-primary-strong: #0a7c3a;
-  --bio-secondary: #0e8f86;
+  --bio-primary-strong: #2a6e3f;
+  --bio-secondary: #108b96;
+  --bio-cyan: #5aa4ae;
+  --bio-slate: #45465e;
+  --bio-violet: #7c3aed;
+  --bio-violet-strong: #5b21b6;
   --bio-enzyme: #b8791e;
   --bio-danger: #c4485c;
   --bio-ink: #1b2620;
@@ -419,6 +423,71 @@ ${hostBlock}
     display: flex;
     flex-direction: column;
   }
+  ${S}.ptx-settings-shell {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  ${S}.ptx-settings-outline {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 12px 2px 0;
+    border-right: 1px solid var(--hairline);
+  }
+  ${S}.ptx-outline-h {
+    margin-bottom: 8px;
+    font-family: var(--bio-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--bio-primary-strong);
+  }
+  ${S}.ptx-outline-item {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    color: var(--bio-ink-3);
+    cursor: pointer;
+    transition: color 0.16s var(--ease-organic), background-color 0.16s var(--ease-organic);
+  }
+  ${S}.ptx-outline-item:hover,
+  ${S}.ptx-outline-item:focus-visible {
+    outline: none;
+    color: var(--bio-primary-strong);
+    background: var(--surface-mint);
+  }
+  ${S}.ptx-settings-main { min-width: 0; display: flex; flex-direction: column; }
+  ${S}.ptx-settings-main > .ptx-sec + .ptx-sec { margin-top: 18px; }
+  ${S}.ptx-settings-main > .ptx-sec > .ptx-sec-h { cursor: pointer; user-select: none; }
+  ${S}.ptx-settings-main > .ptx-sec > .ptx-sec-h::before {
+    content: "−";
+    flex: none;
+    width: 14px;
+    font-family: var(--bio-mono);
+    font-size: 13px;
+    line-height: 1;
+    color: var(--bio-primary-strong);
+  }
+  ${S}.ptx-settings-main > .ptx-sec.is-collapsed > .ptx-sec-h::before { content: "+"; }
+  ${S}.ptx-settings-main > .ptx-sec.is-collapsed > :not(.ptx-sec-h) { display: none; }
+  ${S}.ptx-window.is-narrow .ptx-settings-shell { grid-template-columns: 1fr; gap: 0; }
+  ${S}.ptx-window.is-narrow .ptx-settings-outline { position: static; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--hairline); padding: 0 0 10px; margin-bottom: 16px; }
+  ${S}.ptx-window.is-narrow .ptx-outline-h { width: 100%; margin: 0 0 4px; }
   ${S}.ptx-settings-row {
     display: flex;
     align-items: center;
@@ -452,6 +521,9 @@ ${hostBlock}
   }
 
   ${S}.ptx-input.ptx-settings-num { width: 84px; height: 30px; padding: 0 9px; font-size: 12.5px; text-align: right; }
+
+  ${S}.ptx-settings-inline { display: inline-flex; align-items: center; gap: 6px; }
+  ${S}.ptx-settings-sep { font-size: 12.5px; color: var(--bio-ink-4); }
 
   ${S}.ptx-settings-note {
     margin-top: 10px;
@@ -1050,6 +1122,13 @@ ${hostBlock}
     border: 1px solid rgba(14, 164, 79, 0.16);
   }
 
+  /* 主题：长期聚合视图，深海青层叠图标 */
+  ${S}.ptx-spore-glyph.is-topic {
+    color: var(--bio-secondary);
+    background: rgba(14, 143, 134, 0.1);
+    border-color: rgba(14, 143, 134, 0.22);
+  }
+
   ${S}.ptx-spore-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   ${S}.ptx-spore-top { display: flex; align-items: center; gap: 7px; }
   ${S}.ptx-spore-date { font-family: var(--bio-mono); font-size: 10.5px; letter-spacing: 0.02em; color: var(--bio-ink-4); }
@@ -1063,8 +1142,10 @@ ${hostBlock}
   }
   ${S}.ptx-spore-status.is-verified { color: var(--bio-primary-strong); }
   ${S}.ptx-spore-status.is-tentative { color: var(--bio-enzyme); }
-  ${S}.ptx-spore-status.is-open { color: var(--bio-ink-3); }
+  ${S}.ptx-spore-status.is-open { color: var(--bio-violet); }
   ${S}.ptx-spore-status.is-unknown { color: var(--bio-ink-4); }
+  /* 主题卡的状态位报「N 条相关词条」：主题永远是跨时间聚合的待定视图 */
+  ${S}.ptx-spore-status.is-topic { color: var(--bio-secondary); }
   ${S}.ptx-spore-title {
     font-size: 14.5px;
     font-weight: 600;
@@ -1303,6 +1384,65 @@ ${hostBlock}
   }
   ${S}.ptx-quote-t { font-size: 13.5px; line-height: 1.75; color: var(--bio-ink); text-shadow: none; }
   ${S}.ptx-quote-a { margin-top: 5px; font-family: var(--bio-mono); font-size: 10.5px; letter-spacing: 0.01em; color: rgba(138, 91, 22, 0.9); }
+
+  /* 导语与起因行 */
+  ${S}.ptx-lead { max-width: 72ch; font-size: 14.5px; line-height: 1.75; color: var(--bio-ink); border-left: 2px solid rgba(14, 164, 79, 0.45); padding-left: 12px; text-shadow: none; }
+  ${S}.ptx-cause { margin-top: 7px; max-width: 72ch; font-size: 12.5px; line-height: 1.65; color: var(--bio-ink-3); text-shadow: none; }
+  ${S}.ptx-cause-l { font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.02em; color: var(--bio-slate); margin-right: 6px; }
+
+  /* 讨论脉络 / 主题综述：词条主体的连续叙事 */
+  ${S}.ptx-narrative { max-width: 68ch; }
+  ${S}.ptx-narrative p { margin: 0 0 12px; font-size: 14px; line-height: 1.85; color: var(--bio-ink-2); text-shadow: none; }
+  ${S}.ptx-narrative p:last-child { margin-bottom: 0; }
+  ${S}.ptx-quote-span { color: var(--bio-primary-strong); background: rgba(14, 143, 134, 0.08); border-radius: 3px; padding: 0 2px; }
+
+  /* 正文内联昵称胶囊：与「…」原话高亮（无边框）在视觉上区分 */
+  ${S}.ptx-node.is-inline { display: inline; padding: 0 5px; margin: 0 1px; font-size: 0.84em; line-height: inherit; vertical-align: baseline; white-space: nowrap; box-decoration-break: clone; }
+
+  /* 相关线索：无外框的安静索引；行间发丝线分隔，数字走等宽绿，标题与摘要分层 */
+  ${S}.ptx-related { list-style: none; margin: 0; padding: 0; max-width: 72ch; display: flex; flex-direction: column; border-top: 1px solid var(--hairline); background: transparent; }
+  ${S}.ptx-link { -webkit-appearance: none; appearance: none; display: grid; grid-template-columns: 22px minmax(0, 1fr) 14px; align-items: start; column-gap: 10px; width: 100%; margin: 0; padding: 9px 6px 9px 2px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; font: inherit; text-align: left; color: inherit; cursor: pointer; transition: background-color 0.16s var(--ease-organic); }
+  ${S}.ptx-link:last-child { border-bottom: 0; }
+  ${S}button.ptx-link:hover, ${S}button.ptx-link:focus-visible { background: var(--surface-mint); border-radius: 6px; outline: none; }
+  ${S}button.ptx-link:hover .ptx-link-title, ${S}button.ptx-link:focus-visible .ptx-link-title { color: var(--bio-primary-strong); }
+  ${S}button.ptx-link:hover .ptx-link-go, ${S}button.ptx-link:focus-visible .ptx-link-go { color: var(--bio-primary); opacity: 1; transform: translateX(2px); }
+  ${S}.ptx-link-no { padding-top: 1px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.04em; color: var(--bio-primary-strong); font-variant-numeric: tabular-nums; }
+  ${S}.ptx-link-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  ${S}.ptx-link-title { font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--bio-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ${S}.ptx-link-sum { font-size: 11.5px; line-height: 1.55; color: var(--bio-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ${S}.ptx-link-go { align-self: center; color: var(--bio-ink-4); opacity: 0.5; transition: color 0.16s var(--ease-organic), opacity 0.16s var(--ease-organic), transform 0.16s var(--ease-organic); }
+  ${S}.ptx-link.is-missing { grid-template-columns: 22px minmax(0, 1fr) auto; cursor: default; opacity: 0.55; }
+  ${S}.ptx-link.is-missing .ptx-link-title { font-weight: 500; color: var(--bio-ink-3); }
+  ${S}.ptx-link-flag { align-self: center; margin-left: 6px; font-family: var(--bio-mono); font-size: 10px; padding: 0 5px; border: 1px solid var(--hairline); border-radius: var(--r-tag); color: var(--bio-ink-4); white-space: nowrap; }
+
+  /* 「其余 N 条」折叠：与列表同轴对齐的安静入口 */
+  ${S}.ptx-related-more { margin-top: 0; border-top: 1px solid var(--hairline); }
+  ${S}.ptx-related-more > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 9px 6px 9px 2px; font-family: var(--bio-mono); font-size: 11px; color: var(--bio-ink-3); list-style: none; }
+  ${S}.ptx-related-more > summary::-webkit-details-marker { display: none; }
+  ${S}.ptx-related-more > summary::after { content: "＋"; margin-left: auto; color: var(--bio-ink-4); }
+  ${S}.ptx-related-more[open] > summary::after { content: "－"; }
+  ${S}.ptx-related-more > .ptx-related { border-top: 0; }
+
+  /* 附录：争点对照 + 摘句收进默认折叠的结构化索引 */
+  ${S}.ptx-appendix { border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); }
+  ${S}.ptx-appendix > summary { cursor: pointer; padding: 9px 12px; font-size: 12px; font-weight: 650; letter-spacing: 0.02em; color: var(--bio-primary-strong); list-style: none; }
+  ${S}.ptx-appendix > summary::-webkit-details-marker { display: none; }
+  ${S}.ptx-appendix > summary::after { content: "＋"; float: right; color: var(--bio-ink-4); }
+  ${S}.ptx-appendix[open] > summary::after { content: "－"; }
+  ${S}.ptx-appendix .ptx-points, ${S}.ptx-appendix .ptx-quotes { padding: 0 12px 12px; }
+  ${S}.ptx-app-h { padding: 0 12px 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; color: var(--bio-secondary); }
+
+  /* 落点：已收敛 / 仍悬而未决 双列 */
+  ${S}.ptx-outcome { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  ${S}.ptx-outcome-col { padding: 10px 12px; border-radius: var(--r-card); background: var(--surface); border: 1px solid var(--hairline); }
+  ${S}.ptx-outcome-l { display: block; margin-bottom: 6px; font-size: 11.5px; font-weight: 650; color: var(--bio-ink-3); }
+  ${S}.ptx-window.is-narrow .ptx-outcome { grid-template-columns: 1fr; }
+
+  /* 名词注：紧凑释义表 */
+  ${S}.ptx-gloss { max-width: 72ch; margin: 0; }
+  ${S}.ptx-gloss-row { display: flex; gap: 10px; font-size: 13px; line-height: 1.7; margin-bottom: 4px; }
+  ${S}.ptx-gloss-row dt { flex: 0 0 auto; font-weight: 650; color: var(--bio-ink); }
+  ${S}.ptx-gloss-row dd { margin: 0; color: var(--bio-ink-2); text-shadow: none; }
 
   /* ================= 监控 ================= */
   ${S}.ptx-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -2073,6 +2213,10 @@ ${hostBlock}
     --bio-primary: #10b981;
     --bio-primary-strong: #34d399;
     --bio-secondary: #2dd4bf;
+    --bio-cyan: #5eead4;
+    --bio-slate: #9499b0;
+    --bio-violet: #a78bfa;
+    --bio-violet-strong: #c4b5fd;
     --bio-enzyme: #e3b781;
     --bio-danger: #f08c9c;
     --bio-ink: #f3f4f6;
@@ -2148,6 +2292,162 @@ ${standalone ? `  html.is-dark body {
   ${DK} .ptx-theme .ptx-ico-sun { display: block; }
   ${DK} .ptx-theme .ptx-ico-moon { display: none; }
 
+
+  /* ===== 阅读区重整：相关线索 / 附录 / 名词注 / 内联昵称 ===== */
+  ${S} .ptx-node.is-inline { font-size: 0.92em; line-height: 1.5; padding: 0 6px; margin: 0 2px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+
+  ${S} .ptx-related { display: flex; flex-direction: column; gap: 0; max-width: 72ch; margin: 0; padding: 0; border-top: 1px solid var(--hairline); background: transparent; }
+  ${S} .ptx-link { -webkit-appearance: none; appearance: none; display: grid; grid-template-columns: 22px minmax(0, 1fr) 14px; align-items: start; column-gap: 10px; width: 100%; margin: 0; padding: 9px 6px 9px 2px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; font: inherit; text-align: left; color: inherit; cursor: pointer; transition: background-color 0.16s var(--ease-organic); }
+  ${S} .ptx-link:last-child { border-bottom: 0; }
+  ${S} button.ptx-link:hover, ${S} button.ptx-link:focus-visible { background: var(--surface-mint); border-radius: 6px; outline: none; }
+  ${S} button.ptx-link:hover .ptx-link-title, ${S} button.ptx-link:focus-visible .ptx-link-title { color: var(--bio-primary-strong); }
+  ${S} button.ptx-link:hover .ptx-link-go, ${S} button.ptx-link:focus-visible .ptx-link-go { color: var(--bio-primary); opacity: 1; transform: translateX(2px); }
+  ${S} .ptx-link-no { padding-top: 1px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.04em; color: var(--bio-primary-strong); font-variant-numeric: tabular-nums; }
+  ${S} .ptx-link-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  ${S} .ptx-link-title { font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--bio-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ${S} .ptx-link-sum { font-size: 11.5px; line-height: 1.55; color: var(--bio-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ${S} .ptx-link-go { align-self: center; color: var(--bio-ink-4); opacity: 0.5; transition: color 0.16s var(--ease-organic), opacity 0.16s var(--ease-organic), transform 0.16s var(--ease-organic); }
+  ${S} .ptx-link.is-missing { grid-template-columns: 22px minmax(0, 1fr) auto; cursor: default; opacity: 0.55; }
+  ${S} .ptx-link.is-missing .ptx-link-title { font-weight: 500; color: var(--bio-ink-3); }
+  ${S} .ptx-link-flag { align-self: center; margin-left: 6px; padding: 0 5px; border: 1px solid var(--hairline); border-radius: var(--r-tag); font-family: var(--bio-mono); font-size: 10px; color: var(--bio-ink-4); white-space: nowrap; }
+  ${S} .ptx-related-more { margin-top: 0; border-top: 1px solid var(--hairline); }
+  ${S} .ptx-related-more > summary { display: flex; align-items: center; gap: 8px; padding: 9px 6px 9px 2px; font-family: var(--bio-mono); font-size: 11px; color: var(--bio-ink-3); list-style: none; cursor: pointer; }
+  ${S} .ptx-related-more > summary::-webkit-details-marker { display: none; }
+  ${S} .ptx-related-more > summary::after { content: "＋"; margin-left: auto; color: var(--bio-ink-4); }
+  ${S} .ptx-related-more[open] > summary::after { content: "－"; }
+  ${S} .ptx-related-more > .ptx-related { border-top: 0; }
+
+  /* 主题时间轴：左侧一条发丝竖线 + 节点圆点；等宽日期、13px/600 可点击标题、一句贡献。
+     延续相关线索的安静分隔语法，不做卡片堆叠。 */
+  ${S} .ptx-timeline { list-style: none; margin: 0; padding: 0; max-width: 72ch; }
+  ${S} .ptx-tl { position: relative; padding: 0 0 15px 20px; }
+  ${S} .ptx-tl:last-child { padding-bottom: 0; }
+  ${S} .ptx-tl::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--hairline-strong); }
+  ${S} .ptx-tl:last-child::before { bottom: auto; height: 12px; }
+  ${S} .ptx-tl-dot { position: absolute; left: 0; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--bio-cyan); box-shadow: 0 0 0 2px var(--bg-membrane); }
+  ${S} .ptx-tl-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  ${S} .ptx-tl-date { font-family: var(--bio-mono); font-size: 10.5px; line-height: 1.4; letter-spacing: 0.02em; color: var(--bio-ink-4); font-variant-numeric: tabular-nums; }
+  ${S} .ptx-tl-title { -webkit-appearance: none; appearance: none; display: inline; align-self: flex-start; max-width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font: inherit; font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--bio-ink); text-align: left; cursor: pointer; transition: color 0.16s var(--ease-organic); }
+  ${S} button.ptx-tl-title:hover, ${S} button.ptx-tl-title:focus-visible { color: var(--bio-primary-strong); outline: none; }
+  ${S} span.ptx-tl-title { cursor: default; color: var(--bio-ink-2); font-weight: 500; }
+  ${S} .ptx-tl-note { margin: 2px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--bio-ink-4); text-shadow: none; }
+
+  ${S} .ptx-appendix { margin-top: 18px; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; }
+  ${S} .ptx-appendix > summary { display: flex; align-items: center; gap: 8px; padding: 11px 2px; font-family: var(--bio-mono); font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em; color: var(--bio-primary-strong); list-style: none; cursor: pointer; }
+  ${S} .ptx-appendix > summary::-webkit-details-marker { display: none; }
+  ${S} .ptx-appendix > summary::after { content: "＋"; margin-left: auto; font-family: var(--bio-ui); font-size: 13px; color: var(--bio-ink-4); }
+  ${S} .ptx-appendix[open] > summary::after { content: "－"; }
+  ${S} .ptx-appendix .ptx-points, ${S} .ptx-appendix .ptx-quotes { padding: 0; }
+  ${S} .ptx-app-h { margin: 18px 0 2px; padding-top: 12px; border-top: 1px solid var(--hairline); font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--bio-secondary); }
+
+  ${S} .ptx-points { counter-reset: point; display: block; }
+  ${S} .ptx-point { counter-increment: point; position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px 0 12px 30px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; }
+  ${S} .ptx-point:last-child { border-bottom: 0; }
+  ${S} .ptx-point::before { content: counter(point, decimal-leading-zero); position: absolute; left: 0; top: 14px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.03em; color: var(--bio-primary-strong); }
+  ${S} .ptx-point-view { font-size: 13.5px; font-weight: 650; line-height: 1.55; color: var(--bio-ink); }
+  ${S} .ptx-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  ${S} .ptx-voice-l { min-width: 24px; font-family: var(--bio-mono); font-size: 9.5px; letter-spacing: 0.06em; color: var(--bio-ink-4); }
+  ${S} .ptx-voice.is-support .ptx-voice-l { color: rgba(10, 124, 58, 0.8); }
+  ${S} .ptx-voice.is-dissent .ptx-voice-l { color: rgba(138, 91, 22, 0.85); }
+  ${S} .ptx-point-line { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; font-size: 12.5px; line-height: 1.7; color: var(--bio-ink-2); text-shadow: none; }
+  ${S} .ptx-point-line b { margin: 0; padding-top: 2px; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em; color: var(--bio-ink-4); }
+
+  ${S} .ptx-quotes { display: block; }
+  /* 教科书式引诗：去掉竖线，整段居中，以留白与引号承担引用层级 */
+  ${S} .ptx-quote { padding: 10px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; text-align: center; }
+
+  ${S} .ptx-quote-t { font-size: 13px; line-height: 1.8; color: var(--bio-ink-2); text-align: center; }
+  ${S} .ptx-quote-a { margin-top: 8px; font-family: var(--bio-mono); font-size: 10.5px; color: rgba(138, 91, 22, 0.9); text-align: center; }
+
+  ${S} .ptx-gloss { max-width: 72ch; margin: 0; padding: 0; }
+  ${S} .ptx-gloss-row { display: grid; grid-template-columns: minmax(64px, 104px) minmax(0, 1fr); align-items: start; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--hairline); font-size: 13px; line-height: 1.7; }
+  ${S} .ptx-gloss-row:first-child { border-top: 1px solid var(--hairline); }
+  ${S} .ptx-gloss-row dt { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--bio-primary-strong); }
+  ${S} .ptx-gloss-row dd { margin: 0; color: var(--bio-ink-2); text-shadow: none; }
+  ${S} .ptx-window.is-narrow .ptx-gloss-row { grid-template-columns: 1fr; gap: 2px; }
+
+
+  /* 最终一致性：内联昵称略放大；落点改为无卡片的双栏发丝线结构 */
+  ${S} .ptx-node.is-inline { font-size: 0.95em; padding: 0 7px; line-height: 1.5; }
+  ${S} .ptx-outcome { gap: 24px; padding-top: 2px; }
+  ${S} .ptx-outcome-col { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  ${S} .ptx-outcome-l { margin-bottom: 6px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--bio-ink-3); }
+  ${S} .ptx-outcome-col.is-consensus .ptx-outcome-l { color: var(--bio-primary-strong); }
+  ${S} .ptx-outcome-col.is-open .ptx-outcome-l { color: var(--bio-violet-strong); }
+
+  /* 争点对照：真正的表格，便于横向对照；表头固定、单元格自动换行 */
+  ${S} .ptx-table-wrap { width: 100%; overflow-x: auto; }
+  ${S} .ptx-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; line-height: 1.65; }
+  ${S} .ptx-table th { padding: 7px 8px; text-align: left; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; color: var(--bio-slate); border-bottom: 1px solid var(--hairline-strong); white-space: nowrap; }
+  ${S} .ptx-table td { padding: 10px 8px; vertical-align: top; border-bottom: 1px solid var(--hairline); color: var(--bio-ink-2); overflow-wrap: anywhere; }
+  ${S} .ptx-table tbody tr:last-child td { border-bottom: 0; }
+  ${S} .ptx-table th:nth-child(1) { width: 26px; }
+  ${S} .ptx-table th:nth-child(2) { width: 24%; }
+  ${S} .ptx-table th:nth-child(3), ${S} .ptx-table th:nth-child(4) { width: 16%; }
+  ${S} .ptx-table th:nth-child(5), ${S} .ptx-table th:nth-child(6) { width: 21%; }
+  ${S} .ptx-table td:nth-child(1) { padding-left: 0; }
+  ${S} .ptx-table td:nth-child(6) { padding-right: 0; }
+  ${S} .ptx-td-no { font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.03em; color: var(--bio-primary-strong); font-variant-numeric: tabular-nums; }
+  ${S} .ptx-td-view { font-weight: 600; color: var(--bio-ink); }
+  ${S} .ptx-td-side .ptx-node { display: inline-flex; margin: 0 4px 4px 0; padding: 0 6px; font-size: 10.5px; line-height: 1.6; }
+  ${S} .ptx-td-body { font-size: 11.5px; line-height: 1.7; }
+  ${S} .ptx-td-empty { color: var(--bio-ink-4); }
+
+  /* 对照表转置：属性竖排、观点横排；只保留表头一条横线 */
+  ${S} .ptx-table.ptx-compare thead th { padding: 8px 10px; border-bottom: 1px solid var(--hairline); }
+  ${S} .ptx-table.ptx-compare thead th:first-child { width: 64px; padding-left: 0; }
+  ${S} .ptx-table.ptx-compare thead th:not(:first-child) { width: auto; }
+  ${S} .ptx-table.ptx-compare tbody th { width: 64px; padding: 11px 8px; text-align: center; vertical-align: top; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; color: var(--bio-ink-3); border: 0; }
+  ${S} .ptx-table.ptx-compare tbody td { padding: 11px 10px; vertical-align: top; border: 0; color: var(--bio-ink-2); }
+  ${S} .ptx-table.ptx-compare tbody tr:first-child td, ${S} .ptx-table.ptx-compare tbody tr:first-child th { padding-top: 12px; }
+  ${S} .ptx-table.ptx-compare tbody tr:last-child td, ${S} .ptx-table.ptx-compare tbody tr:last-child th { padding-bottom: 16px; }
+  ${S} .ptx-table.ptx-compare .ptx-td-view { font-size: 12.5px; line-height: 1.6; }
+  ${S} .ptx-table.ptx-compare .ptx-td-body { font-size: 11.5px; line-height: 1.7; }
+
+  /* 横线收敛：列表、名词注、摘句、附录小标题不再逐行画线 */
+  ${S} .ptx-link { padding: 10px 8px; border-bottom: 0; border-radius: 6px; }
+  ${S} .ptx-related-more { border-top: 0; }
+  ${S} .ptx-gloss-row { padding: 9px 0; border-top: 0 !important; border-bottom: 0; }
+  ${S} .ptx-quote { border-bottom: 0; }
+  ${S} .ptx-app-h { margin: 16px 0 4px; padding-top: 0; border-top: 0; }
+
+  /* 正文占满版心并水平居中；段落首行缩进两字 */
+  ${S} .ptx-lead, ${S} .ptx-cause, ${S} .ptx-narrative, ${S} .ptx-gloss, ${S} .ptx-related, ${S} .ptx-outcome { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
+  ${S} .ptx-narrative p { text-indent: 2em; }
+
+  /* 附录小标题不再单独画线；只保留附录顶线与表头线 */
+  ${S} .ptx-app-h { border: 0 !important; }
+  ${S} .ptx-quotes { border-top: 0 !important; }
+
+  /* 争点对照：轻量网格边框 + 全部左对齐（内容不再居中） */
+  ${S} .ptx-table.ptx-compare {
+    border: 1px solid var(--hairline);
+    border-collapse: separate;
+    border-spacing: 0;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface);
+    text-align: left;
+  }
+  ${S} .ptx-table.ptx-compare th,
+  ${S} .ptx-table.ptx-compare td { text-align: left; }
+  ${S} .ptx-table.ptx-compare thead th {
+    background: transparent;
+    border-bottom: 1px solid var(--hairline-strong);
+  }
+  ${S} .ptx-table.ptx-compare thead th + th { border-left: 1px solid var(--hairline); }
+  ${S} .ptx-table.ptx-compare tbody th {
+    background: transparent;
+    border-right: 1px solid var(--hairline);
+  }
+  ${S} .ptx-table.ptx-compare tbody td + td { border-left: 1px solid var(--hairline); }
+  ${S} .ptx-table.ptx-compare tbody tr:not(:last-child) > th,
+  ${S} .ptx-table.ptx-compare tbody tr:not(:last-child) > td { border-bottom: 1px solid var(--hairline); }
+
+  /* 表头与行首属性标签居中，内容左对齐 */
+  ${S} .ptx-table.ptx-compare thead th,
+  ${S} .ptx-table.ptx-compare tbody th { text-align: center; }
+  ${S} .ptx-table.ptx-compare tbody td { text-align: left; }
   @media (max-width: 780px) {
     ${S}.ptx-window { width: calc(100vw - 24px); height: calc(100vh - 48px); }
   }

@@ -159,7 +159,7 @@ export interface JevDecision {
 2. **阶段 2：`detector.noteBoundary` 回溯切片能力**（`sliceAt` 事务与相位不变单测）；
 3. **阶段 3：jev-like 云端 API 接入与异步队列**（挂载 `JEV_BOUNDARY_PROMPT`，接通回退降级守则）；
 4. **阶段 4：L1 嵌入（可选）**（按需引入，仅当 L0 假阳性偏高时作为预滤波）。
-## Phase 5: 知识常青与图谱归约预案 (Knowledge Consolidation & Grooming · Planned · 日后实施)
+## Phase 5: 知识常青与图谱归约预案 (Knowledge Consolidation & Grooming · Done · 2026-11-02 落地)
 
 > 目标：将流式产生的单次碎片词条，经由二级离线归约（Compaction / Consolidation），演进为跨时序演化的常青体系化词条（Evergreen Topic）。
 > 核心矛盾：群聊讨论天然具备跨天/跨周长周期反复出现的特性。仅靠流式写入会导致同一论题分散在数个彼此孤立的微型词条中，造成观点割裂与结论陈旧。
@@ -246,3 +246,256 @@ export class WikiConsolidator {
    - 列出候选词条的时间跨度、发言人数与关键交锋点；
    - 提供「一键合并」与「保留独立」控制权；
    - 合并完成后即时刷新词条拓扑，历史词条保留重定向指针。
+
+### 5.5 状态（2026-11-02 晚更新）
+
+> 每日「帕秋莉的回想」已**彻底移除**：不再生成 `Kind: recall` 词条，不再注册 `.recall` 指令 / `/api/recall` 端点，也不再保留 `RecallConsolidator` / `RecallScheduler`。跨时间知识整理统一由 Phase 6 的「主题」聚合承担；既有 recall 词条已从线上库删除，归并产生的普通 debate 词条保留。
+
+## Phase 6: 对外阅读端点与群聊交互接口预案 (Knowledge Delivery & Group Retrieval Interface · Done · 2026-11-02 落地)
+
+> 目标：为普通群成员与跨端场景建立安全、低打扰、易访问的沉淀知识查阅端口。
+> 核心矛盾：当前 WebUI (`/patchouli`) 混杂未鉴权的管理写接口，无法直接对外开放；群聊环境多人共享注意力，个人助理式的常驻自然语言对话极易造成刷屏污染与幻觉误导。
+
+### 6.0 现状缺陷与安全切分 (Security Partitioning)
+
+1. **接口权限断层**：
+   - 现状：`POST /patchouli/api/clear`、`POST /patchouli/api/tune`、`POST /patchouli/api/prompt` 挂载于同一公开路由且零鉴权；
+   - 改造：严格切分为**管理私享面**与**公开只读面**：
+     - `/patchouli/*`（管理面）：绑定 Koishi 后台管理员权限，保留调参、清空、完整监控流水；
+     - `/k/*`（公开只读面）：独立前缀，零写操作、零敏感监控信息、不泄露原始聊天流水。
+
+### 6.1 P0: 公开只读词条端点 (`/k/:id`)
+
+1. **载体与定位**：Web 链接是唯一跨平台（QQ / 微信 / 网页 / Discord）且零打扰的信息载体；
+2. **页面精简**：复用既有 `renderLibraryHtml` / `organic-runtime`，剔除调参控制台、实时流量脉冲（ECG）与敏感群聊状态；
+3. **安全直链契约**：
+   ```ts
+   // GET /k/:id -> 纯净 HTML 渲染
+   // GET /k/api/entries/:id -> 脱敏后的结构化 JSON 视图
+   export interface PublicWikiView {
+     id: string;
+     title: string;
+     date: string;
+     status: string;
+     tags: string[];
+     summary: string;
+     consensus: string[];
+     divergence: string[];
+     quotes: Array<{ speaker: string; text: string }>;
+   }
+   ```
+
+### 6.2 P1: 群内结构化富文本与合并转发 (Rich Forward Delivery)
+
+1. **补齐出站构建能力**：
+   - 现状：`src/plugin/rich-message.ts` 仅负责入站富元素解析，缺乏出站渲染能力；
+   - 扩展：在 `src/plugin/rich-message.ts` 或新模块补充 `createForwardMessage(nodes)` 构建器；
+2. **终结 1800 字符硬截断**：
+   - `patchouli.show <id>`：不再直接在聊天流倾倒截断文本，改由 OneBot 节点式合并转发（Forward Message）呈现多节正文（观点碰撞矩阵 + 原话引证），节点末尾附带 `/k/:id` 公开直链；
+   - `patchouli.recent` / `patchouli.search`：结果列表末尾统一格式化追加 `▸ 链接: /k/<id>`。
+
+### 6.3 P2: 拟人化馆藏查询门面 (`src/plugin/ask.ts`)
+
+1. **交互定位**：以“不动的大图书馆·帕秋莉”为拟人化语调的**精准检索器**，而非开放域闲聊 Assistant；
+2. **触发与会话态契约**：
+   ```ts
+   export interface AskRequest {
+     channelId: string;
+     askerId: string;          // 会话选择态与频控依据
+     query: string;
+     quoteEntryId?: string;    // 引用群内历史卡片时免检索直查
+   }
+
+   export type AskOutcome =
+     | { kind: 'hit'; entry: PublicWikiView; voiceLine: string; url: string }
+     | { kind: 'choices'; candidates: Array<{ id: string; title: string; date: string }> }
+     | { kind: 'miss'; voiceLine: string }
+     | { kind: 'busy'; retryAfterMs: number };
+   ```
+3. **三大刚性不变量**：
+   - **检索前置，零幻觉**：必须先走 `localStore.searchEntries` 检索本地真实词条；检索为空时**直接返回 `miss` 模板拒答**（`"馆里未曾记载过此事"`），严禁唤醒大模型编造群聊事实；
+   - **有界选择态**：若命中多条候选，登记短期内存选择态 `(channelId, askerId)`，TTL 5 分钟，群友后续回复编号直接取件；
+   - **极简答复**：群聊内单次文字输出严控在 1~3 行，长文强制引导至 `/k/:id` 或合并转发。
+4. **与全局 Notifier 的解耦关系**：
+   - `ask.ts` 只产出结构化答复，底层发送优先桥接全局 `koishi-plugin-miyako-delivery`（若宿主已加载），缺失时透明回退至 `session.send`。
+
+### 6.4 落地记录（2026-11-02）
+
+- **公开只读面**：`src/web/public.ts` 注册 `GET /k/:id` 与 `/k/api/entries/:id`；`query.publicListing=true` 时才额外注册 `/k/api/search`、`/k/api/recent`（默认关闭，防止枚举）；只出 `PublicWikiView`（无 channelId / participants / userId / metadata / 原始聊天），`superseded` 对外 404 或过滤；`api/*` 先于 `/:id` 注册。`src/wiki/public-view.ts` 负责 Markdown 章节解析、脱敏与自包含 HTML（74ch、无脚本、无外链）。
+- **群内问询**：`src/plugin/ask.ts` 的 `AskService` 严格检索前置：0 条 `miss`、1 条 `hit`、多条 `choices`；选择态 TTL 5 分钟，只有持有状态者发纯数字才消费；同一 asker 3 秒间隔、8 次/分钟。提示词只在归约阶段出现，问询绝不调用模型。
+- **卡片与投递**：`src/plugin/card.ts` 用宿主 `ctx.puppeteer` 渲染 720px 卡片（无服务返回 `null`）；`src/plugin/delivery.ts` 优先 `ctx.delivery`，缺失时频道目标降级 `bot.sendMessage`，相册目标结构化失败；`patchouli.show` / `patchouli.ask` 命中优先生图，失败退回文本 + `/k/:id`。
+- **相册**：`topicDelivery.albumGroupId/albumId` 非空时，主题卡片经 `miyako-delivery` 的 `upload_image_to_qun_album` 上传；无 puppeteer 时告警跳过，绝不上传占位图。
+- **与预案差异**：未实施合并转发（OneBot 节点式）——用户明确以卡片图为主；`patchouli.show` 的 1800 字截断仍保留在文本降级路径。
+
+---
+
+## Phase 7: 跨群信息熵势能触发器与主动书记员模式预案 (Information Potential Trigger & Active Scribe Mode · Planned)
+
+> 目标：用一套**零模型、纯确定性、$O(1)$/消息**的数学公式，取代单纯依赖「60 秒滑窗条数频率」的触发假设，使**「高频短句交锋的大群」**与**「低频长文深聊的小群」**在同一套物理定律下准确触发沉淀；同时提供零侵入的「主动书记员模式（`log on / log off`）」与 Phase 4 切片器复用。
+
+### 7.0 现状缺陷与理论根源 (Root Cause Diagnosis)
+
+1. **「频率 = 信息量」假设在小群失灵（实测一周仅沉淀 2 条）**：
+   - 现有 `BurstQuiescenceDetector` 使用固定滑窗 $W = 60\text{s}$ 计算 $r_{\text{eff}} = \frac{n_{\text{eff}} \times 60}{W}$，且受 `minBurstRate = 6`（AIMD 下界 `3.0`）硬门限约束。
+   - **物理盲区**：在 3~5 人的高质量小群中，群友阅读前文 + 撰写 150 字推演平均耗时 90~150 秒（$r_{\text{eff}} \approx 0.4 \sim 0.7\text{ 条/分}$）。在 60 秒滑窗内永远只有 0~1 条消息，既过不了 `minBurstRate`，也凑不齐同窗 `uniqueSpeakers >= 2`（第 2 人回复时第 1 人的消息已滑出 60 秒窗口），导致高价值慢速讨论被 100% 漏检。
+2. **现有 `entropyRatio` 并非信息熵**：
+   - `filter.ts` 中的 `entropyRatio = prefixes.size / effectiveMessages` 仅统计「前 32 字符不完全相同的消息占比」。
+   - 水群连发 10 条 4 字短句（`「确实如此」「哈哈哈哈」「我也觉得」`）只要字面不完全重复，`entropyRatio` 恒为满分 `1.00`；它只能拦截 Ctrl+V 复读机，无法区分「高密度论证」与「花式接梗灌水」。
+3. **理论参照（公开文献依据）**：
+   - **Kleinberg (2002)《Bursty and Hierarchical Structure in Streams》**：连续流突发检测不应依赖固定窄时间窗计数，而应使用指数衰减脉冲累加（Leaky Integrator / Hawkes Intensity）跨时间尺度聚合能量；
+   - **Genzel & Charniak (2002) / Xu & Reitter (2018)**：话语信息密度取决于相对于局部上下文的**条件新颖度（Novelty / Surprisal）**，即当前消息引入的未见 $n$-gram 比例；
+   - **群体交互熵（Turn-Taking Shannon Entropy）**：真正的讨论要求信息量在多名参与者之间均衡分布，而非单人长文独白 + 旁人单字附和。
+
+---
+
+### 7.1 核心数学公式：三元信息势能模型 (Tri-Factor Information Potential)
+
+本模型完全在 `src/trigger/` 内以纯函数实现，**不调用任何 LLM / Embedding，单条消息计算耗时 $< 0.1\text{ms}$**。
+
+#### 1. 单条消息信息量 $I(m_k)$（字面熵 × 上下文新颖度 × 对数长度）
+
+对剥离 Satori / CQ 标签与空白后的纯文本 $t_k$（实质字符数 $L_k = \text{effectiveTextLength}(t_k)$）：
+- 若 $L_k < 4$，则 $I(m_k) = 0$（沿用现有噪声底线）。
+- 提取 $t_k$ 的字符二元组（character 2-gram）集合 $G_k = \{t_k[i..i+2]\}$；维护频道最近 $K = 20$ 条有效消息的二元组滑动并集 $G_{\text{recent}}$。
+
+定义三项乘子：
+1. **对数信息容量**（压缩超长复制粘贴，奖励实质长文）：
+   $$C(m_k) = \ln\bigl(1 + |G_k|\bigr)$$
+2. **局部上下文新颖率（Conditional Novelty）**（精准击穿接梗、车轱辘话、半句复读）：
+   $$\nu(m_k) = \frac{|G_k \setminus G_{\text{recent}}|}{|G_k| + 1} \in [0, 1)$$
+3. **字面归一化香农熵（Normalized Character Entropy）**（拦截「啊啊啊啊啊啊」「11112222」等伪长文）：
+   $$h(m_k) = \min\left(1,\; \frac{-\sum_{c \in \Sigma(t_k)} p(c)\log_2 p(c)}{3.5}\right) \in [0, 1]$$
+   （注：中文/英文正常语句字面熵通常 $\ge 3.5\text{ bits}$，固定分母 $3.5$ 使正常语句饱和为 $1$，重复字符刷屏趋近于 $0$。）
+
+**单条消息有效信息量（单位：nat-grams）**：
+$$I(m_k) = C(m_k) \cdot \nu(m_k) \cdot h(m_k)$$
+
+> **物理直观对照**：
+> - **复读机 / 接梗**：$\nu(m_k) = 0 \implies I(m_k) = 0$；
+> - **「哈哈哈哈哈哈」**：$h(m_k) \approx 0 \implies I(m_k) \approx 0$；
+> - **水群 5 字短句**（$|G_k|=4, \nu=0.8, h=1$）：$I(m_k) = \ln(5) \times 0.8 \approx 1.28$；
+> - **小群 120 字深度推演**（$|G_k|\approx 110, \nu=0.9, h=1$）：$I(m_k) = \ln(111) \times 0.9 \approx 4.24$（**1 条长文干货的信息脉冲 $\approx 3.3$ 条水群短句**）。
+
+#### 2. 跨尺度漏桶势能累加器 $E(t)$（取代 60s 硬窗口条数计数）
+
+设第 $k$ 条消息到达时刻为 $t_k$（毫秒），上一条消息时刻为 $t_{k-1}$，时间差 $\Delta t_k = \max(0, t_k - t_{k-1})$。
+引入**信息势能半衰期常数 $\tau_{\text{info}} = 240\,\text{s}$（4 分钟）**（衰减时间常数 $\lambda = \frac{\ln 2}{\tau_{\text{info}}}$）：
+
+$$E(t_k) = E(t_{k-1}) \cdot 2^{-\frac{\Delta t_k}{\tau_{\text{info}}}} + I(m_k)$$
+
+任意时刻 $t \ge t_k$ 的实时残余势能为：
+$$E(t) = E(t_k) \cdot 2^{-\frac{t - t_k}{\tau_{\text{info}}}}$$
+
+> **为什么漏桶积分能统一大群与小群？**
+> - **大群高频争论**（每 6 秒 1 条短句，$I \approx 1.5$）：10 条消息（1 分钟）累积 $E \approx 13.8$；
+> - **小群慢速深聊**（每 90 秒 1 条 120 字长文，$I \approx 4.2$）：由于 $\tau_{\text{info}} = 240\text{s}$，间隔 90 秒保留 $2^{-90/240} \approx 77\%$ 势能！连续 5 条深度长文（历时 6 分钟，在旧 60s 窗口下 $r_{\text{eff}}$ 恒为 1 条/分）累积势能：
+>   $$E_5 \approx 4.2 \times (1 + 0.77 + 0.77^2 + 0.77^3 + 0.77^4) \approx 13.3$$
+> - **结论**：无需按群手工分类，**60 秒 10 条短句交锋**与 **6 分钟 5 条长文推演**在漏桶积分器下收敛到**同一量级的势能值（$\sim 13$）**！
+
+#### 3. 群体交互香农熵 $S_{\text{turn}}$（防单人贴长文或「1 人演讲 + 1 人嗯嗯」）
+
+在活跃观测窗（保留最近 $M=12$ 条有效消息或 $E(t)$ 贡献项）中，记发言人 $u$ 贡献的累计信息量为 $W_u = \sum_{k \in u} I(m_k)$，总信息量 $W_{\text{total}} = \sum_u W_u$，发言人信息占比 $p_u = \frac{W_u}{W_{\text{total}}}$。
+
+定义**信息加权发言人香农熵**：
+$$H_{\text{speaker}} = -\sum_{u} p_u \ln p_u$$
+归一化交互系数（以双人势均力敌交锋 $H = \ln 2 \approx 0.693$ 为满分基准）：
+$$S_{\text{turn}} = \min\left(1,\; \frac{H_{\text{speaker}}}{\ln 2}\right) \in [0, 1]$$
+
+- **单人独白 / 连贴 10 段设定**：$p_1 = 1 \implies H_{\text{speaker}} = 0 \implies S_{\text{turn}} = 0$（无论发多少字都绝不触发）；
+- **1 人发 500 字长文 + 另 1 人回 4 字「原来如此」**：$p_1 \approx 0.92, p_2 \approx 0.08 \implies H_{\text{speaker}} \approx 0.28 \implies S_{\text{turn}} \approx 0.40$（大幅压制伪双人互动）；
+- **$\ge 2$ 人实质性来回交锋**：$H_{\text{speaker}} \ge \ln 2 \implies S_{\text{turn}} = 1.0$。
+
+#### 4. 综合触发判据与动态消息数折算
+
+定义**有效讨论势能**：
+$$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
+
+1. **双轨触发门限（兼容现有架构或独立切换）**：
+   - 当 $\mathcal{Q}(t) > \Theta_{\text{potential}}$（默认 $\Theta_{\text{potential}} = 10.0$，或大于群日常势能基线 $b_E \times \text{burstMultiplier}$）时，状态机由 `IDLE` 进入 `BURSTING`；
+   - **首次建仓回溯（Pre-roll Seeding）**：针对小群慢热讨论，第 1 条长文到达时 $\mathcal{Q}(t_1)$ 尚未越过门限，第 3~4 条到达时才越过门限——此时建仓**必须将观测窗内（自上次结算 `lastSettledTime` 以来、对当前势能有贡献的最近 $\le 10\text{ min}$ 消息）一并播入 `buffer`**，绝不能丢弃讨论开头的第 1~2 条发起长文！
+2. **等效讨论条数折算（解开小群 `minDiscussionMessages = 12` 死锁）**：
+   - 小群一场深度思辨可能只有 5~6 条百字长文，若硬卡 `messages.length >= 12` 会在平息时被 `onDiscard(FLOOR)` 误杀。
+   - 定义单轮会话的**等效消息数（Effective Message Count）**：
+     $$N_{\text{equiv}} = \sum_{m_k \in \text{buffer}} \text{clamp}\left(\frac{I(m_k)}{I_{\text{ref}}},\; 0.5,\; 3.0\right) \quad (I_{\text{ref}} = 1.5)$$
+   - 一条 150 字的高熵长文可折算为 $2.5 \sim 3.0$ 条等效消息；平息结算条件改为：
+     $$\max\bigl(|\text{buffer}|,\; \lfloor N_{\text{equiv}} \rfloor\bigr) \ge \text{minDiscussionMessages} \quad \text{且} \quad |\text{buffer}| \ge 4$$
+   - 这样 5 条百字长文交锋（$N_{\text{equiv}} \approx 13 \ge 12$，且物理条数 $\ge 4$）即可合法通过平息结算！
+
+---
+
+### 7.2 主动书记员模式（`log on / log off`）与自动切片防爆
+
+> 来源：群友「朔风」提出的跑团/研讨会主动记录需求，与「安静学派」被动监听正交互补。
+
+1. **状态机零侵入扩展**：
+   - 在 `GroupCadenceState` 新增布尔锁 `manualRecording: boolean`（默认 `false`）。
+   - 指令接口：
+     - `patchouli.rec on [topicHint]`（别名 `自动书记开启`）：将当前群置为 `manualRecording = true`，若处于 `IDLE` 则立即切入 `BURSTING`（`triggerReason = "主动书记员模式开启"`），冻结基线学习。
+     - `patchouli.rec off`（别名 `自动书记结束`）：解除 `manualRecording = false`，立即调用 `finalize()` 交付当前缓冲区的 `DiscussionSession`（不受 `minDiscussionMessages` 下限拦截，只要 `buffer.length >= 2` 即交付）。
+2. **防上下文爆炸保护（与 Phase 4 切片器合流）**：
+   - 主动开启期间，`manualRecording === true` **阻止**状态机因静默超期自动退出 `BURSTING`（即屏蔽 `BURSTING -> COOLING -> IDLE` 自然冷却，容许跑团/会议中场休息 15 分钟）；
+   - 但**保留并强化双层切片保护**：
+     1. 若 Phase 4 的 `BoundaryAnnotator`（L0 词汇凝聚波谷）检测到明显话题转移且当前缓冲 $\ge 25$ 条，自动触发 `sliceAt(state, boundaryAt)` 交付前一段，相位继续保持 `BURSTING`；
+     2. 硬上限兜底：缓冲满 `BUFFER_SOFT_SLICE_MESSAGES = 120` 条时照常触发 `flushSlice()` 软切片交付；
+     3. 安全熔断 TTL：若开启后连续静默超过 `MAX_MANUAL_IDLE_MS = 2 * 3600_000`（2 小时无人说话），自动结算并关闭 `manualRecording`，防止忘记关指令导致无限挂起。
+
+---
+
+### 7.3 本地 CPU 轻量裁判（System-1 Gatekeeper）接口预留
+
+针对讨论中提到的「全部消息先进本地 CPU 跑的 jev-like 系统 1 模型」：
+- **架构定界**：System-1 模型**不放在 `onMessage` 同步热路径**（避免每条水群消息都消耗 CPU），而是挂载在两个低频节点：
+  1. **平息结算前门控（Pre-Dispatch Gate）**：当 7.1 的纯公式触发平息结算、准备调用云端大模型（Gemini 3.8 Flash）前，先过本地 CPU 裁判（或 `POST /v4/ai/evaluation-model` 的 `typesafe-ai/jev`），在 $< 200\text{ms}$ 内判定 `{ isValuable: boolean, discardReason }`；若判为闲聊则直接走 `recordDiscard(MODEL)`，省下 100% 云端大模型 Token。
+  2. **主动/长讨论切片点确认（L2 Boundary Judge）**：见 Phase 4.2。
+
+---
+
+### 7.4 可测试与可验证方案（供后续 Agent 直接执行的验收契约）
+
+后续实现 Agent 必须按以下三步完成开发与验证，全部通过方可声明 Phase 7 完成：
+
+#### Step 1: 离线真实语料回放探针（开工前基准验证，放 `tmp/` 用后即焚）
+在修改 `src/trigger/` 之前或期间，编写临时回放脚本读取线上已落盘的真实数据：
+- **正样本集 A（高频中大群）**：`data/llmwiki/raw/sessions/*.json`（如 `966138163` 群已沉淀的 29~120 条讨论会话）；
+- **正样本集 B（低频高价值小群合成/抽样）**：将正样本集 A 中单条字数 $>40$ 字的深度讨论时间戳拉稀 $10\times$（即原本 6 秒 1 条改为 60~120 秒 1 条，模拟小群慢速推演）；
+- **负样本集 C（真实舍弃轮次与噪声）**：`.patchouli/discards/*.json`（如 15 位群友平均 7.9 字起哄、复读机、单人长文独白）。
+- **验证指标**：
+  - 旧频率模型在「正样本集 B（拉稀 $10\times$）」上的触发召回率为 **0%**；
+  - 新三元信息势能公式在**同一组默认参数**（$\tau_{\text{info}}=240\text{s}, \Theta_{\text{potential}}=10.0$）下，必须同时满足：**正样本集 A 召回率 $100\%$、正样本集 B 召回率 $\ge 90\%$、负样本集 C 误触率 $0\%$**。
+
+#### Step 2: 单元测试规格表（须追加至 `tests/trigger-entropy.test.mjs` 与 `tests/test-suite.md`）
+
+| 用例 ID | 场景描述 | 输入刺激序列 | 必须通过的断言 (Assertions) |
+| :--- | :--- | :--- | :--- |
+| **ENTROPY-01** | 单条信息量三因子正交 | ① 纯复读（与前条同 bi-gram）；② 单字符重复 `"啊啊啊啊啊啊啊啊"`（20 字）；③ 正常 10 字短句；④ 150 字全新论述长文 | ① $I(m)=0$（$\nu=0$）；② $I(m) < 0.2$（$h \to 0$）；③ $1.0 < I(m) < 2.5$；④ $I(m) > 3.8$，且长文单条等效消息数 $\ge 2.5$ |
+| **ENTROPY-02** | 小群慢速深聊触发与回溯建仓 | 3 名群友每 **90 秒**发 1 条 120 字深度推演，共 5 条（总历时 6 分钟，任何 60s 窗内最多 1 条消息） | 第 3~4 条时 $\mathcal{Q}(t) > \Theta_{\text{potential}}$ 进入 `BURSTING`；**`buffer` 必须回溯包含第 1~2 条发起长文（共 5 条全齐）**；平息后等效消息数 $N_{\text{equiv}} \ge 12$，成功触发 `onQuiescence` 交付 5 条完整会话（绝不走 `onDiscard`） |
+| **ENTROPY-03** | 单人独白与伪双人拦截 | ① 单人连发 10 条 200 字高熵长文；② A 发 5 条 200 字长文，B 仅回 1 条 `"确实如此"` | ① $H_{\text{speaker}} = 0 \implies S_{\text{turn}} = 0 \implies \mathcal{Q}(t) = 0$，恒 `IDLE`；② $S_{\text{turn}} < 0.45$，压制后 $\mathcal{Q}(t) \le \Theta_{\text{potential}}$，不误触 |
+| **ENTROPY-04** | 花式接梗/车轱辘话拦截 | 4 名群友围绕同一句 15 字烂梗做微调复读（每条改 1~2 个字，前 32 字不完全相同），1 分钟发 12 条 | 旧 `entropyRatio` 为 `1.0`，但新公式因 $G_k \setminus G_{\text{recent}}$ 极小导致 $\nu(m_k) < 0.25$，累计 $\mathcal{Q}(t) < \Theta_{\text{potential}}$，恒 `IDLE` |
+| **SCRIBE-01** | 主动书记员模式启停 | 调用 `startManualSession(channelId)` → 间隔 10 分钟发 4 条消息 → 调用 `stopManualSession(channelId)` | 开启即入 `BURSTING`；中间 10 分钟静默**不会**自动平息丢弃；结束时立即触发 `onQuiescence` 交付全部 4 条消息，相位回 `IDLE` |
+| **SCRIBE-02** | 主动模式软切片与 2h 熔断 | 开启主动模式后：① 连发 125 条消息；② 随后静默 2 小时 1 分钟并推进 `tick()` | ① 第 120 条触发 `partial: true` 软切片交付，相位仍为 `BURSTING` 且 `manualRecording` 保持 `true`；② 超过 2 小时静默自动熔断结算剩余 5 条并复位 `IDLE` |
+
+#### Step 3: 工程门禁与 CDC 同步
+1. `mise exec -- pnpm build`（`tsc --noEmit` 零错误，严格无 `any`）；
+2. `mise exec -- pnpm test`（存量 200 项测试 + 新增 `ENTROPY-01..04` / `SCRIBE-01..02` 全部绿灯）；
+3. 同步更新 `src/trigger/README.md` §4 算法公式、`tests/test-suite.md` 与 `.context/STATE.md`，并通过 CDC 文档防腐检查。
+
+---
+
+## 技术债：dispatcher 配置表单改扁平 Schema (Tech Debt · Planned)
+
+**目标文件**：`src/plugin/index.ts` 的 `dispatcherSchema`（当前是 `Schema.intersect([公共段的 provider, Schema.union([chatluna / standalone / auto 三个分支])])`）。
+
+**问题（线上已复现两次）**：条件表单在配置写回时会把 `dispatcher.provider` 覆盖回公共段默认值 `chatluna`，重启后静默退回 ChatLuna 通道。2026-11-09 恢复事故时线上 `koishi.yml` 的 `dispatcher` 段**完全没有 `provider` 键**，只能靠默认值推定为 chatluna；`0.7.5` 时期的扁平实现没有这个现象。
+
+**改法**：合并成单个 `Schema.object`，所有字段始终存在、写回稳定，运行时再按 `provider` 取舍。
+- `provider`：`Schema.union(['auto', 'chatluna', 'standalone']).default('chatluna')`
+- `protocol` / `baseURL` / `apiKey` / `responseFormat`：只对 standalone 生效；chatluna 分支用 `.hidden()` 收起而不是删字段
+- `model` / `temperature` / `maxTokens` / `enableAutoTuning`：公共段
+- 直接平铺复用文件里已有的 `dispatcherCommonFields()` / `dispatcherStandaloneFields()`，删除 `Schema.intersect` 与三条 `Schema.const(...)` 判别分支。
+
+**验收**：
+1. `tests/config.test.mjs` 的 `branches` / `visibleKeys` 断言按新形状重写，并新增核心回归：`Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test' } })` 解析后 `provider === 'standalone'`（现有 intersect 断言覆盖不到这条）；
+2. 控制台保存一次后回读 `koishi.yml`，`dispatcher.provider` 与 `topicDelivery.cron` 都还在；
+3. `node --test "tests/*.test.mjs"` 全绿。
+
+**顺带**：线上部署不再用 `lib/` + `client/dist/` 覆盖，任何版本变更都 `npm pack` 出同版本 tarball 并同步实例 `package.json`（见 `.context/STATE.md` 的 2026-11-09 运维事件）。

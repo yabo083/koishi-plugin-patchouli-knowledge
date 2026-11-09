@@ -5,6 +5,16 @@ import * as path from 'node:path';
 
 import { PatchouliKnowledgeSystem, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../lib/index.js';
 
+function responsesPayload(text, tokens = 10) {
+  return {
+    id: 'resp_test',
+    object: 'response',
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: tokens },
+  };
+}
+
 const E2E_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/e2e-llmwiki');
 
 test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平息 -> 知识沉淀 -> llmwiki/存储 -> 参数自适应)', async () => {
@@ -14,13 +24,8 @@ test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平�
   const notifications = [];
   const logMessages = [];
 
-  const mockModelResponse = {
-    id: 'chatcmpl-e2e-test',
-    choices: [
-      {
-        message: {
-          role: 'assistant',
-          content: JSON.stringify({
+  const mockModelResponse = responsesPayload(
+    JSON.stringify({
             shouldDiscard: false,
             title: '微服务与单体架构演进的边界',
             summary: '群友讨论了业务初期单体向微服务拆分的时机与隐形成本。',
@@ -42,12 +47,9 @@ test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平�
             ],
             qualityScore: 0.9,
             discardReason: null,
-          }),
-        },
-      },
-    ],
-    usage: { total_tokens: 1800 },
-  };
+  }),
+    1800,
+  );
 
   const mockFetch = async () => ({
     ok: true,

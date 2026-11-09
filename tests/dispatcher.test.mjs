@@ -2,10 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  MODEL_PROTOCOLS,
   ModelDispatcher,
   isNoiseMessage,
   filterNoiseMessages,
 } from '../lib/index.js';
+
+/** Responses 协议的最小合法响应体（协议层解析用）。 */
+function responsesPayload(text, tokens = 10) {
+  return {
+    id: 'resp_test',
+    object: 'response',
+    status: 'completed',
+    output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+    ],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: tokens },
+  };
+}
 
 test('DISPATCH-01: 噪声消息清洗机制', () => {
   assert.equal(isNoiseMessage(''), true);
@@ -34,13 +48,7 @@ test('DISPATCH-01: 噪声消息清洗机制', () => {
 });
 
 test('DISPATCH-02: 调度器解析与 Mock 模型应答提炼', async () => {
-  const mockApiResponse = {
-    id: 'chatcmpl-test-123',
-    choices: [
-      {
-        message: {
-          role: 'assistant',
-          content: JSON.stringify({
+  const mockContent = JSON.stringify({
             shouldDiscard: false,
             title: 'Rust 与 Go 后端工程选型之辩',
             summary: '群友深入讨论了高并发服务在 Rust 与 Go 之间的权衡取舍。',
@@ -72,12 +80,8 @@ test('DISPATCH-02: 调度器解析与 Mock 模型应答提炼', async () => {
             qualityScore: 0.86,
             // 历史遗留字段：模型若仍返回，调度器必须忽略且不透传
             parameterFeedback: { burstMultiplier: 2.8, quiescenceSeconds: 240 },
-          }),
-        },
-      },
-    ],
-    usage: { total_tokens: 1540 },
-  };
+  });
+  const mockApiResponse = responsesPayload(mockContent, 1540);
 
   // 注入 Mock fetch
   const mockFetch = async (url, init) => {
@@ -199,15 +203,14 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     participants: ['A', 'B'],
   };
 
-  const makeFetch = (bodies) => async (_url, init) => {
+  const urls = [];
+  const makeFetch = (bodies) => async (url, init) => {
+    urls.push(url);
     bodies.push(JSON.parse(init.body));
     return {
       ok: true,
       status: 200,
-      json: async () => ({
-        choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
-        usage: { total_tokens: 10 },
-      }),
+      json: async () => responsesPayload(JSON.stringify(payload), 10),
       text: async () => '',
     };
   };
@@ -218,7 +221,15 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     { fetch: makeFetch(jsonBodies) },
   );
   assert.equal((await jsonDispatcher.dispatch(session)).success, true);
-  assert.deepEqual(jsonBodies[0].response_format, { type: 'json_object' });
+  assert.match(urls[0], /\/responses$/u, '默认协议必须是 OpenAI Responses');
+  assert.deepEqual(jsonBodies[0].text, { format: { type: 'json_object' } });
+  assert.equal('response_format' in jsonBodies[0], false, 'Responses 不得发送 chat 的 response_format');
+  assert.equal('max_tokens' in jsonBodies[0], false, 'Responses 使用 max_output_tokens');
+  assert.equal(jsonBodies[0].max_output_tokens, jsonDispatcher.maxTokens);
+  assert.equal(jsonBodies[0].stream, true, 'Responses 必须走流式');
+  assert.equal(jsonBodies[0].prompt_cache_key, 'patchouli-knowledge');
+  assert.equal(typeof jsonBodies[0].instructions, 'string');
+  assert.equal(jsonBodies[0].input[0].role, 'user');
 
   const structuredBodies = [];
   const structuredDispatcher = new ModelDispatcher(
@@ -226,22 +237,23 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     { fetch: makeFetch(structuredBodies) },
   );
   assert.equal((await structuredDispatcher.dispatch(session)).success, true);
-  const structuredFormat = structuredBodies[0].response_format;
+  const structuredFormat = structuredBodies[0].text.format;
   assert.equal(structuredFormat.type, 'json_schema');
-  assert.equal(structuredFormat.json_schema.strict, true);
-  assert.ok(structuredFormat.json_schema.schema.required.includes('participants'));
-  assert.ok(structuredFormat.json_schema.schema.required.includes('qualityScore'));
-  assert.equal(structuredFormat.json_schema.schema.required.includes('parameterFeedback'), false);
-  assert.equal(structuredFormat.json_schema.schema.properties.parameterFeedback, undefined);
-  assert.equal(structuredFormat.json_schema.schema.properties.qualityScore.minimum, 0);
-  assert.equal(structuredFormat.json_schema.schema.properties.qualityScore.maximum, 1);
-  assert.deepEqual(structuredFormat.json_schema.schema.properties.discardReason.enum, [
+  assert.equal(structuredFormat.name, 'patchouli_wiki_entry');
+  assert.equal(structuredFormat.strict, true);
+  assert.ok(structuredFormat.schema.required.includes('participants'));
+  assert.ok(structuredFormat.schema.required.includes('qualityScore'));
+  assert.equal(structuredFormat.schema.required.includes('parameterFeedback'), false);
+  assert.equal(structuredFormat.schema.properties.parameterFeedback, undefined);
+  assert.equal(structuredFormat.schema.properties.qualityScore.minimum, 0);
+  assert.equal(structuredFormat.schema.properties.qualityScore.maximum, 1);
+  assert.deepEqual(structuredFormat.schema.properties.discardReason.enum, [
     'NOISE_SPAM',
     'LOW_DENSITY',
     'FRAGMENTED',
     null,
   ]);
-  assert.ok(structuredFormat.json_schema.schema.properties.debateMatrix.items.required.includes('opponents'));
+  assert.ok(structuredFormat.schema.properties.debateMatrix.items.required.includes('opponents'));
 
   const textBodies = [];
   const textDispatcher = new ModelDispatcher(
@@ -249,24 +261,23 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     { fetch: makeFetch(textBodies) },
   );
   assert.equal((await textDispatcher.dispatch(session)).success, true);
-  assert.equal('response_format' in textBodies[0], false);
+  assert.equal('text' in textBodies[0], false, 'text 格式不应声明 text.format');
 
-  // 端点拒绝 response_format 时自动降级为纯文本重试
+  // 端点拒绝 text.format 时自动降级为纯文本重试
   const downgradeBodies = [];
   let call = 0;
   const downgradeFetch = async (_url, init) => {
     downgradeBodies.push(JSON.parse(init.body));
     call += 1;
     if (call === 1) {
-      return { ok: false, status: 400, json: async () => ({}), text: async () => 'response_format is not supported' };
+      return { ok: false, status: 400, json: async () => ({}), text: async () => 'text.format is not supported' };
     }
-    return makeFetch(downgradeBodies.slice(0, 0))(_url, init).then((res) => ({
-      ...res,
-      json: async () => ({
-        choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
-        usage: { total_tokens: 10 },
-      }),
-    }));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => responsesPayload(JSON.stringify(payload), 10),
+      text: async () => '',
+    };
   };
   const downgradeDispatcher = new ModelDispatcher(
     { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'json_object' },
@@ -275,7 +286,120 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
   const result = await downgradeDispatcher.dispatch(session);
   assert.equal(result.success, true);
   assert.equal(downgradeBodies.length, 2);
-  assert.equal('response_format' in downgradeBodies[1], false);
+  assert.equal('text' in downgradeBodies[1], false);
+
+  // 可插拔：显式选择 chat-completions 时回到旧协议
+  const chatUrls = [];
+  const chatBodies = [];
+  const chatDispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', protocol: 'chat-completions', responseFormat: 'json_object' },
+    {
+      fetch: async (url, init) => {
+        chatUrls.push(url);
+        chatBodies.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) }, finish_reason: 'stop' }],
+            usage: { total_tokens: 10 },
+          }),
+          text: async () => '',
+        };
+      },
+    },
+  );
+  assert.equal((await chatDispatcher.dispatch(session)).success, true);
+  assert.match(chatUrls[0], /\/chat\/completions$/u);
+  assert.deepEqual(chatBodies[0].response_format, { type: 'json_object' });
+  assert.ok(Array.isArray(chatBodies[0].messages));
+  assert.equal(chatDispatcher.protocolId, 'chat-completions');
+});
+
+test('PROTOCOL-01: 未知协议 id 回退 responses，不阻断调度', async () => {
+  const dispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', protocol: 'future-rpc' },
+    {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => responsesPayload('{"title":"fallback"}'),
+        text: async () => '',
+      }),
+      logger: { warn: () => undefined },
+    },
+  );
+  assert.equal(dispatcher.protocolId, 'responses');
+  assert.match(dispatcher.chatUrl, /\/responses$/u);
+});
+
+test('PROTOCOL-02: Responses SSE 流式解析（delta 累加 + completed usage + 缓存命中）', async () => {
+  const encoder = new TextEncoder();
+  const events = [
+    'event: response.created\r\ndata: {"type":"response.created","response":{"id":"r1"}}\r\n\r\n',
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"{\\"title\\":"}\r\n\r\n',
+    'event: response.output_text.delta\r\ndata: {"type":"response.output_text.delta","delta":"\\"流式\\"}"}\r\n\r\n',
+    'event: response.completed\r\ndata: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\\"title\\":\\"流式\\"}"}]}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120,"input_tokens_details":{"cached_tokens":80}}}}\r\n\r\n',
+    'data: [DONE]\r\n\r\n',
+  ];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of events) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const completion = await MODEL_PROTOCOLS.responses.read({
+    headers: new Headers({ 'content-type': 'text/event-stream' }),
+    body,
+  });
+  assert.equal(completion.text, '{"title":"流式"}');
+  assert.equal(completion.tokensUsed, 120);
+  assert.equal(completion.cachedTokens, 80);
+  assert.equal(completion.finishReason, undefined);
+});
+
+test('PROTOCOL-03: 只有 delta、completed 不含 output 时仍可还原正文与 usage', async () => {
+  const encoder = new TextEncoder();
+  const events = [
+    'data: {"type":"response.output_text.delta","delta":"{\\"a\\":"}\n\n',
+    'data: {"type":"response.output_text.delta","delta":"1}"}\n\n',
+    'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":8}}}}\n\n',
+  ];
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of events) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const completion = await MODEL_PROTOCOLS.responses.read({
+    headers: new Headers({ 'content-type': 'text/event-stream' }),
+    body,
+  });
+  assert.equal(completion.text, '{"a":1}');
+  assert.equal(completion.tokensUsed, 12);
+  assert.equal(completion.cachedTokens, 8);
+});
+
+test('PROTOCOL-04: 流式失败事件变成不可重试的协议错误', async () => {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          'data: {"type":"response.failed","response":{"error":{"message":"upstream rejected"}}}\n\n',
+        ),
+      );
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () =>
+      MODEL_PROTOCOLS.responses.read({
+        headers: new Headers({ 'content-type': 'text/event-stream' }),
+        body,
+      }),
+    /upstream rejected/u,
+  );
 });
 
 test('DISPATCH-05: 自评信号归一化、舍弃路径与运行时失败可区分', async () => {
@@ -312,10 +436,7 @@ test('DISPATCH-05: 自评信号归一化、舍弃路径与运行时失败可区�
         fetch: async () => ({
           ok: true,
           status: 200,
-          json: async () => ({
-            choices: [{ message: { role: 'assistant', content: JSON.stringify(payload) } }],
-            usage: { total_tokens: 7 },
-          }),
+          json: async () => responsesPayload(JSON.stringify(payload), 7),
           text: async () => '',
         }),
       },
@@ -386,4 +507,41 @@ test('DISPATCH-06: Prompt 矩阵彻底移除参数反馈并声明自评契约', 
     'FRAGMENTED',
     null,
   ]);
+});
+
+test('PROTOCOL-05: 流式读取超时归类为可重试传输失败，而不是「响应不可解析」', async () => {
+  const dispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', maxRetries: 0 },
+    {
+      timeoutMs: 1_000,
+      fetch: async (_url, init) => {
+        const body = new ReadableStream({
+          start(controller) {
+            init.signal?.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true });
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream' }),
+          body,
+        };
+      },
+    },
+  );
+  const result = await dispatcher.dispatch({
+    sessionId: 's-timeout',
+    channelId: 'g',
+    startTime: 0,
+    endTime: 60_000,
+    messages: [
+      { id: '1', channelId: 'g', userId: 'u1', userName: '甲', content: '这个问题需要很长的推理过程才能得出结论。', timestamp: 1 },
+      { id: '2', channelId: 'g', userId: 'u2', userName: '乙', content: '我同意，但也要考虑超时后的重试成本。', timestamp: 2 },
+    ],
+    peakRate: 8,
+    triggerReason: '超时测试',
+  });
+  assert.equal(result.success, false);
+  assert.match(result.failureReason ?? '', /超时/u);
+  assert.doesNotMatch(result.failureReason ?? '', /无法解析/u);
 });

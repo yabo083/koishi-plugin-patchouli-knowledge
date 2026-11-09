@@ -28,6 +28,9 @@ export const TRAFFIC_SAMPLE_MS = 5000;
 /** 每频道保留的采样点数：60 点 × 5 秒 = 5 分钟滚动窗口。 */
 export const TRAFFIC_CAPACITY = 60;
 
+/** 知识周报默认排程：每周一 04:30（五段 cron，`Asia/Shanghai`）。 */
+export const DEFAULT_WEEKLY_CRON = '30 4 * * 1';
+
 /** 单个 5 秒流量桶。 */
 export interface TrafficPoint {
   /** 桶起始时刻（服务器墙钟毫秒），严格对齐 `TRAFFIC_SAMPLE_MS` 边界。 */
@@ -212,12 +215,38 @@ export interface WikiDebatePoint {
   counterArguments?: string[]; // 质疑或反驳
 }
 
+/**
+ * 主题时间轴上的一个节点：某条普通词条对主题的推进。
+ *
+ * 主题（`kind: 'topic'`）是长期聚合视图：每追加一条来源词条，就在时间轴上多一段。
+ * `summary` 用于脱离上下文时快速回忆，`contribution` 由模型写成一句「它推进了什么」。
+ */
+export interface TopicTimelineItem {
+  /** 来源普通词条的 id（不得指向主题自身）。 */
+  entryId: string;
+  /** 该来源词条的日期，YYYY-MM-DD。 */
+  date: string;
+  /** 该来源词条的标题。 */
+  title: string;
+  /** 该来源词条的一句话摘要。 */
+  summary: string;
+  /** 该条对主题的推进/贡献（一句）；模型没给时缺省。 */
+  contribution?: string;
+}
+
 export interface WikiEntry {
   id: string;                  // 唯一词条标识符 (如 2026-10-25-ai-alignment-debate)
   title: string;               // 沉淀词条标题
   channelId: string;
   date: string;                // YYYY-MM-DD
-  status: 'verified' | 'tentative' | 'open';
+  /**
+   * 词条状态。
+   *
+   * `superseded` 是历史归并留下的只读标记（旧库兼容）：正文保留作历史证据，
+   * `Merged-Into: [[目标标题]]` 指回归并后的词条。主题聚合**不再**使用该状态，
+   * 时间轴成员保持原状态并继续出现在词条页。
+   */
+  status: 'verified' | 'tentative' | 'open' | 'superseded';
   tags: string[];
   summary: string;             // 一句话沉淀摘要
   background: string;          // 讨论背景与触发契机
@@ -232,6 +261,58 @@ export interface WikiEntry {
     durationMinutes: number;
     peakRate: number;
   };
+  /**
+   * 词条种类：
+   * - `debate`（缺省语义）：一次讨论的原子沉淀；
+   * - `topic`：长期聚合视图，按 `timeline` 把多条普通词条串成一条主题脉络。
+   */
+  kind?: 'debate' | 'topic';
+  /** 真理源相对路径（相对 llmwiki 根目录）；多源（主题聚合）时按成员顺序列出。 */
+  sources?: string[];
+  /**
+   * 词条主体叙事（段落之间以空行分隔）：
+   * - `debate`：第三人称旁观者语气的讨论脉络，以时间为轴写清起因、转折与落点；
+   * - `topic`：主题综述（第三人称综合，不写日记体）。
+   */
+  narrative?: string;
+  /**
+   * 主题时间轴（仅 `kind: 'topic'`）：按日期升序记录每条来源词条对主题的推进。
+   * 普通词条不写该字段；时间轴成员不会因此被标记 `superseded`。
+   */
+  timeline?: TopicTimelineItem[];
+  /**
+   * 名词注：脱离本群语境会看不懂的黑话、简称、作品专有名词 / 设定，
+   * `note` 写其在本场讨论语境下的含义。
+   */
+  glossary?: Array<{ term: string; note: string }>;
+  /** 相关词条标题（`[[双链]]` 渲染）；主题词条里是时间轴成员的标题。 */
+  related?: string[];
+}
+
+/**
+ * 「主题校准」配置（仅类型；Koishi 配置 Schema 由集成方声明）。
+ *
+ * 语义为长期主题聚合：每日 `hour:minute`
+ * 触发一次，把窗口内**尚未归入任何主题**的普通词条按标签相似度并入已有主题或新建主题。
+ * 主题是长期聚合视图（`kind: 'topic'` + `timeline`），不把来源词条标记为 `superseded`。
+ */
+export interface TopicConfig {
+  /** 总开关；关闭时 `runChannel` 直接返回 `disabled`，零读写。 */
+  enabled: boolean;
+  /** 每日触发时刻的小时（0~23，本地时区）。 */
+  hour: number;
+  /** 每日触发时刻的分钟（0~59）。 */
+  minute: number;
+  /** 聚类门限：标签 Jaccard 相似度不低于该值即视为同一主题 / 同簇（0~1）。 */
+  mergeThreshold: number;
+  /** 窗内未分配词条少于此数则不校准（避免为一条碎片动模型）。 */
+  minEntries: number;
+  /** 上下文回看天数：窗口起点 = `now - lookbackDays * 86400e3`。 */
+  lookbackDays: number;
+  /** 单次校准最多读取多少个会话的原始消息。 */
+  maxSessionsPerRun: number;
+  /** 单个会话最多提交多少条原始消息。 */
+  maxMessagesPerSession: number;
 }
 
 /** 模型连通性自检结果 */
@@ -291,12 +372,20 @@ export interface DispatcherConfig {
   apiKey?: string;
   /** 仅 standalone 独立 API 模式使用；ChatLuna 模式完全忽略 */
   baseURL?: string;
+  /**
+   * 端点协议（仅 standalone 直连 API 生效；ChatLuna 通道由 ChatLuna 适配器负责）：
+   * - `responses`：OpenAI Responses API `POST /v1/responses`（默认，`input` + `max_output_tokens` + `text.format`）；
+   * - `chat-completions`：旧版 Chat Completions `POST /v1/chat/completions`（兼容未实现 `/responses` 的网关）。
+   *
+   * 协议实现位于 `src/dispatcher/protocols/`，新增协议只需实现 `ModelProtocol` 并注册。
+   */
+  protocol?: 'responses' | 'chat-completions';
   /** 模型标识（`platform/model`）。留空 = 继承 ChatLuna 平台默认模型 */
   model?: string;
   /**
-   * 响应协议（仅 standalone 直连 API 生效）：
-   * - `json_object`：OpenAI `response_format={"type":"json_object"}`（默认）；
-   * - `structured`：OpenAI Structured Outputs（`json_schema`，严格遵循词条契约）；
+   * 输出格式（仅 standalone 直连 API 生效，两种协议各自映射到自己的字段）：
+   * - `json_object`：Responses 的 `text.format={"type":"json_object"}` / Chat 的 `response_format`（默认）；
+   * - `structured`：严格 JSON Schema（`MODEL_OUTPUT_JSON_SCHEMA`）；
    * - `text`：不声明响应格式，靠系统提示约束并本地解析。
    */
   responseFormat?: 'json_object' | 'structured' | 'text';
@@ -312,6 +401,11 @@ export interface DispatcherConfig {
    * 调度器持有配置对象的实时引用，每轮请求都读取最新值，无需重启。
    */
   customSystemPrompt?: string;
+  /**
+   * 主题聚合专用自定义系统提示词。与 `customSystemPrompt` 独立落盘到
+   * `<wikiDir>/.patchouli/custom-topic-prompt.txt`，只影响主题校准调用。
+   */
+  customTopicPrompt?: string;
   /**
    * 是否允许宿主 AIMD 控制器（`src/trigger/tuning.ts`）按每轮 `qualityScore` /
    * `discardReason` 自动校准该群的触发闸门。调度器本身不再产出任何参数建议；
@@ -340,11 +434,43 @@ export interface PatchouliPluginConfig {
   dispatcher: DispatcherConfig;
   storage: WikiStorageConfig;
   notifyOnSummarized: boolean; // 是否在总结完成后在群里发送轻提示
+  /** 每日「主题校准」作业（默认每日 04:00，按群各自跑一次）。 */
+  topics: TopicConfig;
+  /** 主题卡片的投递面：群聊频道与群相册（相册需要宿主提供 `ctx['miyako-delivery']`）。 */
+  topicDelivery: TopicDeliveryConfig;
+  /** 群内查询与卡片投递。 */
+  query: QueryConfig;
   /**
    * 可观测性与排障留证开关。缺省（旧配置 / 未写该项）按**全部关闭**处理：
    * 普通用户只需要知识库与面板，排障证据由运维显式开启。
    */
   observability?: ObservabilityConfig;
+}
+
+/**
+ * 知识周报配置。
+ *
+ * 定时由 `miyako-delivery` 的 `scheduleCron` 承载，表达式 `cron` 由上层插件（本插件）提供；
+ * 相册目标 `<group_id>/<album_id>` 的候选由控制台自动探测；不再有每日频道推送。
+ * 相册动作只有 `ctx['miyako-delivery']` 知道。
+ */
+export interface TopicDeliveryConfig {
+  /** 知识周报 cron 表达式（五段，默认每周一 04:30）。 */
+  cron: string;
+  /** 知识周报目标相册：`<group_id>/<album_id>`，由控制台探测生成。 */
+  albums: string[];
+}
+
+/** 群内查询与卡片投递配置。 */
+export interface QueryConfig {
+  /** 是否开放在线群内问询。 */
+  enabled: boolean;
+  /** 是否启用 `patchouli.ask` 与编号选择态。 */
+  askEnabled: boolean;
+  /** 查询结果是否优先渲染为卡片图（需要宿主提供 puppeteer）。 */
+  cardImages: boolean;
+  /** 卡片图最大高度（CSS px），超出按底部截断。 */
+  cardMaxHeight: number;
 }
 
 /**

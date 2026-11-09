@@ -27,6 +27,7 @@
 | **WEBUI-18** | 真实时间轴流量绘线 | 空采样不画线、不伪造基线；已监测无消息落在基线 0；X 按真实时间戳定位、Y 按条数/满刻度（峰值不拉满）；缺桶与 NaN 采样断开不跨线；窗口外采样不绘制（过期点不堆积在左边界）；单点画短横线 | 数值坐标断言 |
 | **WEBUI-19** | 卡片 / 列表视图切换 | 词条索引标题行右端渲染 `ptx-view-mode` 分段胶囊，两枚按钮各带 `data-mode` 与 `aria-pressed`，图标为 Lucide `grid` / `list`；模式以 `patchouli-view-mode` 落库并容错收敛到 `card` \| `list`；列表模式给 `.ptx-spores` 挂 `is-list`（单列 / 最小 46px / 标题单行省略 / 隐藏大摘要）；页面、内嵌组件与客户端三端结构与样式同步 | 渲染结果 + 客户端源码断言 |
 | **WEBUI-20** | 双槽位轮播 / 群聊记忆 / 索引视图 / 页签收敛 | 长轨道 `ptx-ticker-track` 与 `TICKER_ROW` 彻底移除，容器自身为唯一裁切槽位；`.ptx-trow` 绝对定位，`is-active` 归位 0、`is-entering` 自下方 100% 滑入、`is-leaving` 向上 100% 滑出，`TICKER_SWAP_MS = 400` 后移出 DOM；群聊选择写入 `patchouli-channel-scope` 并在 `pickChannel` 落库；设置页「索引视图」复用同一枚 `renderViewToggle()`；`data-stage="matrix"` / `data-stage="quotes"` 已从侧栏消失而详情页仍展示矩阵与引用 | 渲染结果 + 客户端源码断言 |
+| **WEBUI-23** | 阅读区视觉结构 | 相关线索无外框、名词注两列网格、附录为固定列宽对照表、内联昵称 0.95em；双端同步 | `organic-style.ts` / `client/dist` 双端正则断言 |
 | **WEBUI-21** | 系统提示词原生编辑器（双端同步） | 设置页提示词区复用原生 `ptx-editor` 卡片：`ptx-editor-field` / `ptx-editor-label`（帕秋莉系统提示词 (SYSTEM PROMPT)）/ `textarea.ptx-input.ptx-editor-area.ptx-editor-md[data-role="system-prompt"]` / `ptx-editor-foot` / `ptx-editor-hint` / 恢复默认 + 保存并应用（Lucide `check`）；旧 `.ptx-prompt`、`.ptx-prompt-desc`、`.ptx-prompt-editor`、`.ptx-prompt-actions` 彻底消失，只保留 `.ptx-prompt-status(.is-custom)`；页面、内嵌组件与客户端三端一致 | 渲染结果 + 客户端源码断言 |
 | **WEBUI-22** | 拖拽合成层平移 / 主题原语顺序 | 拖拽帧只写 `translate3d(dx, dy, 0)`（`applyDrag` 体内不出现 `style.left` / `style.top`），`.ptx-window.is-dragging` 带 `will-change: transform` 而 `.is-resizing` 不提升合成层；手势态仍零材质重写；几何经 `snapPx`（`round(v·dpr)/dpr`）对齐设备像素；`DARK_TOKENS` / `LIGHT_TOKENS` / `THEME_KEY` 声明在 `state` 的 `detectHostDark()` 调用之前（var 提升会让数组为 undefined 并抛 TypeError 使运行时停摆） | 三端源码断言 + DPR 1.25 真机拖动实测（拖动中 left/top 不变、抬手后 rect 与 left 逐位一致且无回弹） |
 | **TRAFFIC-01..03** | 采样与静默群 | 墙钟对齐5秒桶，按接受消息计数；静默为真实0，未监测历史缺失；60点上限、读取副本、启动半桶不丢真实消息 | 虚拟时钟与真实触发器 |
@@ -54,7 +55,7 @@
 | **TELEMETRY-07** | 挂载语法糖与可注入阈值 | `attachTelemetry(system)` 与 `new PatchouliInspector().attachTelemetry(system)` 等价且重复挂载幂等；`nearMissRatio=0.5` 时 3 条/分即判定擦肩而过（默认 0.7 需 4.2 条/分），`nearMissCooldownMs` 原样透出到 trace | 自定义 Inspector 行为断言 |
 | **TELEMETRY-08** | `GET <base>/api/telemetry` 契约 | 已挂载时回 `attached: true` + 频道快照（闸门 / 动量 / 基线账本 / traces / counters）+ 全局 totals，可 JSON 序列化；宿主替身无 inspector 时回基础空结构（`attached: false`、空 channels/traces），载荷形状恒定 | 注册模拟 Router 后调用处理器 |
 
-### 配置联动与发言人链路补充用例 (CONFIG-01 ~ CONFIG-05 / API-PROMPT-01 ~ API-PROMPT-04 / DISPATCH-03 ~ DISPATCH-04 / API-ENTRY-01)
+### 配置联动与发言人链路补充用例 (CONFIG-01 ~ CONFIG-05 / API-PROMPT-01 ~ API-PROMPT-04 / DISPATCH-03 ~ DISPATCH-06 / API-ENTRY-01)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
@@ -63,12 +64,18 @@
 | **CONFIG-03** | standalone 默认值与必填 | `baseURL='https://api.openai.com/v1'`、`model='gpt-4o-mini'`、`responseFormat='json_object'`；缺 `apiKey` 抛 `ValidationError` | `Config(...)` 解析 / `assert.throws` |
 | **CONFIG-04** | 响应协议三态 | `json_object` / `structured` / `text` 均通过；非法值被拒绝 | 枚举解析断言 |
 | **CONFIG-05** | Schema 序列化契约 | 序列化 JSON 含 `role:"dynamic"` 的 `model` 键、`chatluna`/`standalone` 分支、`json_object`/`structured`、`enableAutoTuning`，且**不含** `systemPromptPreset` / `customSystemPrompt` / `role:"textarea"`、无 `preset` 动态键、`auto` 与 `_preview` | `Config.toJSON()` 字符串断言 |
+| **CONFIG-06** | 知识周报表单 | `topicDelivery.cron` 是「知识周报」分组的**第一个**字段（string，默认 `30 4 * * 1`）；`albums` 内层为 `any` + `role:dynamic` + `extra.name='patchouli.album'` | `Config.dict.topicDelivery.dict` 键序 / meta 断言 |
 | **API-PROMPT-01** | 提示词查阅接口 | `GET <base>/api/prompt` 回传 `defaultPrompt` / `concisePrompt` 全文、`customPrompt=''`、`isCustom=false`，且 `effectivePrompt === defaultPrompt`；载荷不再含 `preset`；GET 纯读：不写配置、不创建落盘文件 | 注册模拟 Router 后调用处理器 + 文件存在性断言 |
 | **API-PROMPT-02** | 提示词热更新与落盘 | `POST <base>/api/prompt` 写入 `customPrompt` 后回传 `isCustom=true` 并自动补齐输出契约，同时原子写入 `<wikiDir>/.patchouli/custom-prompt.txt`（内容与提交逐字一致）；共享同一份配置对象的 `ModelDispatcher` 下一轮请求的系统消息即为新提示词；`customPrompt:''` 一键恢复：清空内存、删除落盘文件、回落内置提示词 | 捕获 `fetch` 请求体 + 真实临时文件断言 |
 | **API-PROMPT-03** | 缺省与非法载荷 | 未提供 `customPrompt` 收敛为空串（恢复默认）；非对象请求体返回 400 且不改动现有配置 | 处理器返回码与配置快照断言 |
 | **API-PROMPT-04** | 重启回灌与删除 | 预置 `.patchouli/custom-prompt.txt` 后构造 `PatchouliKnowledgeSystem`，`await ready` 即把全文（含换行缩进）回灌到 `config.dispatcher.customSystemPrompt` 并立即生效；`saveCustomPrompt('')` 删除文件并清空内存；文件缺失 / 仅含空白一律收敛为内置提示词 | 真实临时目录 + `ready` 屏障断言 |
 | **DISPATCH-03** | Markdown 降级保留发言人 | `## 参与者` → `participants`；`- 质疑者：X` → `opponents`；`buildWikiEntry` 合并会话发言人后不丢人 | `parseMarkdownAnalysis` + `buildWikiEntry` 断言 |
-| **DISPATCH-04** | 响应协议与自动降级 | `json_object` 发送 `{type:'json_object'}`；`structured` 发送 `json_schema`（`strict:true`，`required` 含 `participants` 与 `opponents`）；`text` 不发送；端点 400 时自动去掉 `response_format` 重发 | 捕获 `fetch` 请求体断言 |
+| **DISPATCH-04** | 端点协议与格式映射 | 默认请求 `POST /responses`：system → `instructions`、其余 → `input[]`、`max_output_tokens`、`stream:true`、`store:false`、`prompt_cache_key`；`json_object` → `text.format={type:'json_object'}`；`structured` → `text.format={type:'json_schema',name:'patchouli_wiki_entry',strict:true,schema}`；`text` 不发 `text`；400 提及 `text.format` 时去掉格式重发一次；显式 `protocol:'chat-completions'` 时回到 `/chat/completions` + `messages` + `response_format` | 捕获 `fetch` 请求体与 URL 断言 |
+| **DISPATCH-05** | 自评与失败三态 | 同原 DISPATCH-02/05：舍弃归一化、`qualityScore` 恒存在、运行时失败可区分 | 返回值断言 |
+| **PROTOCOL-01** | 未知协议回退 | `protocol:'future-rpc'` → `protocolId='responses'`，`chatUrl` 以 `/responses` 结尾，构造期告警但不阻断 | `ModelDispatcher.protocolId` |
+| **PROTOCOL-02** | Responses 流式 | SSE `response.output_text.delta` 累加；`response.completed` 提供完整 output 与 usage；`cached_tokens` 透传；`[DONE]` 忽略 | 手工 `ReadableStream` 事件序列 |
+| **PROTOCOL-03** | 流式缺 output | 只有 delta、completed 不含 output 时用累加正文 + completed usage 还原 | 同上 |
+| **PROTOCOL-04** | 流式失败 | `response.failed` / `error` 事件转成不可重试的协议错误 | `ProtocolParseError` |
 | **API-ENTRY-01** | 词条详情 API 发言人回传 | `/api/entries/:id` 返回 `participants[]`、`debateMatrix[].proponents/opponents/counterArguments`、共识/未决/引用，且 `markdown` 含 `Participants: [[...]]` | 注册模拟 Router 后调用详情处理器 |
 
 ### 词条编辑 / 删除 / 清空补充用例 (API-EDIT-00 ~ API-EDIT-08)
@@ -153,6 +160,33 @@
 | **DISCARD-DUMP-07** | 字节预算（8 MiB 默认） | 三份各 2KB+ 的留证：预算只够最新两份时最旧一份被删；预算连一份都不够时**仍保留最新一份**，绝不删空 | `pruneDiscardDumps` 从最新往旧累计 size |
 | **DISCARD-DUMP-08** | 单条内容截断 | 3000 个代理对字符截到 `DISCARD_MESSAGE_MAX_CHARS`（2000 码点）且以 `…` 收尾、不出现半个代理对；短消息原样保留 | `clampMessageContents` 按码点切片 |
 | **DISCARD-DUMP-09** | 开关关闭（默认值） | `observability.discardDumps=false` 时舍弃轮次**零写入**，`.patchouli/discards/` 目录也不创建（`fs.stat` 必须 ENOENT） | 插件 `recordDiscard` 首行短路 + 懒创建目录 |
+
+---
+
+### 跨时间主题聚合用例 (TOPIC-01 ~ TOPIC-07 / TOPIC-SCHED-01 ~ TOPIC-SCHED-05)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **TOPIC-01** | 普通条目聚类为主题 | 同组词条生成 `Kind: topic`，含主题综述/时间轴；来源词条仍为普通词条、不 superseded | `TopicCurator` + 完全链接聚类 |
+| **TOPIC-02** | 新条目追加旧主题 | 沿用旧主题 id、时间轴增长、旧贡献保留；重跑无剩余 → `no-entries` 零写入 | 时间轴 entryId 去重 + 未分配过滤 |
+| **TOPIC-03** | 候选不足 | 孤立词条且无可挂靠主题 → `no-entries`，模型零调用 | 分组门槛 |
+| **TOPIC-04** | 模型输出非法 | `model-failed` 且零文件 | JSON 解析短路 |
+| **TOPIC-05** | 越界 id | 越界 `timeline.entryId` / `topicId` 只丢该组，其余照写 | 子集校验 |
+| **TOPIC-06** | 来源仍可见 | 归入主题后来源词条仍在词条页与索引，不标 superseded | 保存路径零改写 |
+| **TOPIC-07** | Markdown 契约 | `## 主题综述` 在 `## 时间轴` 前，时间轴格式 `- YYYY-MM-DD 《标题》 — 贡献`；矩阵/共识/名词注/摘句保留 | `renderEntryMarkdown` |
+| **TOPIC-SCHED-01..05** | 调度水位 | 成功后当天封盘、重启不重跑；04:00 前不触发、过点补跑；失败 30 分钟退避；手动 `runNow(force)` 透传；水位损坏容错 | `TopicScheduler` |
+
+### 群内问询与投递用例 (ASK-01 ~ 12 / CARD-01 ~ 07 / DELIVERY-01 ~ 07)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
+| **WEB-PUBLIC-01..04** | 路由顺序与状态码 | `api/*` 先于 `/:id`；非法 id 400、缺失 404、`superseded` 过滤；`id=api` 404 | `registerPublicRoutes` |
+| **ASK-01..12** | 检索前置 / 选择态 / 频控 | 0 条 miss；1 条 hit；多条 choices；仅持态者纯数字消费；TTL 过期与越界 miss；3 秒 / 8 次每分钟；`superseded` 不参与 | `AskService` |
+| **CARD-01..06** | 卡片渲染 | 自包含 720px HTML、文本转义、无脚本；无 puppeteer 返回 `null`；2x jpeg、超限 clip、页面必关 | `renderEntryCardHtml/Png` |
+| **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；服务缺失频道降级 bot、相册结构化失败；服务异常结构化返回；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
+| **ALBUM-01..08** | 群相册候选目录 | 投递服务优先、空结果回退 bot；`data.attach_info`/`has_more` 翻页；单群空结果保留旧候选；退群丢弃；union 以空值为首并保留已配置未探测项；频道条目归一；缓存往返与损坏容错；`get_group_list` 覆盖全部群 | `probeGroupAlbums` / `mergeAlbumCandidates` / `albumSchemaUnion` / `readAlbumCache` |
+| **WEEKLY-01..05** | 知识周报排程 | 空表达式回落默认并按 `Asia/Shanghai` 注册；配置表达式收敛空白后使用；段数不足 / 宿主解析抛错 / 缺 `scheduleCron` 一律不注册且留可读告警 | `registerWeeklyCron` |
 
 ---
 

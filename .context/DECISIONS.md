@@ -48,3 +48,74 @@
   3. 沉淀时把本轮 `DiscussionSession` dump 成 `<wikiDir>/raw/sessions/<id>.json`（`RawSessionDocument`，剥离 Koishi 事件对象），**已存在即跳过**——真理源只增不改；
   4. 词条头部写入 `Source: raw/sessions/<id>.json` 建立双向可追溯；头部不再渲染 `Metrics:`（规模信息保留在 `store.json.metadata` 与 `log.md`）。
 - **后果**：配置与部署目录解耦，插件运行时目录可预测；词条具备可复核的原始讨论出处；`raw/` 与 `wiki/` 的职责边界与本地 llmwiki 规范完全一致，可被外部 Agent 以同一套联想/检索协议读取。
+
+## ADR-008: 每日「帕秋莉的回想」= 定时 + 确定性聚类 + 单次归约
+- **背景**：Phase 5 需要把流式碎片词条演进为常青词条，但完整 Map-Reduce（先全库扫、再逐组 Reduce）每天要多次唤醒大模型，且候选发现若交给模型会引入不可复核的合并。
+- **决策**：
+  1. 调度只在每日 04:00 按群触发一次；归约窗口为「最近 24h 新词条」，上下文为 30 天内 `tentative|open` 的旧词条；
+  2. 候选簇由纯确定性算法产出（标签 Jaccard ≥ `mergeThreshold`，或标题共享 ≥2 个 2 字词），模型**只能在给定簇内归并**；
+  3. 一次模型调用同时产出当日 `recall` 与簇内 `merges`，减少调用次数；越界 merge 逐条丢弃而不是整轮失败；
+  4. 落盘顺序固定为「归并常青词条 → 源词条 superseded / 索引移除 / 流水 → 回想词条」；模型失败 / JSON 不可解析零写入；
+  5. 幂等键 = 同日同群的 recall 词条 id；日切水位独立落盘，重启补跑、成功封盘、失败 30 分钟退避。
+- **后果**：单群每日至多一次模型调用；合并可复核（源 id 必须在候选簇内）；失败不会留下半成品；代价是跨簇的语义相近碎片当天不会被合并，需等标签/标题信号出现。
+
+## ADR-009: 投递设施统一命名为 `miyako-delivery`
+- **背景**：目标宿主 bren9np 已加载 `@koishijs/plugin-notifier`（Console 通知中心），`ctx.notifier` 被占用；基础设施插件需要独立命名空间。
+- **决策**：
+  1. 包名 `koishi-plugin-miyako-delivery`、插件名 `miyako-delivery`、服务名 `miyako-delivery` 三者统一；
+  2. 所有消费方只读 `ctx['miyako-delivery']`；`patchouli` 的桥接层 `src/plugin/delivery.ts` 对缺失服务降级为频道 `bot.sendMessage`，相册目标返回结构化失败；
+  3. 相册语义唯一实现于 miyako-delivery（`get_qun_album_list` + `upload_image_to_qun_album`），卡片 HTML→PNG 渲染留在调用方，符合「不做渲染 DSL」红线。
+- **后果**：与宿主既有通知服务共存；跨插件契约是结构化类型，不需要运行时互相 import。
+
+## ADR-010: 公开只读面与管理面物理切分
+- **背景**：`/patchouli` 同时承载阅读与调参 / 清空 / 编辑写接口，不能直接暴露给普通群友或外链；群聊里倾倒长文本又会刷屏且易被截断。
+- **决策**：
+  1. 管理面继续留在 `/patchouli`（写操作、监控、调参）；公开面使用独立前缀 `/k`，只有 `GET`，只出 `PublicWikiView`（无 channelId / participants / userId / metadata / 原始聊天），`superseded` 对外不存在；
+  2. 群内 `patchouli.ask` 检索前置、零幻觉，命中优先输出卡片图（`ctx.puppeteer`），否则 1~3 行文本 + `/k/:id`；
+  3. 卡片是自包含 HTML（无脚本 / 无外链），渲染失败返回 `null` 并透明回退文本。
+- **后果**：公开链接可跨 QQ / 微信 / 网页分发；管理写接口不再与阅读面混在同一鉴权语境；代价是合并转发未实施，长词条在无 puppeteer 环境仍走 1800 字文本降级。
+
+## ADR-011: LLM 端点协议做成可插拔 Seam，默认 OpenAI Responses
+- **背景**：原实现把 `POST /chat/completions` 的 URL、`messages` / `max_tokens` / `response_format` 与 `choices[0].message.content` 解析硬编码在 `ModelDispatcher.postCompletion`。OpenAI 已主推 Responses API（`input` / `max_output_tokens` / `text.format` / `output_text`），今后还可能出现新协议；每次换协议都改主链路不可维护。
+- **决策**：
+  1. 抽出 `ModelProtocol` 接口（`url / build / parse / isFormatRejection`），每个协议一个模块，集中注册在 `protocols/index.ts`；
+  2. 默认协议改为 `responses`，`chat-completions` 保留为兼容选项；未知 id 回退 `responses` 并告警；
+  3. `ModelDispatcher` 只保留传输职责：fetch、超时、取消、可重试错误、400 格式降级；请求体与响应解析完全委托协议；
+  3.1 默认 Responses 走 **SSE 流式**（`stream:true`），协议 `read()` 负责事件流解析；公益站按流式与缓存命中判别，非流式长请求有封号风险；
+  3.2 请求携带固定 `prompt_cache_key`，并解析 `cached_tokens` 以确认缓存命中；`store:false` 只关闭留存、不影响前缀缓存；
+  4. ChatLuna 通道不经协议层（由 ChatLuna 适配器决定），插件只做启动校验与日志提示；
+  5. `DispatcherConfig.responseFormat` 语义改为「输出格式」，由协议映射到 `text.format` 或 `response_format`，业务层无需感知协议差异。
+- **后果**：新增协议只需一个模块 + 注册表一行 + 配置枚举；`dispatcher` 的解析分支不再随协议增长；代价是协议模块之间不共享请求字段（由各自模块承担映射），并需要为每个协议维护一份响应解析测试。
+
+## ADR-012: 词条以讨论脉络为主体、结构化栏目降为索引
+- **背景**：旧词条过于碎片化——一句话摘要、一两句背景、矩阵卡片、项目符号与引文之间没有连续叙事，读者无法顺着时间线理解群聊讨论如何展开；回想词条已带 `narrative` / `related` 但管理面板从不渲染，反而被空的「暂无观点矩阵 / 暂无原始引用」大占位块占满。
+- **决策**：
+  1. `WikiEntry.narrative` 升格为双语义主体字段：`debate` 词条为第三人称旁观者语气的讨论脉络（3~5 段、以时间为轴、原话用「」署名嵌入），`recall` 词条保持第一人称回想；Markdown 渲染顺序为脉络先行——`## 讨论脉络`（recall 为 `## 回想`）置于 `## 观点碰撞矩阵` 之前；
+  2. 新增 `glossary` 字段（名词注：群内黑话 / 专有名词的语境释义），沉淀词条与回想 / 归并词条共用同一套归一化（去重、缺字段丢弃、上限 8 条），Markdown 渲染为摘句前的 `## 名词注`；
+  3. 观点矩阵与引文保留在数据与 Markdown（llmwiki 契约要求），但 Web 详情页中矩阵降为默认折叠的 `<details>` 争点对照、空栏目整体隐藏、回想词条永不展示摘句；
+  4. 管理面板详情页重排为「导语 + 起因行 → 讨论脉络/回想 → 相关线索（recall）→ 争点对照（折叠）→ 落点双列 → 名词注 → 摘句」；公开阅读页同步同一顺序；
+  5. 生成预算上调：插件默认 `maxTokens` 3000 → 6000，以容纳 600~1200 字脉络；
+  6. 阅读区视觉收口：相关线索 / 落点 / 名词注统一为无外框、发丝线分隔的扁平结构，附录争点改为固定列宽对照表（# / 立场 / 支持 / 质疑 / 论据 / 反驳）；回想列表使用琥珀 scroll-text 图标，与词条的 green spore 图标区分；正文内联昵称放大到 0.95em。
+- **后果**：输出更长、生成成本上升；旧词条没有 `narrative` 时详情页回退展示 `## 背景` 小节，不丢内容；Markdown 解析方（API 详情、公开视图）同时接受 `## 讨论脉络` 与 `## 回想`。
+- **修订（Phase 14）**：线上词条仍呈发言点名式流水账——脉络 Prompt 改为「按问题如何推进」组织（每段对应论证一步、段首点明争点、每段点名 ≤3 人、禁止逐人罗列、段间因果/转折承接）；新增署名规范（昵称原文不加括号引号，「」只用于逐字原话）与名词注「只依原文含义、禁止外部知识补全、不收通用词」红线；争点对照每条一句 ≤50 字。详情页矩阵与摘句进一步合并为单个「附录」折叠区（无脉络旧词条默认展开）；管理面板拆分「回想」独立页签（`kind` 优先、id 形态回退，归并常青词条留在词条页），正文经 `mentionize` 把群友昵称渲染为内联胶囊；相关线索改为序号行+摘要的整行按钮、超 8 条折叠。
+
+## ADR-014: 以跨时间「主题」替代每日回想
+- **背景**：旧「帕秋莉的回想」每天把当日词条做一次汇总，再按候选簇归并并 superseded 源词条。实际运行后用户指出：这更像日记，而不是最初设想的「全局校准者」——它没有跨时间持续识别同一主题、把新旧词条归入长期主题。
+- **决策**：
+  1. 普通 `debate` 词条只承担时刻沉淀；新增 `kind:'topic'` 作为长期聚合视图，由每日主题校准作业维护；
+  2. 校准只处理尚未进入任何主题时间轴的普通词条，按标签/标题确定性分组（已有主题优先），每组一次模型调用写主题综述与时间轴贡献；已有主题沿用 id 追加，新主题派生稳定 id；
+  3. 不再生成每日 `recall` 词条，**不**把源词条标 superseded、不改写源词条；主题 Markdown 用 `## 主题综述` + `## 时间轴`；
+  4. 聚类采用完全链接并剔除高频通用词，避免「明日方舟」这类通用标签把整个群聊串成巨主题；
+  5. 前端页签「回想」改为「主题」，主题详情使用竖向时间轴；公开页同构。
+- **后果**：旧 recall 词条仅保留兼容读取，不进入主题页；主题数量取决于候选分组的语义一致性，宁可少建也不硬合并；每次校准只处理未归档词条，天然幂等。
+
+## ADR-015: 相册候选走 `ctx.schema.set` + `Schema.dynamic`；知识周报 cron 由上层配置、底层调度
+- **背景**：旧实现把相册候选写死在模块级 `Config`（`bootAlbumOptions()` 读 `process.cwd()` 的缓存）里，运行时再用 `Config.dict.topicDelivery.dict.albums.inner = ...` 就地改写 Schema。schemastery 的 Schema 不可变约定被绕过，且**没有任何事件通知 Console**——`console.services.packages` 只在 `internal/fork` / `hmr/reload` 时重播，因此新建相册后必须重启插件或重开页面才出现在「添加项目」下拉里；缓存路径还绑死 cwd，配置了自定义 `wikiDir` 时启动候选永远为空。此外知识周报的 cron 表达式硬编码在 `scheduleCron('30 4 * * 1')`，宿主无法改期。
+- **决策**：
+  1. 配置项改为 `Schema.array(Schema.dynamic(ALBUM_SCHEMA_KEY))`；`ctx.schema.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(...))` 注入候选（`SchemaService.set` 发 `internal/schema` → Console `SchemaProvider.refresh()` → 向在线页面广播），改名 / 新增相册**无需重启**；
+  2. 探测范围从 `channels` 白名单扩到「白名单 ∪ `get_group_list` 全部群」（上限 40）：相册是投递目标，监听白名单不是它的必要条件；
+  3. 探测结果按群合并旧缓存（本轮为空的群保留旧候选），退群才丢弃；缓存落 `<wikiDir>/.patchouli/albums.json`，apply 先读、ready 后真探测、此后 15 分钟复探；
+  4. union 首位固定空值：Console「添加项目」用第一个 const 当新行默认值，新行必须默认不上传；
+  5. `topicDelivery.cron` 成为知识周报的排程规则（默认 `30 4 * * 1`），`miyako-delivery` 只提供 `scheduleCron(expr, run, { timeZone: 'Asia/Shanghai' })`；表达式无效时不注册并留告警，不静默改期；
+  6. 去重键从「ISO 周」改为**触发分钟桶**：同一分钟内的重载不重复上传，cron 改成每日 / 每月也不会被「本周已跑」误拦。
+- **后果**：表单候选项的唯一来源变成 `ctx.schema`，`Config` 恢复为纯声明；探测对外部 QQ 接口的依赖被限制在 15 分钟一次、7 个群；代价是每 15 分钟一次 `get_qun_album_list` 调用，且 union 长度随群相册总数增长（上限 400）。

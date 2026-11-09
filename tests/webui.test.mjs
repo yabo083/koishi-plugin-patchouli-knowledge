@@ -27,9 +27,11 @@ function inlineScript(html) {
 test('WEBUI-01: HTML 模板渲染与 llmwiki 术语要素检验', () => {
   const html = renderLibraryHtml('/patchouli');
   assert.ok(html.includes('LLMWiki 知识阅读器'), '标题应为 LLMWiki 知识阅读器');
-  assert.ok(html.includes('观点碰撞矩阵'));
+  assert.ok(html.includes('争点对照') && html.includes('讨论脉络'), '详情页必须以讨论脉络为主体、争点对照为索引');
   assert.ok(html.includes('854365377'), '应默认预填内测群号 854365377');
-  assert.equal(countMatches(html, 'class="ptx-tab'), 2, '恰好两个核心页签（词条 / 监控）');
+  assert.equal((html.match(/class="ptx-tab[" ]/g) || []).length, 3, '恰好三个核心页签（词条 / 主题 / 监控）');
+  assert.ok(html.includes('data-stage="topics"') && html.includes('主题'), '第二个核心页签必须是主题');
+  assert.ok(html.includes('跨时间主题聚合'), '主题页签须说明它是跨时间的聚合视图');
   assert.ok(!/fonts\.googleapis/.test(html), '页面不得依赖任何外部字体或资源');
 });
 
@@ -39,7 +41,8 @@ test('WEBUI-03: 阅读器内嵌组件结构与拖拽收回引擎检验', () => {
   assert.ok(dockHtml.includes('ptx-rail'), '应包含左侧细胞膜脊柱 Rail');
   assert.ok(dockHtml.includes('ptx-pill'), '应包含自动收回后的呼吸胶囊徽章');
   assert.ok(dockHtml.includes('ptx-tab'), '页签必须为图标按键');
-  assert.equal(countMatches(dockHtml, 'class="ptx-tab'), 2, '恰好两个核心页签（词条 / 监控）');
+  assert.equal((dockHtml.match(/class="ptx-tab[" ]/g) || []).length, 3, '恰好三个核心页签（词条 / 主题 / 监控）');
+  assert.ok(dockHtml.includes('data-stage="topics"') && dockHtml.includes('主题'), '内嵌组件的第二个页签必须是主题');
   assert.ok(dockHtml.includes('pointerdown'), '应包含自由拖拽引擎');
   assert.ok(dockHtml.includes('function clampPosition'), '应包含视口钳制');
   assert.ok(dockHtml.includes('function floatWindow'), '内嵌组件首次拖拽必须转为浮动层');
@@ -466,7 +469,7 @@ test('WEBUI-20: 底栏双槽位滑入 / 群聊范围持久化 / 设置页视图�
     // 4. 侧栏只剩词条 / 监控两个核心页签，详情页仍完整保留矩阵与引用
     assert.ok(!source.includes('data-stage="matrix"'), `${name}: 侧栏不得再暴露观点碰撞矩阵页签`);
     assert.ok(!source.includes('data-stage="quotes"'), `${name}: 侧栏不得再暴露原始引用页签`);
-    assert.ok(source.includes('观点碰撞矩阵') && source.includes('原始引用'), `${name}: 词条详情页必须继续展示矩阵与引用`);
+    assert.ok(source.includes('争点对照') && source.includes('摘句'), `${name}: 词条详情页必须继续展示争点对照与摘句`);
   }
 
   assert.ok(!CLIENT_SOURCE.includes("key: 'matrix'"), '客户端页签表不得残留 matrix');
@@ -544,5 +547,184 @@ test('WEBUI-22: 拖拽走合成层平移 + 主题原语先于 state 初始化（
     const useAt = source.indexOf('detectHostDark() ?');
     assert.ok(tokenAt > 0 && useAt > 0, `${name}: 必须存在主题令牌与 state 初始化`);
     assert.ok(tokenAt < useAt, `${name}: DARK_TOKENS 必须先于 state 的 detectHostDark() 调用声明`);
+  }
+});
+
+test('WEBUI-23: 相关线索 / 附录 / 名词注无外框发丝线结构，主题时间轴双端同源', () => {
+  const styleSource = fs.readFileSync(new URL('../src/web/organic-style.ts', import.meta.url), 'utf8');
+  const runtimeSource = fs.readFileSync(new URL('../src/web/organic-runtime.ts', import.meta.url), 'utf8');
+  for (const [name, source, scope] of [
+    ['runtime', styleSource, '\\$\\{S\\}'],
+    ['client', CLIENT_SOURCE, '#patchouli-organic-root'],
+  ]) {
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-related \\{[^}]*border-top: 1px solid var\\(--hairline\\)`, 'u'),
+      `${name}: 相关线索必须是无外框的分隔线列表`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-gloss-row \\{[^}]*display: grid`, 'u'),
+      `${name}: 名词注必须使用两列释义网格`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-table \\{[^}]*table-layout: fixed`, 'u'),
+      `${name}: 附录争点必须使用固定列宽的对照表`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-node\\.is-inline \\{[^}]*font-size: 0\\.95em`, 'u'),
+      `${name}: 正文内联昵称必须放大到 0.95em`,
+    );
+    assert.equal(
+      /<ul class="ptx-related"/.test(source),
+      false,
+      `${name}: 相关线索不得再使用 ul/li（会继承宿主的列表卡片样式）`,
+    );
+
+    // 主题时间轴：左侧一条发丝竖线 + 节点圆点，不做卡片堆叠
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-timeline \\{[^}]*list-style: none`, 'u'),
+      `${name}: 时间轴必须是无序号的竖排列表`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-tl::before \\{[^}]*width: 1px[^}]*background: var\\(--hairline-strong\\)`, 'u'),
+      `${name}: 时间轴左栏必须是 1px 发丝竖线`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-tl-dot \\{[^}]*border-radius: 50%[^}]*background: var\\(--bio-cyan\\)`, 'u'),
+      `${name}: 时间轴节点必须是主绿圆点`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-tl-date \\{[^}]*font-family: var\\(--bio-mono\\)`, 'u'),
+      `${name}: 时间轴日期必须走等宽字体`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-tl-title \\{[^}]*font-size: 13px[^}]*font-weight: 600`, 'u'),
+      `${name}: 时间轴标题必须是 13px / 600`,
+    );
+    assert.match(
+      source,
+      new RegExp(`${scope} \\.ptx-tl-note \\{[^}]*font-size: 11\\.5px`, 'u'),
+      `${name}: 时间轴摘要必须是 11.5px 静音小字`,
+    );
+  }
+
+  // 双端结构：主题判定 + 时间轴渲染 + 页签过滤（同一份语义，两处实现）
+  for (const [name, source] of [
+    ['runtime', runtimeSource],
+    ['client', CLIENT_SOURCE],
+  ]) {
+    assert.ok(/key:\s*['"]topics['"]/.test(source), `${name}: 页签表必须以主题取代回想`);
+    assert.equal(/key:\s*['"]recalls['"]/.test(source), false, `${name}: 不得再暴露回想页签`);
+    assert.ok(source.includes('isTopicEntry'), `${name}: 必须提供主题判定助手`);
+    assert.ok(/stage === ['"]topics['"]/.test(source), `${name}: 列表必须按主题页签过滤`);
+    assert.equal(/stage === ['"]recalls['"]/.test(source), false, `${name}: 不得再按回想页签过滤列表`);
+    assert.ok(/class="ptx-timeline"/.test(source), `${name}: 详情必须渲染竖向时间轴容器`);
+    assert.ok(source.includes('ptx-tl-dot') && source.includes('ptx-tl-date'), `${name}: 时间轴须含节点与等宽日期`);
+    assert.ok(source.includes('ptx-tl-title'), `${name}: 时间轴标题须可点击`);
+    assert.match(
+      source,
+      /data-id="(?:'\s*\+\s*esc\(entryId\)|\$\{escapeHtml\(entryId\)\})/,
+      `${name}: 时间轴标题必须携带来源词条 id`,
+    );
+    assert.ok(/section\(['"]时间轴['"]/.test(source) || /Section\(['"]时间轴['"]/.test(source), `${name}: 时间轴小节必须独立成段`);
+    assert.match(source, /isTopic\s*\?\s*['"]主题综述['"]/, `${name}: 主题叙事小节标题必须是「主题综述」`);
+    assert.ok(source.includes('条相关词条'), `${name}: 主题卡须标记相关词条条数`);
+    assert.equal(/ptx-spore-status is-superseded/.test(source), false, `${name}: 主题卡不得展示 superseded 状态`);
+  }
+
+  assert.equal('recalls' in ORGANIC_ICONS, false, '回想图标必须彻底移除');
+});
+
+test('WEBUI-24: 主题校准 / 沉淀下限 / 主题提示词三块设置能力双端同源', () => {
+  const html = renderLibraryHtml('/patchouli');
+  const dock = renderTacticalDockComponent('/patchouli');
+
+  for (const [name, source] of [['客户端组件', CLIENT_SOURCE], ['独立页面', html], ['内嵌组件', dock]]) {
+    // 1. 主题校准：固定时刻开关 + 三个参数 + 只读状态 + 保存动作 + 端点
+    assert.ok(source.includes('主题校准'), `${name}: 设置页必须有「主题校准」区块`);
+    assert.ok(source.includes('data-action="toggle-topic-enabled"'), `${name}: 主题校准必须提供每日开关`);
+    assert.ok(source.includes('固定 04:00'), `${name}: 触发时刻必须固定 04:00`);
+    for (const role of ['topic-lookback', 'topic-threshold', 'topic-min-entries']) {
+      assert.ok(source.includes(`data-role="${role}"`), `${name}: 缺少 ${role} 输入`);
+    }
+    assert.ok(source.includes('data-action="save-topic-settings"'), `${name}: 缺少「保存主题参数」按钮`);
+    assert.ok(source.includes('/api/topics/settings'), `${name}: 主题参数必须走 /api/topics/settings`);
+    assert.ok(/topicDispatch\.provider/.test(source), `${name}: 只读状态须展示 provider`);
+    assert.ok(/topicDispatch\.protocol/.test(source) && /topicDispatch\.model/.test(source), `${name}: 只读状态须展示 protocol / model`);
+    assert.ok(/createdTopicIds/.test(source) && /updatedTopicIds/.test(source) && /assignedEntryIds/.test(source), `${name}: 只读状态须带上轮创建 / 更新 / 归入计数`);
+    assert.ok(/state\.topicSettings/.test(source), `${name}: 必须有 topicSettings 状态位`);
+    assert.ok(/lookbackDays/.test(source) && /mergeThreshold/.test(source) && /minEntries/.test(source), `${name}: 提交体字段名必须与后端契约一致`);
+    assert.ok(source.includes("loadTopicSettings"), `${name}: 进入设置页必须拉取主题参数`);
+    assert.ok(/loadPrompt\(\); loadTopicSettings\(\);/.test(source), `${name}: 进入设置页须同时拉取提示词与主题参数`);
+
+    // 2. 触发器门限新增沉淀下限（6–16），tune 提交 minDiscussionMessages
+    assert.ok(source.includes('data-role="tune-min-messages"'), `${name}: 触发器门限缺少沉淀下限输入`);
+    assert.ok(source.includes('min="6" max="16"'), `${name}: 沉淀下限必须硬限幅 6–16`);
+    assert.ok(/minDiscussionMessages/.test(source), `${name}: 校准提交必须带 minDiscussionMessages`);
+
+    // 3. 主题聚合提示词编辑区
+    assert.ok(source.includes('主题聚合提示词'), `${name}: 设置页必须有主题聚合提示词区块`);
+    assert.ok(source.includes('data-role="topic-system-prompt"'), `${name}: 缺少主题提示词编辑区`);
+    assert.ok(source.includes('ptx-topic-prompt-status'), `${name}: 缺少主题提示词状态行`);
+    assert.ok(source.includes('data-action="save-topic-prompt"') && source.includes('data-action="reset-topic-prompt"'), `${name}: 缺少主题提示词保存 / 恢复默认按钮`);
+    assert.ok(/customTopicPrompt/.test(source), `${name}: 主题提示词必须走 customTopicPrompt 字段`);
+    assert.ok(/topicEffectivePrompt/.test(source) && /topicDefaultPrompt/.test(source) && /isTopicCustom/.test(source), `${name}: 主题提示词必须回填服务端真值`);
+    assert.ok(/topicField\.value = state\.prompt\.data\.topicEffectivePrompt/.test(source), `${name}: syncPromptUI 必须回填主题提示词`);
+    assert.ok(/action === ["']save-topic-prompt["']/.test(source), `${name}: handleAction 必须分派主题提示词保存`);
+    assert.ok(/action === ["']reset-topic-prompt["']/.test(source), `${name}: handleAction 必须分派主题提示词恢复默认`);
+    assert.ok(/action === ["']save-topic-settings["']/.test(source), `${name}: handleAction 必须分派主题参数保存`);
+
+    // 4. 连接凭据不进设置页：只读展示 provider / protocol / model，绝无输入框
+    assert.equal(
+      /data-role="[^"]*(?:provider|apikey|baseurl|model)[^"]*"/i.test(source),
+      false,
+      `${name}: 设置页不得出现 provider / apiKey / baseURL / model 输入`,
+    );
+    assert.equal(/data-role="[^"]*channel[^"]*"/i.test(source) && /data-role="[^"]*api-key/i.test(source), false, `${name}: 不得把凭据输入放进设置页`);
+  }
+
+  // 双端 DOM 名称逐字一致（同一批 data-role / data-action 在两处都出现）
+  for (const token of [
+    'data-action="toggle-topic-enabled"',
+    'data-role="topic-lookback"',
+    'data-role="topic-threshold"',
+    'data-role="topic-min-entries"',
+    'data-role="tune-min-messages"',
+    'data-role="topic-system-prompt"',
+    'data-action="save-topic-settings"',
+    'data-action="save-topic-prompt"',
+    'data-action="reset-topic-prompt"',
+    'ptx-topic-prompt-status',
+  ]) {
+    assert.ok(CLIENT_SOURCE.includes(token), `客户端缺少 ${token}`);
+    assert.ok(html.includes(token) && dock.includes(token), `运行时缺少 ${token}`);
+  }
+});
+
+test('WEBUI-25: 设置页大纲 / 单栏折叠 / 紫色辅助标签 / 表格无底色（双端同源）', () => {
+  const html = renderLibraryHtml('/patchouli');
+  const dock = renderTacticalDockComponent('/patchouli');
+  for (const [name, source] of [['客户端组件', CLIENT_SOURCE], ['独立页面', html], ['内嵌组件', dock]]) {
+    assert.ok(source.includes('ptx-settings-shell'), `${name}: 设置页必须有左栏大纲容器`);
+    assert.ok(source.includes('ptx-settings-outline'), `${name}: 设置页必须有左栏大纲`);
+    assert.ok(source.includes('toggle-section'), `${name}: 每个栏位必须可折叠`);
+    assert.ok(source.includes('jump-section'), `${name}: 大纲必须可快捷跳转`);
+    assert.ok(source.includes('decorateSettings'), `${name}: 大纲与折叠必须由运行时装饰`);
+    assert.ok(source.includes('collapsedSections'), `${name}: 折叠态必须持久化`);
+    assert.ok(source.includes('--bio-violet-strong'), `${name}: 必须定义紫色点睛令牌`);
+    assert.ok(source.includes('--bio-slate'), `${name}: 必须定义青黛灰青令牌`);
+    assert.ok(source.includes('--bio-cyan'), `${name}: 必须定义天水碧令牌`);
+    assert.ok(/ptx-cause-l[^}]*var\(--bio-slate\)/.test(source), `${name}: 起因标签必须回落到青黛灰青`);
+    assert.ok(/ptx-outcome-col\.is-open[^}]*var\(--bio-violet-strong\)/.test(source), `${name}: 仅未决落点保留紫色点睛`);
+    assert.ok(/ptx-table th[^}]*var\(--bio-slate\)/.test(source), `${name}: 表头文字必须使用青黛灰青`);
+    assert.ok(source.includes('background: transparent'), `${name}: 表头 / 行标题不得有底色`);
   }
 });

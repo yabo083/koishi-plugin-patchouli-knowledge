@@ -3,7 +3,21 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
-import { Config, ModelDispatcher, PatchouliKnowledgeSystem, PATCHOULI_SYSTEM_PROMPT, PATCHOULI_SYSTEM_PROMPT_CONCISE, registerWebUi, resolveSystemPrompt, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS, WikiEngine } from '../lib/index.js';
+import {
+  Config,
+  ModelDispatcher,
+  PatchouliKnowledgeSystem,
+  PATCHOULI_SYSTEM_PROMPT,
+  PATCHOULI_SYSTEM_PROMPT_CONCISE,
+  TOPIC_CURATOR_SYSTEM_PROMPT,
+  normalizeTopicSettingsPatch,
+  registerWebUi,
+  resolveSystemPrompt,
+  resolveTopicSystemPrompt,
+  TRAFFIC_CAPACITY,
+  TRAFFIC_SAMPLE_MS,
+  WikiEngine,
+} from '../lib/index.js';
 
 const TEST_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-api-wiki');
 
@@ -175,6 +189,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
 /** 提示词测试用的知识库根目录：自定义提示词必须真实落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`。 */
 const PROMPT_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-prompt-wiki');
 const PROMPT_FILE = path.join(PROMPT_WIKI_DIR, '.patchouli', 'custom-prompt.txt');
+const TOPIC_PROMPT_FILE = path.join(PROMPT_WIKI_DIR, '.patchouli', 'custom-topic-prompt.txt');
 
 /** 提示词路由的宿主：真实可变的 dispatcher 配置对象 + 真实知识库目录。 */
 async function createPromptHost() {
@@ -187,14 +202,22 @@ async function createPromptHost() {
     get: (route, handler) => routes.set(`GET ${route}`, handler),
     post: (route, handler) => routes.set(`POST ${route}`, handler),
   };
+  const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
   const system = {
-    config: { channels: [], dispatcher: dispatcherConfig },
+    config: { channels: [], dispatcher: dispatcherConfig, topics },
     wikiDir: PROMPT_WIKI_DIR,
     localStore: {},
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
+    lastTopicRun: null,
+    getTopicSettings: () => ({ ...topics }),
+    updateTopicSettings: async (patch) => {
+      const normalized = normalizeTopicSettingsPatch(patch);
+      Object.assign(topics, normalized);
+      return { ...topics };
+    },
   };
   registerWebUi({ router }, system, '/patchouli');
-  return { dispatcherConfig, routes };
+  return { dispatcherConfig, routes, system, topics };
 }
 
 function promptCtx(body) {
@@ -257,13 +280,11 @@ test('API-PROMPT-02: POST /api/prompt 落盘 + 热更新，调度器下一轮即
         ok: true,
         status: 200,
         json: async () => ({
-          choices: [
-            {
-              message: {
-                content: JSON.stringify({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.1 }),
-              },
-            },
-          ],
+          id: 'resp_prompt',
+          object: 'response',
+          status: 'completed',
+          output_text: JSON.stringify({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.1 }),
+          usage: { total_tokens: 10 },
         }),
         text: async () => '',
       };
@@ -287,8 +308,8 @@ test('API-PROMPT-02: POST /api/prompt 落盘 + 热更新，调度器下一轮即
   await dispatcher.dispatch(session);
 
   assert.equal(requests.length, 1, '必须真实发起一次模型请求');
-  assert.equal(requests[0].messages[0].role, 'system');
-  assert.equal(requests[0].messages[0].content, saved.body.effectivePrompt, '请求系统消息必须使用热更新后的提示词');
+  assert.equal(requests[0].instructions, saved.body.effectivePrompt, '请求系统指令必须使用热更新后的提示词');
+  assert.equal(requests[0].input[0].role, 'user');
 
   // 一键恢复默认：清空内存、删除落盘文件，并回落到内置提示词
   const restored = promptCtx({ customPrompt: '' });
@@ -305,14 +326,80 @@ test('API-PROMPT-02: POST /api/prompt 落盘 + 热更新，调度器下一轮即
   await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
 });
 
+test('API-PROMPT-04: 两套提示词独立持久化，主题提示词只影响主题聚合', async () => {
+  const { routes, dispatcherConfig, system } = await createPromptHost();
+  const getHandler = routes.get('GET /patchouli/api/prompt');
+  const postHandler = routes.get('POST /patchouli/api/prompt');
+
+  const initial = promptCtx();
+  await getHandler(initial);
+  assert.equal(initial.body.topicDefaultPrompt, TOPIC_CURATOR_SYSTEM_PROMPT);
+  assert.equal(initial.body.topicCustomPrompt, '');
+  assert.equal(initial.body.isTopicCustom, false);
+  assert.equal(initial.body.topicEffectivePrompt, resolveTopicSystemPrompt());
+
+  const topicPrompt = '你是测试用主题聚合提示词，只输出一个 JSON 对象。';
+  const saved = promptCtx({ customTopicPrompt: topicPrompt });
+  await postHandler(saved);
+  assert.equal(saved.body.ok, true);
+  assert.equal(dispatcherConfig.customTopicPrompt, topicPrompt, '主题提示词必须写回实时配置');
+  assert.equal(dispatcherConfig.customSystemPrompt, undefined, '保存主题提示词不得改动词条提示词');
+  assert.equal(saved.body.isTopicCustom, true);
+  assert.ok(saved.body.topicEffectivePrompt.startsWith(topicPrompt));
+  assert.ok(saved.body.topicEffectivePrompt.includes('JSON'), '主题提示词必须自动补齐输出契约');
+  assert.equal(await fs.readFile(TOPIC_PROMPT_FILE, 'utf8'), topicPrompt);
+
+  const restored = promptCtx({ customTopicPrompt: '' });
+  await postHandler(restored);
+  assert.equal(dispatcherConfig.customTopicPrompt, '', '空主题提示词等同恢复默认');
+  assert.equal(await fs.readFile(TOPIC_PROMPT_FILE, 'utf8').catch(() => null), null, '恢复默认必须删除落盘文件');
+  assert.equal(system.config.dispatcher.customTopicPrompt, '');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-TOPIC-01: 主题校准参数读写、夹紧与只读状态', async () => {
+  const { routes, topics } = await createPromptHost();
+  const getHandler = routes.get('GET /patchouli/api/topics/settings');
+  const postHandler = routes.get('POST /patchouli/api/topics/settings');
+
+  const read = promptCtx();
+  await getHandler(read);
+  assert.deepEqual(read.body.settings, topics);
+  assert.equal(read.body.dispatcher.provider, 'standalone');
+  assert.equal(read.body.lastRun, null);
+
+  const write = promptCtx({ hour: 99, minute: -5, lookbackDays: 999, mergeThreshold: 2, minEntries: 0 });
+  await postHandler(write);
+  assert.equal(write.body.ok, true);
+  assert.equal(write.body.settings.hour, 23);
+  assert.equal(write.body.settings.minute, 0);
+  assert.equal(write.body.settings.lookbackDays, 90);
+  assert.equal(write.body.settings.mergeThreshold, 1);
+  assert.equal(write.body.settings.minEntries, 1);
+  assert.equal(topics.hour, 23, '热更新必须写入同一配置对象');
+
+  const unknown = promptCtx({ hour: 6, apiKey: 'leak-attempt' });
+  await postHandler(unknown);
+  assert.equal(unknown.body.settings.hour, 6);
+  assert.equal('apiKey' in unknown.body.settings, false, '面板接口不得接受部署面凭据字段');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
 test('API-PROMPT-03: POST /api/prompt 缺省 customPrompt 等同清空，非法体型被拒绝', async () => {
   const { routes, dispatcherConfig } = await createPromptHost();
   const handler = routes.get('POST /patchouli/api/prompt');
 
-  const presetOnly = promptCtx({});
+  const noFields = promptCtx({});
+  await handler(noFields);
+  assert.equal(noFields.status, 400, '两个提示词字段都缺省时必须拒绝，避免静默清空');
+  assert.equal(noFields.body.ok, false);
+
+  const presetOnly = promptCtx({ customPrompt: '' });
   await handler(presetOnly);
   assert.equal(presetOnly.body.ok, true);
-  assert.equal(dispatcherConfig.customSystemPrompt, '', '未提供 customPrompt 时必须收敛为空串');
+  assert.equal(dispatcherConfig.customSystemPrompt, '', '空白 customPrompt 必须收敛为空串');
   assert.equal(presetOnly.body.effectivePrompt, PATCHOULI_SYSTEM_PROMPT);
 
   const blank = promptCtx({ customPrompt: '  \n\t  ' });
@@ -374,4 +461,48 @@ test('API-PROMPT-04: 服务重启后自动回灌 .patchouli/custom-prompt.txt，
     system.dispose();
     await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
   }
+});
+
+test('API-TOPIC-02: 手动主题校准按白名单群扇出、force 透传并返回逐群结果', async () => {
+  const routes = new Map();
+  const calls = [];
+  const system = {
+    config: { channels: ['g1', 'g2'] },
+    localStore: { listChannels: async () => ['g1', 'g2'] },
+    mediaRegistry: { resolve: () => undefined },
+    runTopics: async (channelId, options) => {
+      calls.push({ channelId, options });
+      return { channelId, dayKey: '2026-11-02', createdTopicIds: [], updatedTopicIds: [], assignedEntryIds: [] };
+    },
+  };
+  registerWebUi(
+    {
+      router: {
+        get: (route, handler) => routes.set(`GET ${route}`, handler),
+        post: (route, handler) => routes.set(`POST ${route}`, handler),
+      },
+    },
+    system,
+    '/patchouli',
+  );
+
+  const handler = routes.get('POST /patchouli/api/topics');
+  assert.equal(typeof handler, 'function');
+  const koa = { request: { body: { force: true } }, query: {}, status: 0, body: null };
+  await handler(koa);
+
+  assert.equal(koa.status, 0, '成功路径不写 status，交由框架默认 200');
+  assert.equal(koa.body.ok, true);
+  assert.equal(koa.body.force, true);
+  assert.deepEqual(koa.body.results.map((item) => item.channelId), ['g1', 'g2']);
+  assert.deepEqual(calls, [
+    { channelId: 'g1', options: { force: true } },
+    { channelId: 'g2', options: { force: true } },
+  ]);
+
+  // 指定单群 + force:false
+  calls.length = 0;
+  const single = { request: { body: { channelId: 'g2', force: false } }, query: {}, status: 0, body: null };
+  await handler(single);
+  assert.deepEqual(calls, [{ channelId: 'g2', options: { force: false } }]);
 });

@@ -22,7 +22,8 @@
 | 本模块负责 | 本模块不负责 |
 | :--- | :--- |
 | Prompt 文本与输出契约 | 讨论是否值得沉淀（触发器判定） |
-| 单次模型的 HTTP 调用、超时、重试、`response_format` 降级 | 定时、队列、并发控制 |
+| 单次模型的 HTTP 调用、超时、重试、格式降级 | 定时、队列、并发控制 |
+| 端点协议映射（Responses / Chat Completions）、请求体与响应解析 | 各业务的 Prompt 内容（由 `prompts.ts` 负责） |
 | 噪声预过滤与会话转写 | 群聊白名单、消息采集、缓存 |
 | JSON / Markdown 解析、字段修补、契约校验 | Markdown 文件落盘、`index.md` / `log.md` 维护 |
 | 参数建议的白名单校验与区间钳制 | 参数是否真正写回触发器（插件决定） |
@@ -33,6 +34,7 @@
 | :--- | :--- |
 | `prompts.ts` | 系统提示矩阵、输出契约、参数白名单、噪声过滤、会话转写、`buildMessages` |
 | `dispatcher.ts` | `ModelDispatcher`、HTTP 传输、JSON/Markdown 解析、`WikiEntry` 构造与校验 |
+| `protocols/` | 可插拔端点协议：`responses.ts`（默认）、`chat-completions.ts`（兼容）、注册表与端点归一化 |
 | `README.md` | 本文件（L2 声明 + L3 时序） |
 
 ---
@@ -47,7 +49,8 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 
 | 成员 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `chatUrl` | `string` | 归一化后的 `{baseURL}/chat/completions` |
+| `chatUrl` | `string` | 当前协议的实际端点（兼容字段名：Responses 为 `/responses`，Chat 为 `/chat/completions`） |
+| `protocolId` | `'responses' \| 'chat-completions'` | 当前生效的端点协议 |
 | `model` | `string` | 模型名（构造期校验非空） |
 | `temperature` | `number` | 已钳制到 `0 ~ 2` |
 | `maxTokens` | `number` | 已钳制到 `128 ~ 32000` |
@@ -79,11 +82,24 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 | `timeoutMs` | `60000` | 单次请求超时 |
 | `maxRetries` | `1` | 网络 / 408 / 409 / 425 / 429 / 5xx 的重试次数 |
 | `retryDelayMs` | `800` | 指数退避基数 |
-| `jsonMode` | `true` | 是否请求 `response_format: { type: 'json_object' }` |
+| `jsonMode` | `true` | 是否请求结构化 JSON 输出（按协议映射到 `text.format` / `response_format`） |
 | `logger` | — | 仅记录降级/重试/节奏观察，**不记录消息正文与密钥** |
 
-### 2.2 `DispatcherResult`
+### 2.2 `invokeRaw(messages, signal?)`
 
+供主题聚合等**非沉淀**场景复用同一条模型通道：
+
+```ts
+const { text, tokensUsed } = await dispatcher.invokeRaw(
+  buildTopicMessages(input, TOPIC_CURATOR_SYSTEM_PROMPT),
+);
+```
+
+- 内部直接复用私有 `complete()`：ChatLuna 通道优先、`auto` 模式下异常回退 standalone、`response_format` 降级与有界重试全部一致；
+- 与 `dispatch()` 的区别只有一条：**不做沉淀输出校验**（不解析 `qualityScore` / `discardReason`，不构造 `WikiEntry`），失败直接向上抛，由调用方决定零写入还是降级；
+- 因此 `invokeRaw` 不得被用来绕过 dispatcher 的沉淀契约写入词条。
+
+### 2.3 `DispatcherResult`
 | 字段 | 语义 |
 | :--- | :--- |
 | `success` | 是否产出有效词条 |
@@ -92,7 +108,7 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 | `parameterFeedback` | 通过白名单与区间校验的参数建议；`enableAutoTuning === false` 时为 `undefined` |
 | `tokensUsed` | 端点返回的 `usage.total_tokens`（若提供） |
 
-### 2.3 导出的纯函数
+### 2.4 导出的纯函数
 
 `prompts.ts`：
 
@@ -119,6 +135,35 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 | `DEFAULT_DISPATCHER_BASE_URL` / `DEFAULT_TEMPERATURE` / `DEFAULT_MAX_TOKENS` / `DEFAULT_TIMEOUT_MS` | 默认常量 |
 
 ---
+
+### 2.5 端点协议 Seam (`protocols/`)
+
+`DispatcherConfig.protocol` 选择协议，默认 `responses`；未知 id 自动回退 `responses` 并告警。
+
+```ts
+interface ModelProtocol {
+  id: 'responses' | 'chat-completions';
+  label: string;
+  url(baseURL: string): string;
+  build(input: ProtocolBuildInput): { url; headers; body };
+  parse(payload: unknown): { text; tokensUsed?; finishReason? };
+  isFormatRejection(detail: string): boolean;
+}
+```
+
+| 协议 | 端点 | 请求形状 | 结构化输出 |
+| :--- | :--- | :--- | :--- |
+| `responses`（默认） | `POST {baseURL}/responses` | `instructions` + `input[]` + `max_output_tokens` + `stream:true` + `store:false` + `prompt_cache_key` | `text.format = {type:'json_schema'\|'json_object'}` |
+| `chat-completions`（兼容） | `POST {baseURL}/chat/completions` | `messages[]` + `max_tokens` | `response_format = {type:'json_schema'\|'json_object'}` |
+
+- Responses 默认 **SSE 流式**：`read()` 按 `content-type: text/event-stream` 分流，累加 `response.output_text.delta`，从 `response.completed` 取 usage 与完整 output；网关忽略 `stream` 返回 JSON 时自动退回普通解析。
+- 缓存：`prompt_cache_key = 'patchouli-knowledge'` 提升同前缀请求的缓存路由命中率；`usage.input_tokens_details.cached_tokens` 解析为 `cachedTokens` 并以 info 日志输出。`store:false` 只关闭响应留存，不影响前缀缓存。
+- 流式失败（`response.failed` / `error` 事件）转 `ProtocolParseError`，不进入重试。
+
+- 传输层（fetch、超时、取消、重试、鉴权头之外的降级）不属于协议；协议模块只做「URL / 请求体 / 响应体」三件事。
+- 新增协议：在 `protocols/types.ts` 扩展 `ProtocolId`，实现 `ModelProtocol`，在 `protocols/index.ts` 的 `MODEL_PROTOCOLS` 登记一行；配置 Schema 的枚举同步加值。
+- 响应解析失败抛 `ProtocolParseError`，调度器转成不可重试的 `ModelResponseError`；400 且 `isFormatRejection` 为真时把输出格式降为 `text` 重试一次。
+- ChatLuna 通道完全绕过协议层：协议配置只对 standalone 生效，插件启动时会打印一行提示并在 ChatLuna 缺失时给出明确告警。
 
 ## 3. L3 调度时序图
 
@@ -204,8 +249,9 @@ flowchart LR
   "shouldDiscard": false,
   "discardReason": "",
   "title": "一句话点明论题",
-  "summary": "一句话沉淀摘要",
-  "background": "触发契机与讨论起点",
+  "summary": "一句话导语（≤60字）：焦点 + 落点",
+  "background": "一句话起因（≤80字）",
+  "narrative": "第三人称讨论脉络，3~5 段，段间空行（词条主体）",
   "status": "tentative",
   "tags": ["中文短语"],
   "participants": ["本场全部有效发言人昵称"],
@@ -220,15 +266,22 @@ flowchart LR
   ],
   "consensus": ["共识"],
   "openQuestions": ["未决问题"],
-  "keyQuotes": [{ "author": "发言人", "quote": "逐字原话", "context": "语境" }],
-  "parameterFeedback": { "burstMultiplier": 3, "quiescenceSeconds": 420 },
-  "cadenceReview": "节奏观察"
+  "glossary": [{ "term": "群内黑话或专有名词", "note": "本场语境含义" }],
+  "keyQuotes": [{ "author": "发言人", "quote": "逐字原话", "context": "语境" }]
 }
 ```
 
-`cadenceReview` 仅用于诊断：写入注入的 `logger.debug`，不进入 `WikiEntry`。
+字段语义：`narrative` 是词条主体（3~5 段、700~1400 字，**按「问题如何推进」组织而非按发言人轮流点名**：每段对应论证一步、段首点明争点，发言人只作论点出处嵌入句中、每段点名不超过 3 人，段间以因果/转折承接；原话用「」逐字嵌入；第三人称旁观者叙述，Markdown 渲染为 `## 讨论脉络`）；`debateMatrix` 降为脉络的结构化索引（「争点对照」），每方 `arguments` / `counterArguments` 各 1~2 条、**每条一句 ≤50 字**；`glossary` 收群内黑话 / 专有名词（0~6 条，**note 只写能从本场消息原文确定的含义，禁止用外部知识补全作品设定/年份/活动名/别称，不收通用词**）；`keyQuotes` 2~4 条，优先未嵌入脉络的原话；**署名规范：提到群友直接写昵称原文，不加「」『』、引号或括号，「」只用于逐字原话**。`narrative` / `debateMatrix` / `consensus` / `openQuestions` 必须互相一致。
 
 ---
+
+### 4.3 主题校准 Prompt
+
+`TOPIC_CURATOR_SYSTEM_PROMPT` / `buildTopicMessages` 是跨时间主题聚合的提示词；主题提示词与沉淀提示词**不共享**：
+
+- 输入：待归入词条摘要、已有主题时间轴、确定性候选分组；
+- 输出：`{ topics[], timeline... }` 单 JSON；`timeline[].entryId` 必须属于给定分组；
+- 主题提示词可通过面板设置页覆盖，保存即热生效。
 
 ## 5. 解析、降级与舍弃
 
@@ -247,7 +300,9 @@ flowchart LR
 | 缺失字段 | 修补策略 |
 | :--- | :--- |
 | `title` | 摘要首句 → 首条非噪声消息前 30 字 → `群聊讨论沉淀 · <date>` |
-| `summary` | 允许为空；但摘要/矩阵/共识/未决/原话**全部为空**时判定舍弃 |
+| `summary` | 允许为空；但摘要/叙事/矩阵/共识/未决/原话**全部为空**时判定舍弃 |
+| `narrative` | 别名 `narrative / 讨论脉络 / 脉络 / 叙述`；`\r\n` 归一、≥3 换行折叠为段落分隔、保留段落空行；上限 4000 字；非空即可独立构成实质内容 |
+| `glossary` | 别名 `glossary / terms / 名词注 / 术语`；仅收 `term+note` 对象（容忍 `词/释义` 键），term ≤24 字、note ≤160 字、按 term 去重、最多 8 条；缺字段条目丢弃 |
 | `background` | 由会话事实生成：日期、频道、触发缘由、消息数、参与者数 |
 | `id` | 清洗模型 id（仅 `a-z0-9-`）；不可用时生成 `<date>-<title 英文词>`，无英文则 `<date>-session-<sessionId>` |
 | `date` | 模型值需通过 `YYYY-MM-DD` 真实日期校验，否则取 `session.endTime` 本地日期 |

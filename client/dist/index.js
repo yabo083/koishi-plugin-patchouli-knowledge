@@ -63,6 +63,7 @@ const MIN_HEIGHT = 360;
 
 const STAGES = [
   { key: 'entries', label: '词条', icon: 'entries', tip: '词条索引' },
+  { key: 'topics', label: '主题', icon: 'topics', tip: '跨时间主题聚合' },
   { key: 'metrics', label: '监控', icon: 'metrics', tip: '实时监控' },
 ];
 
@@ -113,6 +114,8 @@ const ICONS = {
   trash: `<g ${LUCIDE}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></g>`,
   sun: `<g ${LUCIDE}><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></g>`,
   moon: `<g ${LUCIDE}><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></g>`,
+  /* Lucide layers：主题页签——长期聚合视图，与词条页的列表图标明确区分 */
+  topics: `<g ${LUCIDE}><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></g>`,
 };
 
 function organicIcon(name, size = 16) {
@@ -286,8 +289,12 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
 --bg-porcelain: #f7f5f0;
   --bg-membrane: #fffdf9;
   --bio-primary: #0ea44f;
-  --bio-primary-strong: #0a7c3a;
-  --bio-secondary: #0e8f86;
+  --bio-primary-strong: #2a6e3f;
+  --bio-secondary: #108b96;
+  --bio-cyan: #5aa4ae;
+  --bio-slate: #45465e;
+  --bio-violet: #7c3aed;
+  --bio-violet-strong: #5b21b6;
   --bio-enzyme: #b8791e;
   --bio-danger: #c4485c;
   --bio-ink: #1b2620;
@@ -583,6 +590,71 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
     display: flex;
     flex-direction: column;
   }
+  #patchouli-organic-root .ptx-settings-shell {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  #patchouli-organic-root .ptx-settings-outline {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 12px 2px 0;
+    border-right: 1px solid var(--hairline);
+  }
+  #patchouli-organic-root .ptx-outline-h {
+    margin-bottom: 8px;
+    font-family: var(--bio-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--bio-primary-strong);
+  }
+  #patchouli-organic-root .ptx-outline-item {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    color: var(--bio-ink-3);
+    cursor: pointer;
+    transition: color 0.16s var(--ease-organic), background-color 0.16s var(--ease-organic);
+  }
+  #patchouli-organic-root .ptx-outline-item:hover,
+  #patchouli-organic-root .ptx-outline-item:focus-visible {
+    outline: none;
+    color: var(--bio-primary-strong);
+    background: var(--surface-mint);
+  }
+  #patchouli-organic-root .ptx-settings-main { min-width: 0; display: flex; flex-direction: column; }
+  #patchouli-organic-root .ptx-settings-main > .ptx-sec + .ptx-sec { margin-top: 18px; }
+  #patchouli-organic-root .ptx-settings-main > .ptx-sec > .ptx-sec-h { cursor: pointer; user-select: none; }
+  #patchouli-organic-root .ptx-settings-main > .ptx-sec > .ptx-sec-h::before {
+    content: "−";
+    flex: none;
+    width: 14px;
+    font-family: var(--bio-mono);
+    font-size: 13px;
+    line-height: 1;
+    color: var(--bio-primary-strong);
+  }
+  #patchouli-organic-root .ptx-settings-main > .ptx-sec.is-collapsed > .ptx-sec-h::before { content: "+"; }
+  #patchouli-organic-root .ptx-settings-main > .ptx-sec.is-collapsed > :not(.ptx-sec-h) { display: none; }
+  #patchouli-organic-root .ptx-window.is-narrow .ptx-settings-shell { grid-template-columns: 1fr; gap: 0; }
+  #patchouli-organic-root .ptx-window.is-narrow .ptx-settings-outline { position: static; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--hairline); padding: 0 0 10px; margin-bottom: 16px; }
+  #patchouli-organic-root .ptx-window.is-narrow .ptx-outline-h { width: 100%; margin: 0 0 4px; }
   #patchouli-organic-root .ptx-settings-row {
     display: flex;
     align-items: center;
@@ -616,6 +688,9 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
   }
 
   #patchouli-organic-root .ptx-input.ptx-settings-num { width: 84px; height: 30px; padding: 0 9px; font-size: 12.5px; text-align: right; }
+
+  #patchouli-organic-root .ptx-settings-inline { display: inline-flex; align-items: center; gap: 6px; }
+  #patchouli-organic-root .ptx-settings-sep { font-size: 12.5px; color: var(--bio-ink-4); }
 
   #patchouli-organic-root .ptx-settings-note {
     margin-top: 10px;
@@ -1217,6 +1292,13 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
     border: 1px solid rgba(14, 164, 79, 0.16);
   }
 
+  /* 主题：长期聚合视图，深海青层叠图标 */
+  #patchouli-organic-root .ptx-spore-glyph.is-topic {
+    color: var(--bio-secondary);
+    background: rgba(14, 143, 134, 0.1);
+    border-color: rgba(14, 143, 134, 0.22);
+  }
+
   #patchouli-organic-root .ptx-spore-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   #patchouli-organic-root .ptx-spore-top { display: flex; align-items: center; gap: 7px; }
   #patchouli-organic-root .ptx-spore-date { font-family: var(--bio-mono); font-size: 10.5px; letter-spacing: 0.02em; color: var(--bio-ink-4); }
@@ -1230,8 +1312,10 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
   }
   #patchouli-organic-root .ptx-spore-status.is-verified { color: var(--bio-primary-strong); }
   #patchouli-organic-root .ptx-spore-status.is-tentative { color: var(--bio-enzyme); }
-  #patchouli-organic-root .ptx-spore-status.is-open { color: var(--bio-ink-3); }
+  #patchouli-organic-root .ptx-spore-status.is-open { color: var(--bio-violet); }
   #patchouli-organic-root .ptx-spore-status.is-unknown { color: var(--bio-ink-4); }
+  /* 主题卡的状态位报「N 条相关词条」：主题永远是跨时间聚合的待定视图 */
+  #patchouli-organic-root .ptx-spore-status.is-topic { color: var(--bio-secondary); }
   #patchouli-organic-root .ptx-spore-title {
     font-size: 14.5px;
     font-weight: 600;
@@ -1470,6 +1554,62 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
   }
   #patchouli-organic-root .ptx-quote-t { font-size: 13.5px; line-height: 1.75; color: var(--bio-ink); text-shadow: none; }
   #patchouli-organic-root .ptx-quote-a { margin-top: 5px; font-family: var(--bio-mono); font-size: 10.5px; letter-spacing: 0.01em; color: rgba(138, 91, 22, 0.9); }
+
+  /* 导语与起因行 */
+  #patchouli-organic-root .ptx-lead { max-width: 72ch; font-size: 14.5px; line-height: 1.75; color: var(--bio-ink); border-left: 2px solid rgba(14, 164, 79, 0.45); padding-left: 12px; text-shadow: none; }
+  #patchouli-organic-root .ptx-cause { margin-top: 7px; max-width: 72ch; font-size: 12.5px; line-height: 1.65; color: var(--bio-ink-3); text-shadow: none; }
+  #patchouli-organic-root .ptx-cause-l { font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.02em; color: var(--bio-slate); margin-right: 6px; }
+
+  /* 讨论脉络 / 主题综述：词条主体的连续叙事 */
+  #patchouli-organic-root .ptx-narrative { max-width: 68ch; }
+  #patchouli-organic-root .ptx-narrative p { margin: 0 0 12px; font-size: 14px; line-height: 1.85; color: var(--bio-ink-2); text-shadow: none; }
+  #patchouli-organic-root .ptx-narrative p:last-child { margin-bottom: 0; }
+  #patchouli-organic-root .ptx-quote-span { color: var(--bio-primary-strong); background: rgba(14, 143, 134, 0.08); border-radius: 3px; padding: 0 2px; }
+
+  /* 正文内联昵称胶囊：与「…」原话高亮（无边框）在视觉上区分 */
+  #patchouli-organic-root .ptx-node.is-inline { display: inline; padding: 0 5px; margin: 0 1px; font-size: 0.84em; line-height: inherit; vertical-align: baseline; white-space: nowrap; box-decoration-break: clone; }
+
+  /* 相关线索：序号 + 标题 + 一行摘要（+ 箭头 / 未入索引旗标） */
+  #patchouli-organic-root .ptx-related { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; max-width: 72ch; }
+  #patchouli-organic-root .ptx-link { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; width: 100%; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--r-ctl); background: none; font: inherit; text-align: left; color: inherit; cursor: pointer; transition: background-color 0.16s var(--ease-organic), border-color 0.16s var(--ease-organic); }
+  #patchouli-organic-root button.ptx-link:hover, #patchouli-organic-root button.ptx-link:focus-visible { background: var(--surface-mint); border-color: rgba(14, 164, 79, 0.18); outline: none; }
+  #patchouli-organic-root button.ptx-link:hover .ptx-link-title, #patchouli-organic-root button.ptx-link:focus-visible .ptx-link-title { color: var(--bio-primary-strong); }
+  #patchouli-organic-root button.ptx-link:hover .ptx-link-go, #patchouli-organic-root button.ptx-link:focus-visible .ptx-link-go { color: var(--bio-primary); transform: translateX(2px); }
+  #patchouli-organic-root .ptx-link-no { font-family: var(--bio-mono); font-size: 10.5px; color: var(--bio-ink-4); font-variant-numeric: tabular-nums; }
+  #patchouli-organic-root .ptx-link-main { display: grid; gap: 1px; min-width: 0; }
+  #patchouli-organic-root .ptx-link-title { font-size: 13.5px; font-weight: 600; color: var(--bio-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #patchouli-organic-root .ptx-link-sum { display: block; font-size: 12px; line-height: 1.55; color: var(--bio-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #patchouli-organic-root .ptx-link-go { color: var(--ctl-ink-weak); transition: color 0.16s var(--ease-organic), transform 0.16s var(--ease-organic); }
+  #patchouli-organic-root .ptx-link.is-missing { cursor: default; opacity: 0.62; }
+  #patchouli-organic-root .ptx-link.is-missing .ptx-link-title { font-weight: 500; color: var(--bio-ink-3); }
+  #patchouli-organic-root .ptx-link-flag { font-family: var(--bio-mono); font-size: 10px; padding: 0 6px; border: 1px solid var(--hairline); border-radius: var(--r-tag); color: var(--bio-ink-4); }
+
+  /* 「其余 N 条」折叠：安静的小字 summary */
+  #patchouli-organic-root .ptx-related-more { margin-top: 2px; }
+  #patchouli-organic-root .ptx-related-more > summary { cursor: pointer; padding: 6px 10px; font-family: var(--bio-mono); font-size: 11px; color: var(--bio-ink-3); list-style: none; }
+  #patchouli-organic-root .ptx-related-more > summary::-webkit-details-marker { display: none; }
+  #patchouli-organic-root .ptx-related-more > summary::after { content: "＋"; float: right; color: var(--bio-ink-4); }
+  #patchouli-organic-root .ptx-related-more[open] > summary::after { content: "－"; }
+
+  /* 附录：争点对照 + 摘句收进默认折叠的结构化索引 */
+  #patchouli-organic-root .ptx-appendix { border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); }
+  #patchouli-organic-root .ptx-appendix > summary { cursor: pointer; padding: 9px 12px; font-size: 12px; font-weight: 650; letter-spacing: 0.02em; color: var(--bio-primary-strong); list-style: none; }
+  #patchouli-organic-root .ptx-appendix > summary::-webkit-details-marker { display: none; }
+  #patchouli-organic-root .ptx-appendix > summary::after { content: "＋"; float: right; color: var(--bio-ink-4); }
+  #patchouli-organic-root .ptx-appendix[open] > summary::after { content: "－"; }
+  #patchouli-organic-root .ptx-appendix .ptx-points, #patchouli-organic-root .ptx-appendix .ptx-quotes { padding: 0 12px 12px; }
+  #patchouli-organic-root .ptx-app-h { padding: 0 12px 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; color: var(--bio-secondary); }
+
+  /* 落点：已收敛 / 仍悬而未决 双列 */
+  #patchouli-organic-root .ptx-outcome { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  #patchouli-organic-root .ptx-outcome-col { padding: 10px 12px; border-radius: var(--r-card); background: var(--surface); border: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-outcome-l { display: block; margin-bottom: 6px; font-size: 11.5px; font-weight: 650; color: var(--bio-ink-3); }
+
+  /* 名词注：紧凑释义表 */
+  #patchouli-organic-root .ptx-gloss { max-width: 72ch; margin: 0; }
+  #patchouli-organic-root .ptx-gloss-row { display: flex; gap: 10px; font-size: 13px; line-height: 1.7; margin-bottom: 4px; }
+  #patchouli-organic-root .ptx-gloss-row dt { flex: 0 0 auto; font-weight: 650; color: var(--bio-ink); }
+  #patchouli-organic-root .ptx-gloss-row dd { margin: 0; color: var(--bio-ink-2); text-shadow: none; }
 
   /* ================= 监控 ================= */
   #patchouli-organic-root .ptx-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -2238,6 +2378,10 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
     --bio-primary: #10b981;
     --bio-primary-strong: #34d399;
     --bio-secondary: #2dd4bf;
+    --bio-cyan: #5eead4;
+    --bio-slate: #9499b0;
+    --bio-violet: #a78bfa;
+    --bio-violet-strong: #c4b5fd;
     --bio-enzyme: #e3b781;
     --bio-danger: #f08c9c;
     --bio-ink: #f3f4f6;
@@ -2305,6 +2449,162 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
   #patchouli-organic-root.is-dark .ptx-theme .ptx-ico-sun { display: block; }
   #patchouli-organic-root.is-dark .ptx-theme .ptx-ico-moon { display: none; }
 
+
+  /* ===== 阅读区重整：相关线索 / 附录 / 名词注 / 内联昵称 ===== */
+  #patchouli-organic-root .ptx-node.is-inline { font-size: 0.92em; line-height: 1.5; padding: 0 6px; margin: 0 2px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+
+  #patchouli-organic-root .ptx-related { display: flex; flex-direction: column; gap: 0; max-width: 72ch; margin: 0; padding: 0; border-top: 1px solid var(--hairline); background: transparent; }
+  #patchouli-organic-root .ptx-link { -webkit-appearance: none; appearance: none; display: grid; grid-template-columns: 22px minmax(0, 1fr) 14px; align-items: start; column-gap: 10px; width: 100%; margin: 0; padding: 9px 6px 9px 2px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; font: inherit; text-align: left; color: inherit; cursor: pointer; transition: background-color 0.16s var(--ease-organic); }
+  #patchouli-organic-root .ptx-link:last-child { border-bottom: 0; }
+  #patchouli-organic-root button.ptx-link:hover, #patchouli-organic-root button.ptx-link:focus-visible { background: var(--surface-mint); border-radius: 6px; outline: none; }
+  #patchouli-organic-root button.ptx-link:hover .ptx-link-title, #patchouli-organic-root button.ptx-link:focus-visible .ptx-link-title { color: var(--bio-primary-strong); }
+  #patchouli-organic-root button.ptx-link:hover .ptx-link-go, #patchouli-organic-root button.ptx-link:focus-visible .ptx-link-go { color: var(--bio-primary); opacity: 1; transform: translateX(2px); }
+  #patchouli-organic-root .ptx-link-no { padding-top: 1px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.04em; color: var(--bio-primary-strong); font-variant-numeric: tabular-nums; }
+  #patchouli-organic-root .ptx-link-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  #patchouli-organic-root .ptx-link-title { font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--bio-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #patchouli-organic-root .ptx-link-sum { font-size: 11.5px; line-height: 1.55; color: var(--bio-ink-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #patchouli-organic-root .ptx-link-go { align-self: center; color: var(--bio-ink-4); opacity: 0.5; transition: color 0.16s var(--ease-organic), opacity 0.16s var(--ease-organic), transform 0.16s var(--ease-organic); }
+  #patchouli-organic-root .ptx-link.is-missing { grid-template-columns: 22px minmax(0, 1fr) auto; cursor: default; opacity: 0.55; }
+  #patchouli-organic-root .ptx-link.is-missing .ptx-link-title { font-weight: 500; color: var(--bio-ink-3); }
+  #patchouli-organic-root .ptx-link-flag { align-self: center; margin-left: 6px; padding: 0 5px; border: 1px solid var(--hairline); border-radius: var(--r-tag); font-family: var(--bio-mono); font-size: 10px; color: var(--bio-ink-4); white-space: nowrap; }
+  #patchouli-organic-root .ptx-related-more { margin-top: 0; border-top: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-related-more > summary { display: flex; align-items: center; gap: 8px; padding: 9px 6px 9px 2px; font-family: var(--bio-mono); font-size: 11px; color: var(--bio-ink-3); list-style: none; cursor: pointer; }
+  #patchouli-organic-root .ptx-related-more > summary::-webkit-details-marker { display: none; }
+  #patchouli-organic-root .ptx-related-more > summary::after { content: "＋"; margin-left: auto; color: var(--bio-ink-4); }
+  #patchouli-organic-root .ptx-related-more[open] > summary::after { content: "－"; }
+  #patchouli-organic-root .ptx-related-more > .ptx-related { border-top: 0; }
+
+  /* 主题时间轴：左侧一条发丝竖线 + 节点圆点；等宽日期、13px/600 可点击标题、一句贡献。
+     延续相关线索的安静分隔语法，不做卡片堆叠。 */
+  #patchouli-organic-root .ptx-timeline { list-style: none; margin: 0; padding: 0; max-width: 72ch; }
+  #patchouli-organic-root .ptx-tl { position: relative; padding: 0 0 15px 20px; }
+  #patchouli-organic-root .ptx-tl:last-child { padding-bottom: 0; }
+  #patchouli-organic-root .ptx-tl::before { content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 1px; background: var(--hairline-strong); }
+  #patchouli-organic-root .ptx-tl:last-child::before { bottom: auto; height: 12px; }
+  #patchouli-organic-root .ptx-tl-dot { position: absolute; left: 0; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--bio-cyan); box-shadow: 0 0 0 2px var(--bg-membrane); }
+  #patchouli-organic-root .ptx-tl-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  #patchouli-organic-root .ptx-tl-date { font-family: var(--bio-mono); font-size: 10.5px; line-height: 1.4; letter-spacing: 0.02em; color: var(--bio-ink-4); font-variant-numeric: tabular-nums; }
+  #patchouli-organic-root .ptx-tl-title { -webkit-appearance: none; appearance: none; display: inline; align-self: flex-start; max-width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font: inherit; font-size: 13px; line-height: 1.5; font-weight: 600; color: var(--bio-ink); text-align: left; cursor: pointer; transition: color 0.16s var(--ease-organic); }
+  #patchouli-organic-root button.ptx-tl-title:hover, #patchouli-organic-root button.ptx-tl-title:focus-visible { color: var(--bio-primary-strong); outline: none; }
+  #patchouli-organic-root span.ptx-tl-title { cursor: default; color: var(--bio-ink-2); font-weight: 500; }
+  #patchouli-organic-root .ptx-tl-note { margin: 2px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--bio-ink-4); text-shadow: none; }
+
+  #patchouli-organic-root .ptx-appendix { margin-top: 18px; border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; }
+  #patchouli-organic-root .ptx-appendix > summary { display: flex; align-items: center; gap: 8px; padding: 11px 2px; font-family: var(--bio-mono); font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em; color: var(--bio-primary-strong); list-style: none; cursor: pointer; }
+  #patchouli-organic-root .ptx-appendix > summary::-webkit-details-marker { display: none; }
+  #patchouli-organic-root .ptx-appendix > summary::after { content: "＋"; margin-left: auto; font-family: var(--bio-ui); font-size: 13px; color: var(--bio-ink-4); }
+  #patchouli-organic-root .ptx-appendix[open] > summary::after { content: "－"; }
+  #patchouli-organic-root .ptx-appendix .ptx-points, #patchouli-organic-root .ptx-appendix .ptx-quotes { padding: 0; }
+  #patchouli-organic-root .ptx-app-h { margin: 18px 0 2px; padding-top: 12px; border-top: 1px solid var(--hairline); font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--bio-secondary); }
+
+  #patchouli-organic-root .ptx-points { counter-reset: point; display: block; }
+  #patchouli-organic-root .ptx-point { counter-increment: point; position: relative; display: flex; flex-direction: column; gap: 6px; padding: 12px 0 12px 30px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; box-shadow: none; }
+  #patchouli-organic-root .ptx-point:last-child { border-bottom: 0; }
+  #patchouli-organic-root .ptx-point::before { content: counter(point, decimal-leading-zero); position: absolute; left: 0; top: 14px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.03em; color: var(--bio-primary-strong); }
+  #patchouli-organic-root .ptx-point-view { font-size: 13.5px; font-weight: 650; line-height: 1.55; color: var(--bio-ink); }
+  #patchouli-organic-root .ptx-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  #patchouli-organic-root .ptx-voice-l { min-width: 24px; font-family: var(--bio-mono); font-size: 9.5px; letter-spacing: 0.06em; color: var(--bio-ink-4); }
+  #patchouli-organic-root .ptx-voice.is-support .ptx-voice-l { color: rgba(10, 124, 58, 0.8); }
+  #patchouli-organic-root .ptx-voice.is-dissent .ptx-voice-l { color: rgba(138, 91, 22, 0.85); }
+  #patchouli-organic-root .ptx-point-line { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; font-size: 12.5px; line-height: 1.7; color: var(--bio-ink-2); text-shadow: none; }
+  #patchouli-organic-root .ptx-point-line b { margin: 0; padding-top: 2px; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em; color: var(--bio-ink-4); }
+
+  #patchouli-organic-root .ptx-quotes { display: block; }
+  /* 教科书式引诗：去掉竖线，整段居中，以留白与引号承担引用层级 */
+  #patchouli-organic-root .ptx-quote { padding: 10px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; text-align: center; }
+
+  #patchouli-organic-root .ptx-quote-t { font-size: 13px; line-height: 1.8; color: var(--bio-ink-2); text-align: center; }
+  #patchouli-organic-root .ptx-quote-a { margin-top: 8px; font-family: var(--bio-mono); font-size: 10.5px; color: rgba(138, 91, 22, 0.9); text-align: center; }
+
+  #patchouli-organic-root .ptx-gloss { max-width: 72ch; margin: 0; padding: 0; }
+  #patchouli-organic-root .ptx-gloss-row { display: grid; grid-template-columns: minmax(64px, 104px) minmax(0, 1fr); align-items: start; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--hairline); font-size: 13px; line-height: 1.7; }
+  #patchouli-organic-root .ptx-gloss-row:first-child { border-top: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-gloss-row dt { margin: 0; font-size: 12.5px; font-weight: 650; color: var(--bio-primary-strong); }
+  #patchouli-organic-root .ptx-gloss-row dd { margin: 0; color: var(--bio-ink-2); text-shadow: none; }
+  #patchouli-organic-root .ptx-window.is-narrow .ptx-gloss-row { grid-template-columns: 1fr; gap: 2px; }
+
+
+  /* 最终一致性：内联昵称略放大；落点改为无卡片的双栏发丝线结构 */
+  #patchouli-organic-root .ptx-node.is-inline { font-size: 0.95em; padding: 0 7px; line-height: 1.5; }
+  #patchouli-organic-root .ptx-outcome { gap: 24px; padding-top: 2px; }
+  #patchouli-organic-root .ptx-outcome-col { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  #patchouli-organic-root .ptx-outcome-l { margin-bottom: 6px; font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.06em; color: var(--bio-ink-3); }
+  #patchouli-organic-root .ptx-outcome-col.is-consensus .ptx-outcome-l { color: var(--bio-primary-strong); }
+  #patchouli-organic-root .ptx-outcome-col.is-open .ptx-outcome-l { color: var(--bio-violet-strong); }
+
+  /* 争点对照：真正的表格，便于横向对照；表头固定、单元格自动换行 */
+  #patchouli-organic-root .ptx-table-wrap { width: 100%; overflow-x: auto; }
+  #patchouli-organic-root .ptx-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; line-height: 1.65; }
+  #patchouli-organic-root .ptx-table th { padding: 7px 8px; text-align: left; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; color: var(--bio-slate); border-bottom: 1px solid var(--hairline-strong); white-space: nowrap; }
+  #patchouli-organic-root .ptx-table td { padding: 10px 8px; vertical-align: top; border-bottom: 1px solid var(--hairline); color: var(--bio-ink-2); overflow-wrap: anywhere; }
+  #patchouli-organic-root .ptx-table tbody tr:last-child td { border-bottom: 0; }
+  #patchouli-organic-root .ptx-table th:nth-child(1) { width: 26px; }
+  #patchouli-organic-root .ptx-table th:nth-child(2) { width: 24%; }
+  #patchouli-organic-root .ptx-table th:nth-child(3), #patchouli-organic-root .ptx-table th:nth-child(4) { width: 16%; }
+  #patchouli-organic-root .ptx-table th:nth-child(5), #patchouli-organic-root .ptx-table th:nth-child(6) { width: 21%; }
+  #patchouli-organic-root .ptx-table td:nth-child(1) { padding-left: 0; }
+  #patchouli-organic-root .ptx-table td:nth-child(6) { padding-right: 0; }
+  #patchouli-organic-root .ptx-td-no { font-family: var(--bio-mono); font-size: 10px; letter-spacing: 0.03em; color: var(--bio-primary-strong); font-variant-numeric: tabular-nums; }
+  #patchouli-organic-root .ptx-td-view { font-weight: 600; color: var(--bio-ink); }
+  #patchouli-organic-root .ptx-td-side .ptx-node { display: inline-flex; margin: 0 4px 4px 0; padding: 0 6px; font-size: 10.5px; line-height: 1.6; }
+  #patchouli-organic-root .ptx-td-body { font-size: 11.5px; line-height: 1.7; }
+  #patchouli-organic-root .ptx-td-empty { color: var(--bio-ink-4); }
+
+  /* 对照表转置：属性竖排、观点横排；只保留表头一条横线 */
+  #patchouli-organic-root .ptx-table.ptx-compare thead th { padding: 8px 10px; border-bottom: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-table.ptx-compare thead th:first-child { width: 64px; padding-left: 0; }
+  #patchouli-organic-root .ptx-table.ptx-compare thead th:not(:first-child) { width: auto; }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody th { width: 64px; padding: 11px 8px; text-align: center; vertical-align: top; font-family: var(--bio-mono); font-size: 9.5px; font-weight: 600; letter-spacing: 0.06em; color: var(--bio-ink-3); border: 0; }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody td { padding: 11px 10px; vertical-align: top; border: 0; color: var(--bio-ink-2); }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody tr:first-child td, #patchouli-organic-root .ptx-table.ptx-compare tbody tr:first-child th { padding-top: 12px; }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody tr:last-child td, #patchouli-organic-root .ptx-table.ptx-compare tbody tr:last-child th { padding-bottom: 16px; }
+  #patchouli-organic-root .ptx-table.ptx-compare .ptx-td-view { font-size: 12.5px; line-height: 1.6; }
+  #patchouli-organic-root .ptx-table.ptx-compare .ptx-td-body { font-size: 11.5px; line-height: 1.7; }
+
+  /* 横线收敛：列表、名词注、摘句、附录小标题不再逐行画线 */
+  #patchouli-organic-root .ptx-link { padding: 10px 8px; border-bottom: 0; border-radius: 6px; }
+  #patchouli-organic-root .ptx-related-more { border-top: 0; }
+  #patchouli-organic-root .ptx-gloss-row { padding: 9px 0; border-top: 0 !important; border-bottom: 0; }
+  #patchouli-organic-root .ptx-quote { border-bottom: 0; }
+  #patchouli-organic-root .ptx-app-h { margin: 16px 0 4px; padding-top: 0; border-top: 0; }
+
+  /* 正文占满版心并水平居中；段落首行缩进两字 */
+  #patchouli-organic-root .ptx-lead, #patchouli-organic-root .ptx-cause, #patchouli-organic-root .ptx-narrative, #patchouli-organic-root .ptx-gloss, #patchouli-organic-root .ptx-related, #patchouli-organic-root .ptx-outcome { width: 100%; max-width: none; margin-left: 0; margin-right: 0; }
+  #patchouli-organic-root .ptx-narrative p { text-indent: 2em; }
+
+  /* 附录小标题不再单独画线；只保留附录顶线与表头线 */
+  #patchouli-organic-root .ptx-app-h { border: 0 !important; }
+  #patchouli-organic-root .ptx-quotes { border-top: 0 !important; }
+
+  /* 争点对照：轻量网格边框 + 全部左对齐（内容不再居中） */
+  #patchouli-organic-root .ptx-table.ptx-compare {
+    border: 1px solid var(--hairline);
+    border-collapse: separate;
+    border-spacing: 0;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--surface);
+    text-align: left;
+  }
+  #patchouli-organic-root .ptx-table.ptx-compare th,
+  #patchouli-organic-root .ptx-table.ptx-compare td { text-align: left; }
+  #patchouli-organic-root .ptx-table.ptx-compare thead th {
+    background: transparent;
+    border-bottom: 1px solid var(--hairline-strong);
+  }
+  #patchouli-organic-root .ptx-table.ptx-compare thead th + th { border-left: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody th {
+    background: transparent;
+    border-right: 1px solid var(--hairline);
+  }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody td + td { border-left: 1px solid var(--hairline); }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody tr:not(:last-child) > th,
+  #patchouli-organic-root .ptx-table.ptx-compare tbody tr:not(:last-child) > td { border-bottom: 1px solid var(--hairline); }
+
+  /* 表头与行首属性标签居中，内容左对齐 */
+  #patchouli-organic-root .ptx-table.ptx-compare thead th,
+  #patchouli-organic-root .ptx-table.ptx-compare tbody th { text-align: center; }
+  #patchouli-organic-root .ptx-table.ptx-compare tbody td { text-align: left; }
   @media (max-width: 780px) {
     #patchouli-organic-root .ptx-window { width: calc(100vw - 24px); height: calc(100vh - 48px); }
   }
@@ -2342,6 +2642,7 @@ function defaultSettings() {
     autoDock: true,
     tickerCount: TICKER_COUNT_DEFAULT,
     tickerInterval: TICKER_INTERVAL_DEFAULT,
+    collapsedSections: {},
   };
 }
 
@@ -2356,6 +2657,11 @@ function loadSettings() {
   if (typeof parsed.autoDock === 'boolean') out.autoDock = parsed.autoDock;
   out.tickerCount = clampInt(parsed.tickerCount, TICKER_COUNT_MIN, TICKER_COUNT_MAX, out.tickerCount);
   out.tickerInterval = clampInt(parsed.tickerInterval, TICKER_INTERVAL_MIN, TICKER_INTERVAL_MAX, out.tickerInterval);
+  if (parsed.collapsedSections && typeof parsed.collapsedSections === 'object') {
+    for (const [key, value] of Object.entries(parsed.collapsedSections)) {
+      if (value === true) out.collapsedSections[String(key)] = true;
+    }
+  }
   return out;
 }
 
@@ -2365,6 +2671,7 @@ function saveSettings() {
       autoDock: state.settings.autoDock,
       tickerCount: state.settings.tickerCount,
       tickerInterval: state.settings.tickerInterval,
+      collapsedSections: state.settings.collapsedSections,
     }));
   } catch (err) { /* 隐私模式或配额异常时静默降级：仅本次会话生效 */ }
 }
@@ -2530,6 +2837,8 @@ const state = {
   settings: loadSettings(),
   theme: detectHostDark() ? 'dark' : 'light',
   stage: 'entries',
+  /* 进入正文时记住来源列表页签：返回键与页签高亮都回到它 */
+  listStage: 'entries',
   viewMode: readStoredViewMode(),
   entries: [],
   entriesLoaded: false,
@@ -2558,8 +2867,13 @@ const state = {
   editingEntryId: null,
   deleteArmed: false,
   clearArmed: false,
+  /* <details> 开合态记忆（key → true/false）：render() 会整页重写 innerHTML，
+     用户开过 / 关过的折叠区（附录、其余线索）不能弹回默认态；缺省值由渲染处给出 */
+  folds: {},
   /* 系统提示词：服务端真值，进入设置页时拉取；data 为 null 表示尚未读取 */
   prompt: { data: null, error: '' },
+  /* 主题校准参数：与提示词同属服务端真值，进入设置页时一并拉取 */
+  topicSettings: { data: null, error: '' },
 };
 
 let rootEl = null;
@@ -2651,11 +2965,44 @@ function renderSpeakers(list) {
     list.map((name) => nodeTag(name)).join('') + '</div>';
 }
 
-function renderStrip() {
+/* 主题判定：主题是跨时间的长期聚合视图，单独成页；
+   早期主题词条可能还没有 kind 字段，此时以 timeline 非空兜底。 */
+function isTopicEntry(entry) {
+  if (!entry) return false;
+  if (entry.kind === 'topic') return true;
+  if (entry.kind === 'debate') return false;
+  return Array.isArray(entry.timeline) && entry.timeline.length > 0;
+}
+
+/* 当前列表页签下的可见词条（state.entries 恒为全量，过滤只发生在渲染） */
+function listEntries() {
+  const wantTopic = state.stage === 'topics';
+  return state.entries.filter((entry) => entry && isTopicEntry(entry) === wantTopic);
+}
+
+/* 主题时间轴的日期覆盖范围：取首尾两条来源日期（后端按 date 升序）；
+   没有时间线时回退词条自身日期，绝不显示空占位。 */
+function topicRange(entry) {
+  const items = Array.isArray(entry.timeline) ? entry.timeline : [];
+  const dates = items.map((item) => String((item && item.date) || '').trim()).filter(Boolean);
+  if (!dates.length) return String(entry.date || '--');
+  const first = dates[0];
+  const last = dates[dates.length - 1];
+  return first === last ? first : `${first} → ${last}`;
+}
+
+/* <details> 开合态：state.folds 只记用户碰过的键，未碰过的按 defaultOpen 渲染。 */
+function foldOpen(key, defaultOpen) {
+  return Object.prototype.hasOwnProperty.call(state.folds, key)
+    ? state.folds[key] === true
+    : defaultOpen === true;
+}
+
+function renderStrip(list) {
   const channels = new Set();
   const nodes = [];
   let latest = '';
-  for (const entry of state.entries) {
+  for (const entry of list) {
     nodes.push(...namesOf(entry.participants));
     if (entry.channelId) channels.add(entry.channelId);
     if (entry.date && entry.date > latest) latest = entry.date;
@@ -2664,7 +3011,7 @@ function renderStrip() {
     `<div class="ptx-stat" ${tip(tipText)}><span class="ptx-stat-l">${escapeHtml(label)}</span>` +
     `<span class="ptx-stat-v">${escapeHtml(value)}</span></div>`;
   return `<div class="ptx-strip">` +
-    stat('词条', String(state.entries.length), '当前筛选下的词条数') +
+    stat(state.stage === 'topics' ? '主题' : '词条', String(list.length), '当前筛选下的条目数') +
     stat('群聊', String(channels.size), '词条涉及的群聊数') +
     stat('发言人', String(uniq(nodes).length), '参与过讨论的发言人数') +
     stat('最近更新', latest || '--', '最新词条日期') +
@@ -2672,29 +3019,42 @@ function renderStrip() {
 }
 
 function renderSpores() {
-  if (!state.entries.length) {
+  const isTopicList = state.stage === 'topics';
+  const list = listEntries();
+  if (!list.length) {
     if (state.entriesError) {
-      return renderDormant('词条读取失败', `无法读取词条索引（${state.entriesError}）。请检查网络或点击底栏核心按钮刷新数据重试。`);
+      return renderDormant('读取失败', `无法读取索引（${state.entriesError}）。请检查网络或点击底栏核心按钮刷新数据重试。`);
     }
     if (!state.entriesLoaded) {
-      return renderDormant('正在加载词条', '正在读取词条索引，请稍候。');
+      return renderDormant('正在加载', isTopicList ? '正在读取主题索引，请稍候。' : '正在读取词条索引，请稍候。');
     }
     if (state.keyword) {
-      return renderDormant('没有匹配的词条', '当前关键词没有检索到词条；换个关键词，或清空搜索框查看全部。');
+      return renderDormant('没有匹配结果', `当前关键词没有检索到${isTopicList ? '主题' : '词条'}；换个关键词，或清空搜索框查看全部。`);
     }
-    return renderDormant('暂无词条', '群聊讨论平息后会自动生成词条；也可点击底栏核心按钮刷新数据重新读取。');
+    return isTopicList
+      ? renderDormant('暂无主题', '跨时间的同一话题被识别归并后，会在这里形成长期主题；也可点击底栏核心按钮刷新数据重新读取。')
+      : renderDormant('暂无词条', '群聊讨论平息后会自动生成词条；也可点击底栏核心按钮刷新数据重新读取。');
   }
-  const cards = state.entries.map((entry) => {
+  const cards = list.map((entry) => {
     const nodes = namesOf(entry.participants);
     const nodeHtml = nodes.length
       ? `<span class="ptx-nodes">${nodes.map((name) => `<span class="ptx-node">${escapeHtml(name)}</span>`).join('')}</span>`
       : '';
+    const isTopic = isTopicEntry(entry);
+    const glyph = isTopic ? 'topics' : 'spore';
+    const glyphClass = isTopic ? ' is-topic' : '';
+    const timelineCount = isTopic && Array.isArray(entry.timeline) ? entry.timeline.length : 0;
+    /* 主题永远处于待定态（跨时间聚合，不做「已核验」断言），状态位改报时间线条数 */
+    const statusHtml = isTopic
+      ? `<span class="ptx-spore-status is-topic">${timelineCount || 0} 条相关词条</span>`
+      : `<span class="ptx-spore-status is-${escapeHtml(entryStatusKey(entry.status))}">${escapeHtml(entryStatusLabel(entry.status))}</span>`;
+    const dateText = isTopic ? topicRange(entry) : entry.date || '--';
     return `<button class="ptx-spore" data-act="select" data-id="${escapeHtml(entry.id)}" ${tip('阅读词条')}>` +
-      `<span class="ptx-spore-glyph">${organicIcon('spore', 14)}</span>` +
+      `<span class="ptx-spore-glyph${glyphClass}">${organicIcon(glyph, 14)}</span>` +
       `<span class="ptx-spore-main">` +
         `<span class="ptx-spore-top">` +
-          `<span class="ptx-spore-date">${escapeHtml(entry.date || '--')}</span>` +
-          `<span class="ptx-spore-status is-${escapeHtml(entryStatusKey(entry.status))}">${escapeHtml(entryStatusLabel(entry.status))}</span>` +
+          `<span class="ptx-spore-date">${escapeHtml(dateText)}</span>` +
+          statusHtml +
         `</span>` +
         `<span class="ptx-spore-title">${escapeHtml(entry.title || '未命名词条')}</span>` +
         `<span class="ptx-spore-sum">${escapeHtml(clip(entry.summary || '', 96))}</span>` +
@@ -2703,36 +3063,81 @@ function renderSpores() {
       `<span class="ptx-spore-go">${organicIcon('chevron', 13)}</span>` +
     `</button>`;
   }).join('');
-  return renderStrip() + `<div class="ptx-spores${state.viewMode === 'list' ? ' is-list' : ''}">${cards}</div>`;
+  return renderStrip(list) + `<div class="ptx-spores${state.viewMode === 'list' ? ' is-list' : ''}">${cards}</div>`;
 }
 
-function renderMatrixBody(detail) {
-  const points = detail && Array.isArray(detail.debateMatrix) ? detail.debateMatrix : [];
-  if (!points.length) {
-    return renderDormant('暂无观点矩阵', '本条词条没有解析出观点、支持者或质疑者；可切换到「引用」查看原始发言。');
+/* mentionize：把正文里的群友昵称渲染成 ptx-node 内联胶囊。
+   先整体转义，再用一条联合正则同时命中「昵称」与裸昵称（前者剥掉括号），
+   命中处暂存占位符；随后照常做「…」原话高亮，最后把占位符还原为胶囊——
+   三步分离保证胶囊与原话高亮不会互相嵌套出坏标签。
+   昵称首 / 尾字符是 ASCII 字母数字时要求相邻字符非字母数字（「7」不会误伤「17」）。 */
+function mentionize(text, names) {
+  const safe = escapeHtml(text);
+  const list = [];
+  const seen = new Set();
+  for (const item of Array.isArray(names) ? names : []) {
+    const raw = String(item == null ? '' : item).trim();
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    if (raw.length === 1 && !/[A-Za-z0-9]/.test(raw)) continue;
+    list.push(raw);
   }
-  return `<div class="ptx-points">${points.map((point) => {
-    const support = namesOf(point && point.proponents);
-    const dissent = namesOf(point && point.opponents);
-    const args = Array.isArray(point && point.arguments) ? point.arguments : [];
-    const counters = Array.isArray(point && point.counterArguments) ? point.counterArguments : [];
-    const argsHtml = args.length
-      ? `<div class="ptx-point-line"><b>论据</b>${escapeHtml(clip(args.join('；'), 220))}</div>` : '';
-    const counterHtml = counters.length
-      ? `<div class="ptx-point-line"><b>反驳</b>${escapeHtml(clip(counters.join('；'), 220))}</div>` : '';
-    return `<div class="ptx-point">` +
-      `<div class="ptx-point-view">${escapeHtml((point && point.viewpoint) || '未命名观点')}</div>` +
-      renderVoice('support', '支持', support) +
-      renderVoice('dissent', '质疑', dissent) +
-      argsHtml + counterHtml +
-    `</div>`;
-  }).join('')}</div>`;
+  const wrapQuotes = (m, inner) => `<span class="ptx-quote-span">「${inner}」</span>`;
+  if (!list.length) return safe.replace(/「([^」]*)」/g, wrapQuotes);
+  const escNames = list.map((n) => escapeHtml(n)).sort((a, b) => b.length - a.length);
+  const alternation = escNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp(`「(${alternation})」|(${alternation})`, 'g');
+  const stash = [];
+  let staged = safe.replace(re, (match, bracketed, bare, offset) => {
+    const name = bracketed !== undefined ? bracketed : bare;
+    if (bracketed === undefined) {
+      const first = name.charAt(0);
+      const last = name.charAt(name.length - 1);
+      const before = offset > 0 ? safe.charAt(offset - 1) : '';
+      const after = safe.charAt(offset + match.length);
+      if (/[A-Za-z0-9]/.test(first) && /[A-Za-z0-9]/.test(before)) return match;
+      if (/[A-Za-z0-9]/.test(last) && /[A-Za-z0-9]/.test(after)) return match;
+    }
+    stash.push(name);
+    return '\u0000' + (stash.length - 1) + '\u0000';
+  });
+  staged = staged.replace(/「([^」]*)」/g, wrapQuotes);
+  return staged.replace(/\u0000(\d+)\u0000/g, (m, index) => `<span class="ptx-node is-inline">${stash[Number(index)]}</span>`);
+}
+
+/* 列表项版 mentionize：与 renderBullets 同形但正文走昵称胶囊化 */
+function mentionBullets(items, names) {
+  if (!Array.isArray(items) || !items.length) return '';
+  return `<ul class="ptx-bul">${items.map((line) => `<li>${mentionize(line, names)}</li>`).join('')}</ul>`;
+}
+
+function renderMatrixBody(detail, mentionNames) {
+  const points = detail && Array.isArray(detail.debateMatrix) ? detail.debateMatrix : [];
+  if (!points.length) return '';
+  const empty = '<span class="ptx-td-empty">—</span>';
+  const side = (list, tone) => list.length
+    ? list.map((name) => nodeTag(name, tone)).join('')
+    : empty;
+  const body = (list) => list.length
+    ? mentionize(clip(list.join('；'), 220), mentionNames)
+    : empty;
+  const namesOfPoint = (point, key) => namesOf(point && point[key]);
+  const listOfPoint = (point, key) => (Array.isArray(point && point[key]) ? point[key] : []);
+  const head = `<tr><th class="ptx-th-corner">对照</th>${points.map((_, index) =>
+    `<th>观点 ${(index + 1 < 10 ? '0' : '') + (index + 1)}</th>`).join('')}</tr>`;
+  const row = (label, render) =>
+    `<tr><th scope="row">${label}</th>${points.map(render).join('')}</tr>`;
+  return `<div class="ptx-table-wrap"><table class="ptx-table ptx-compare"><thead>${head}</thead><tbody>` +
+    row('立场', (point) => `<td class="ptx-td-view">${escapeHtml((point && point.viewpoint) || '未命名观点')}</td>`) +
+    row('支持', (point) => `<td class="ptx-td-side">${side(namesOfPoint(point, 'proponents'), 'support')}</td>`) +
+    row('质疑', (point) => `<td class="ptx-td-side">${side(namesOfPoint(point, 'opponents'), 'dissent')}</td>`) +
+    row('论据', (point) => `<td class="ptx-td-body">${body(listOfPoint(point, 'arguments'))}</td>`) +
+    row('反驳', (point) => `<td class="ptx-td-body">${body(listOfPoint(point, 'counterArguments'))}</td>`) +
+    `</tbody></table></div>`;
 }
 
 function renderQuotesBody(quotes) {
-  if (!Array.isArray(quotes) || !quotes.length) {
-    return renderDormant('暂无原始引用', '该词条没有保留原句引用；可返回词条索引查看其他词条。');
-  }
+  if (!Array.isArray(quotes) || !quotes.length) return '';
   return `<div class="ptx-quotes">${quotes.map((item) => {
     const author = (item && item.author) || '匿名成员';
     return `<div class="ptx-quote">` +
@@ -2771,6 +3176,16 @@ function syncPromptUI() {
     statusEl.textContent = promptStatusLabel();
     statusEl.classList.toggle('is-custom', Boolean(state.prompt.data && state.prompt.data.isCustom));
   }
+  /* 主题聚合提示词与系统提示词同源：一次 /api/prompt 响应同时带两套真值 */
+  const topicField = viewportEl.querySelector('[data-role="topic-system-prompt"]');
+  if (topicField && state.prompt.data) {
+    topicField.value = state.prompt.data.topicEffectivePrompt || state.prompt.data.topicDefaultPrompt || '';
+  }
+  const topicStatusEl = viewportEl.querySelector('.ptx-topic-prompt-status');
+  if (topicStatusEl && state.prompt.data) {
+    topicStatusEl.textContent = state.prompt.data.isTopicCustom ? '自定义主题提示词生效中' : '默认主题提示词生效中';
+    topicStatusEl.classList.toggle('is-custom', Boolean(state.prompt.data.isTopicCustom));
+  }
 }
 
 function loadPrompt() {
@@ -2783,6 +3198,50 @@ function loadPrompt() {
     .catch((err) => {
       state.prompt.error = err && err.message ? err.message : '未知错误';
       syncPromptUI();
+    });
+}
+
+function loadTopicSettings() {
+  return requestJson(`${API_BASE}/api/topics/settings`)
+    .then((data) => {
+      if (data && typeof data === 'object') state.topicSettings.data = data;
+      state.topicSettings.error = '';
+      if (state.stage === 'settings') renderStage();
+    }, (err) => {
+      state.topicSettings.error = err && err.message ? err.message : '未知错误';
+      if (state.stage === 'settings') renderStage();
+    });
+}
+
+function postTopicSettings(payload) {
+  return requestJson(`${API_BASE}/api/topics/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/* 主题校准：读当前设置页输入 → POST 直传 settings 对象 → 回写服务端真值并重绘 */
+function saveTopicSettings() {
+  const read = (role, fallback) => {
+    const el = viewportEl ? viewportEl.querySelector(`[data-role="${role}"]`) : null;
+    const value = el ? Number(el.value) : NaN;
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const payload = {
+    enabled: !(state.topicSettings.data && state.topicSettings.data.settings && state.topicSettings.data.settings.enabled === false),
+    lookbackDays: read('topic-lookback', 30),
+    mergeThreshold: read('topic-threshold', 0.5),
+    minEntries: read('topic-min-entries', 1),
+  };
+  return postTopicSettings(payload)
+    .then(() => loadTopicSettings())
+    .then(() => {
+      toast('主题校准参数已保存并热生效');
+      renderStage();
+    })
+    .catch((err) => {
+      toast(`主题校准参数保存失败：${err && err.message ? err.message : '未知错误'}`);
     });
 }
 
@@ -2811,6 +3270,45 @@ function savePrompt() {
       toast(next ? '自定义提示词已生效' : '已恢复默认提示词');
     }, (err) => {
       toast(`提示词保存失败：${err && err.message ? err.message : '未知错误'}`);
+    })
+    .then(() => {
+      if (button) button.classList.remove('is-busy');
+    });
+}
+
+/* 主题聚合提示词：与系统提示词同一端点，字段换成 customTopicPrompt，
+   内容与默认主题提示词完全一致时同样按「恢复默认」提交 */
+function saveTopicPrompt() {
+  const field = viewportEl ? viewportEl.querySelector('[data-role="topic-system-prompt"]') : null;
+  const value = field ? String(field.value == null ? '' : field.value) : '';
+  const data = state.prompt.data;
+  const defaultText = data && typeof data.topicDefaultPrompt === 'string' ? data.topicDefaultPrompt.trim() : '';
+  const next = value.trim() === '' || value.trim() === defaultText ? '' : value;
+  const button = viewportEl ? viewportEl.querySelector('[data-action="save-topic-prompt"]') : null;
+  if (button) button.classList.add('is-busy');
+  return postPrompt({ customTopicPrompt: next })
+    .then((result) => {
+      if (result && typeof result === 'object') state.prompt.data = result;
+      toast(next ? '主题聚合提示词已生效' : '已恢复主题聚合默认提示词');
+      renderStage();
+    }, (err) => {
+      toast(`主题提示词保存失败：${err && err.message ? err.message : '未知错误'}`);
+    })
+    .then(() => {
+      if (button) button.classList.remove('is-busy');
+    });
+}
+
+function resetTopicPrompt() {
+  const button = viewportEl ? viewportEl.querySelector('[data-action="reset-topic-prompt"]') : null;
+  if (button) button.classList.add('is-busy');
+  return postPrompt({ customTopicPrompt: '' })
+    .then((result) => {
+      if (result && typeof result === 'object') state.prompt.data = result;
+      toast('已恢复主题聚合默认提示词');
+      renderStage();
+    }, (err) => {
+      toast(`恢复默认失败：${err && err.message ? err.message : '未知错误'}`);
     })
     .then(() => {
       if (button) button.classList.remove('is-busy');
@@ -2847,8 +3345,13 @@ function renderSettings() {
   const tuneOptions = (state.status && state.status.options) || {};
   const burst = num(tuneOptions.burstMultiplier, 2.5);
   const quiet = num(tuneOptions.quiescenceSeconds, 300);
+  const minMessages = num(tuneOptions.minDiscussionMessages, 12);
+  const topicData = (state.topicSettings.data && state.topicSettings.data.settings) || {};
+  const topicLast = state.topicSettings.data && state.topicSettings.data.lastRun;
+  const topicDispatch = (state.topicSettings.data && state.topicSettings.data.dispatcher) || {};
   return renderHead('参数设置', '本机设置 · 服务端门限') +
     `<div class="ptx-settings-page">` +
+      `<div class="ptx-settings-shell"><nav class="ptx-settings-outline" aria-label="设置大纲"></nav><div class="ptx-settings-main">` +
       renderSection('面板行为',
         `<div class="ptx-settings-row">` +
           `<span class="ptx-settings-label">自动收纳<em>静置 5 秒后收回为呼吸胶囊，点击胶囊可重新展开。</em></span>` +
@@ -2877,9 +3380,38 @@ function renderSettings() {
           `<span class="ptx-settings-label">平息等待<em>突发结束后静默多久才回到常态判定，单位秒，最小 30。</em></span>` +
           `<input class="ptx-input ptx-settings-num" data-role="tune-quiet" type="number" min="30" step="30" value="${quiet}" aria-label="平息等待（秒）">` +
         `</label>` +
+        `<label class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">沉淀下限<em>一轮讨论至少多少条消息才交给模型，硬限幅 6–16。</em></span>` +
+          `<input class="ptx-input ptx-settings-num" data-role="tune-min-messages" type="number" min="6" max="16" step="1" value="${minMessages}" aria-label="沉淀下限（条）">` +
+        `</label>` +
         `<div class="ptx-settings-row">` +
           `<span class="ptx-settings-label">保存校准<em>按当前群聊即时热生效，不重启服务，也不改动已沉淀的词条。</em></span>` +
           `<button class="ptx-btn is-primary" data-act="tune" type="button">${organicIcon('check', 13)}<span>保存并校准</span></button>` +
+        `</div>`) +
+      renderSection('主题校准',
+        `<div class="ptx-settings-note">跨时间聚合的运行时旋钮；保存后立即作用于下一轮校准，与 Console 的部署配置分开存放。</div>` +
+        `<div class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">每日校准<em>固定 04:00 触发；关闭后不再自动归并。</em></span>` +
+          `<button class="ptx-switch${topicData.enabled === false ? '' : ' is-on'}" data-action="toggle-topic-enabled" role="switch" aria-checked="${topicData.enabled === false ? 'false' : 'true'}" aria-label="每日主题校准"></button>` +
+        `</div>` +
+        `<label class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">回看天数<em>只扫描最近 N 天内尚未归入主题的词条，1–90。</em></span>` +
+          `<input class="ptx-input ptx-settings-num" data-role="topic-lookback" type="number" min="1" max="90" step="1" value="${num(topicData.lookbackDays, 30)}" aria-label="回看天数">` +
+        `</label>` +
+        `<label class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">聚类门限<em>标签 Jaccard 达到该值才进入候选组，0–1。</em></span>` +
+          `<input class="ptx-input ptx-settings-num" data-role="topic-threshold" type="number" min="0" max="1" step="0.05" value="${num(topicData.mergeThreshold, 0.5)}" aria-label="聚类门限">` +
+        `</label>` +
+        `<label class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">最少词条<em>窗口内可归入词条少于此数则跳过本轮，1–50。</em></span>` +
+          `<input class="ptx-input ptx-settings-num" data-role="topic-min-entries" type="number" min="1" max="50" step="1" value="${num(topicData.minEntries, 1)}" aria-label="最少词条">` +
+        `</label>` +
+        `<div class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">只读状态<em>` +
+            `${escapeHtml(String(topicDispatch.provider || '—'))} · ${escapeHtml(String(topicDispatch.protocol || '—'))} · ${escapeHtml(String(topicDispatch.model || '—'))}` +
+            `${topicLast ? ` · 上次创建 ${topicLast.createdTopicIds ? topicLast.createdTopicIds.length : 0} / 更新 ${topicLast.updatedTopicIds ? topicLast.updatedTopicIds.length : 0} / 归入 ${topicLast.assignedEntryIds ? topicLast.assignedEntryIds.length : 0}` : ' · 本次尚未校准'}` +
+          `</em></span>` +
+          `<button class="ptx-btn is-primary" data-action="save-topic-settings" type="button">${organicIcon('check', 13)}<span>保存主题参数</span></button>` +
         `</div>`) +
       renderSection('系统提示词',
         `<div class="ptx-editor">` +
@@ -2894,6 +3426,19 @@ function renderSettings() {
             `<button class="ptx-btn is-primary" data-action="save-prompt" type="button">${organicIcon('check', 13)}<span>保存并应用</span></button>` +
           `</div>` +
         `</div>`) +
+      renderSection('主题聚合提示词',
+        `<div class="ptx-editor">` +
+          `<label class="ptx-editor-field">` +
+            `<span class="ptx-editor-label">主题校准系统提示词 (TOPIC PROMPT)</span>` +
+            `<textarea class="ptx-input ptx-editor-area ptx-editor-md" data-role="topic-system-prompt" spellcheck="false" aria-label="主题聚合系统提示词">${escapeHtml((state.prompt.data && (state.prompt.data.topicEffectivePrompt || state.prompt.data.topicDefaultPrompt)) || '')}</textarea>` +
+          `</label>` +
+          `<div class="ptx-editor-foot">` +
+            `<span class="ptx-prompt-status ptx-topic-prompt-status${state.prompt.data && state.prompt.data.isTopicCustom ? ' is-custom' : ''}">${escapeHtml(state.prompt.data && state.prompt.data.isTopicCustom ? '自定义主题提示词生效中' : '默认主题提示词生效中')}</span>` +
+            `<span class="ptx-editor-hint">只影响主题聚合，保存即热生效</span>` +
+            `<button class="ptx-btn" data-action="reset-topic-prompt" type="button">恢复默认</button>` +
+            `<button class="ptx-btn is-primary" data-action="save-topic-prompt" type="button">${organicIcon('check', 13)}<span>保存并应用</span></button>` +
+          `</div>` +
+        `</div>`) +
       renderSection('知识库维护',
         `<div class="ptx-maint">` +
           `<div class="ptx-maint-text">清空全部已沉淀条目与原始会话。保留默认目录结构与索引骨架。</div>` +
@@ -2906,7 +3451,7 @@ function renderSettings() {
             : `<button class="ptx-btn is-danger" data-action="clear-kb" type="button">${organicIcon('trash', 13)}<span>清空全部词条</span></button>`) +
         `</div>`) +
       `<div class="ptx-settings-note">面板行为与轮播设置保存在本机浏览器，独立页与 Console 内嵌面板共用同一份配置；触发器门限按群聊保存在服务端并即时热生效；系统提示词保存在服务端 .patchouli/custom-prompt.txt，保存即热生效且重启不丢失。数据刷新统一收在底栏核心按钮。</div>` +
-    `</div>`;
+      `</div></div></div>`;
 }
 
 // BEGIN GENERATED TRAFFIC RUNTIME
@@ -3535,10 +4080,128 @@ function growEditor() {
   for (const field of viewportEl.querySelectorAll('[data-role="entry-summary"], [data-role="entry-markdown"]')) growField(field);
 }
 
+/* 讨论脉络正文：段落各自成 <p>；昵称变内联胶囊，「…」原话保持低调高亮。 */
+function renderNarrative(text, mentionNames) {
+  if (typeof text !== 'string' || !text.trim()) return '';
+  const paragraphs = text.split(/\n\s*\n|\r\n\s*\r\n/).map((p) => p.trim()).filter(Boolean);
+  return `<div class="ptx-narrative">${paragraphs.map((p) =>
+    `<p>${mentionize(p, mentionNames)}</p>`,
+  ).join('')}</div>`;
+}
+
+function renderGloss(items, mentionNames) {
+  if (!Array.isArray(items) || !items.length) return '';
+  return `<dl class="ptx-gloss">${items.map((item) =>
+    `<div class="ptx-gloss-row"><dt>${escapeHtml((item && item.term) || '')}</dt><dd>${mentionize((item && item.note) || '', mentionNames)}</dd></div>`,
+  ).join('')}</dl>`;
+}
+
+/* 相关线索：命中索引的渲染为可点击行（序号 + 标题 + 一行摘要 + 箭头），
+   未命中的降级为「未入索引」条目；超过 8 条折叠进「其余 N 条」。 */
+function renderRelatedItem(text, hit, index) {
+  const no = (index + 1 < 10 ? '0' : '') + (index + 1);
+  if (hit) {
+    return `<button type="button" class="ptx-link" data-act="select" data-id="${escapeHtml(hit.id)}" title="${escapeHtml(text)}">` +
+      `<span class="ptx-link-no">${no}</span>` +
+      `<span class="ptx-link-main">` +
+        `<span class="ptx-link-title">${escapeHtml(text)}</span>` +
+        `<span class="ptx-link-sum">${escapeHtml(clip(hit.summary || '', 72))}</span>` +
+      `</span>` +
+      `<span class="ptx-link-go">${organicIcon('chevron', 12)}</span>` +
+      `</button>`;
+  }
+  return `<div class="ptx-link is-missing" title="${escapeHtml(text)}">` +
+    `<span class="ptx-link-no">${no}</span>` +
+    `<span class="ptx-link-main"><span class="ptx-link-title">${escapeHtml(text)}</span></span>` +
+    `<span class="ptx-link-flag">未入索引</span>` +
+    `</div>`;
+}
+
+function renderRelated(titles, entryId) {
+  if (!Array.isArray(titles) || !titles.length) return '';
+  const rows = titles.map((title, index) => {
+    const text = String(title == null ? '' : title).trim();
+    if (!text) return '';
+    /* 相关词条查找扫全量索引（state.entries 永为全量，页签过滤只影响列表渲染） */
+    const hit = state.entries.find((entry) => entry && entry.title === text);
+    return renderRelatedItem(text, hit, index);
+  }).filter(Boolean);
+  if (!rows.length) return '';
+  let html = `<div class="ptx-related">${rows.slice(0, 8).join('')}</div>`;
+  const tail = rows.slice(8);
+  if (tail.length) {
+    const key = `relmore:${entryId || ''}`;
+    html += `<details class="ptx-related-more"${foldOpen(key, false) ? ' open' : ''} data-fold="${escapeHtml(key)}">` +
+      `<summary>其余 ${tail.length} 条</summary><div class="ptx-related">${tail.join('')}</div></details>`;
+  }
+  return html;
+}
+
+/* 落点：已收敛 / 仍悬而未决 两列一栏；两列皆空则整栏隐藏。 */
+function renderOutcome(detail, mentionNames) {
+  const consensus = Array.isArray(detail.consensus) ? detail.consensus : [];
+  const openQuestions = Array.isArray(detail.openQuestions) ? detail.openQuestions : [];
+  if (!consensus.length && !openQuestions.length) return '';
+  const left = consensus.length
+    ? `<div class="ptx-outcome-col is-consensus"><span class="ptx-outcome-l">已收敛</span>${mentionBullets(consensus, mentionNames)}</div>` : '';
+  const right = openQuestions.length
+    ? `<div class="ptx-outcome-col is-open"><span class="ptx-outcome-l">仍悬而未决</span>${mentionBullets(openQuestions, mentionNames)}</div>` : '';
+  return `<div class="ptx-outcome">${left}${right}</div>`;
+}
+
+/* 附录：争点对照 + 摘句 收进同一个折叠区，摘要行列出内含物；两者皆空则整区消失。
+   旧词条没有讨论脉络时默认展开（否则主体内容被藏进折叠区）。 */
+function renderAppendix(detail, mentionNames) {
+  const points = Array.isArray(detail.debateMatrix) ? detail.debateMatrix : [];
+  const quotes = Array.isArray(detail.keyQuotes) ? detail.keyQuotes : [];
+  if (!points.length && !quotes.length) return '';
+  const parts = [];
+  if (points.length) parts.push(`争点对照 ${points.length} 个立场`);
+  if (quotes.length) parts.push(`摘句 ${quotes.length} 条`);
+  const hasNarrative = typeof detail.narrative === 'string' && detail.narrative.trim() !== '';
+  const key = `appendix:${detail.id || ''}`;
+  const inner =
+    (points.length ? `<div class="ptx-app-h">争点对照</div>${renderMatrixBody(detail, mentionNames)}` : '') +
+    (quotes.length ? `<div class="ptx-app-h">摘句</div>${renderQuotesBody(detail.keyQuotes)}` : '');
+  return `<details class="ptx-appendix"${foldOpen(key, !hasNarrative) ? ' open' : ''} data-fold="${escapeHtml(key)}">` +
+    `<summary>附录 · ${parts.join(' · ')}</summary>${inner}</details>`;
+}
+
+/* 主题时间轴：左侧一条发丝竖线 + 节点圆点，每条来源词条一行——
+   等宽日期 / 可点击标题（走 data-act=select）/ 一句贡献（缺省回退该条摘要）。
+   没有 timeline 时回退「相关线索」列表，但小节标题仍写「时间轴」。 */
+function renderTimeline(detail, mentionNames) {
+  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  if (!items.length) {
+    const related = Array.isArray(detail.related) ? detail.related : [];
+    if (!related.length) return `<div class="ptx-text">这条主题还没有累积来源词条。</div>`;
+    return renderRelated(related, detail.id);
+  }
+  const rows = items.map((item) => {
+    const entryId = String((item && item.entryId) || '').trim();
+    const title = String((item && item.title) || '未命名来源词条');
+    const date = String((item && item.date) || '--');
+    const note = String((item && (item.contribution || item.summary)) || '');
+    const titleHtml = entryId
+      ? `<button type="button" class="ptx-tl-title" data-act="select" data-id="${escapeHtml(entryId)}" ${tip('阅读来源词条')}>${escapeHtml(title)}</button>`
+      : `<span class="ptx-tl-title is-static">${escapeHtml(title)}</span>`;
+    return `<li class="ptx-tl">` +
+      `<span class="ptx-tl-dot" aria-hidden="true"></span>` +
+      `<div class="ptx-tl-main">` +
+        `<span class="ptx-tl-date">${escapeHtml(date)}</span>` +
+        titleHtml +
+        (note ? `<p class="ptx-tl-note">${mentionize(note, mentionNames)}</p>` : '') +
+      `</div>` +
+    `</li>`;
+  }).join('');
+  return `<ol class="ptx-timeline">${rows}</ol>`;
+}
+
 function renderPanorama() {
-  const back = `<button class="ptx-back" data-act="stage" data-stage="entries" ${tip('返回词条索引')} aria-label="返回词条索引">${organicIcon('back', 13)}</button>`;
+  const backLabel = state.listStage === 'topics' ? '返回主题' : '返回词条索引';
+  const back = `<button class="ptx-back" data-act="stage" data-stage="${escapeHtml(state.listStage || 'entries')}" ${tip(backLabel)} aria-label="${escapeHtml(backLabel)}">${organicIcon('back', 13)}</button>`;
   if (state.detailLoading) {
-    return renderHead('词条正文', '正在载入', back) + renderDormant('正在载入', '正在读取词条正文并解析摘要、背景、观点矩阵与引用。');
+    return renderHead('词条正文', '正在载入', back) + renderDormant('正在载入', '正在读取词条正文并解析导语、脉络与结构字段。');
   }
   const detail = state.detail;
   if (!detail) {
@@ -3551,29 +4214,58 @@ function renderPanorama() {
     ? `<div class="ptx-tags">${detail.tags.map((tag) => `<span class="ptx-tag">${escapeHtml(tag)}</span>`).join('')}</div>`
     : '';
   const metadata = detail.metadata || {};
+  const metaStatus = isTopicEntry(detail) ? '主题' : entryStatusLabel(detail.status);
   const metaRow = `<div class="ptx-meta">` +
     `<span>日期<b>${escapeHtml(detail.date || '--')}</b></span>` +
-    `<span>状态<b>${escapeHtml(entryStatusLabel(detail.status))}</b></span>` +
+    `<span>状态<b>${escapeHtml(metaStatus)}</b></span>` +
     `<span>群聊<b>${escapeHtml(detail.channelId || CHANNEL_ID)}</b></span>` +
     `<span>消息<b>${num(metadata.messageCount)} 条</b></span>` +
     `<span>发言人<b>${num(metadata.participantCount)} 人</b></span></div>`;
-  const background = extractMarkdownSection(detail.markdown, ['背景', 'background']);
+  const rawBackground = extractMarkdownSection(detail.markdown, ['背景', 'background']);
+  /* 占位行（`_（无额外背景信息）_`）不是内容：主题 / 旧词条都不该在详情里显示这句空话 */
+  const background = /^_?（[^）]*）_?$/u.test(rawBackground.replace(/\s+/g, ' ').trim()) ? '' : rawBackground;
 
   if (state.editingEntryId && state.editingEntryId === detail.id) {
     return renderHead('修正词条', detail.date || '就地编辑', back) + renderEditor(detail);
   }
+
+  const isTopic = isTopicEntry(detail);
+  const narrative = typeof detail.narrative === 'string' ? detail.narrative : '';
+  const glossary = Array.isArray(detail.glossary) ? detail.glossary : [];
+  const mentionNames = speakersOf(detail);
+
+  /* 导语：summary 作导语；有脉络时起因收成一行小字，无脉络（旧词条）背景保留为独立小节。 */
+  const lead = `<div class="ptx-sec">` +
+    `<div class="ptx-lead">${escapeHtml(detail.summary || '该词条未包含摘要')}</div>` +
+    (narrative.trim() && background
+      ? `<div class="ptx-cause"><span class="ptx-cause-l">起因</span>${mentionize(background, mentionNames)}</div>`
+      : '') +
+  `</div>`;
+
+  let body = lead;
+  if (!narrative.trim() && background) {
+    body += renderSection('背景', `<div class="ptx-text">${mentionize(background, mentionNames)}</div>`);
+  }
+  if (narrative.trim()) {
+    body += renderSection(isTopic ? '主题综述' : '讨论脉络', renderNarrative(narrative, mentionNames));
+  }
+  if (isTopic) {
+    body += renderSection('时间轴', renderTimeline(detail, mentionNames));
+  }
+  const outcome = renderOutcome(detail, mentionNames);
+  if (outcome) body += renderSection('落点', outcome);
+  if (glossary.length) {
+    body += renderSection('名词注', renderGloss(glossary, mentionNames));
+  }
+  const appendix = renderAppendix(detail, mentionNames);
+  if (appendix) body += `<div class="ptx-sec">${appendix}</div>`;
 
   return renderHead('词条正文', detail.date || '无日期', back) +
     `<div class="ptx-r-title">${escapeHtml(detail.title || '未命名词条')}</div>` +
     metaRow + tags +
     renderEntryActions() +
     renderSpeakers(speakersOf(detail)) +
-    renderSection('摘要', `<div class="ptx-text">${escapeHtml(detail.summary || '该词条未包含摘要')}</div>`) +
-    renderSection('背景', `<div class="ptx-text">${escapeHtml(background || '该词条未包含背景段落')}</div>`) +
-    renderSection('观点碰撞矩阵', renderMatrixBody(detail)) +
-    renderSection('共识与结论', renderBullets(detail.consensus, '该词条暂未记录共识与结论')) +
-    renderSection('未决分歧', renderBullets(detail.openQuestions, '该词条暂未记录未决分歧')) +
-    renderSection('原始引用', renderQuotesBody(detail.keyQuotes));
+    body;
 }
 
 function renderStage() {
@@ -3587,11 +4279,15 @@ function renderStage() {
   } else if (state.stage === 'settings') {
     html = renderSettings();
   } else {
-    html = renderHead('词条索引', `共 ${state.entries.length} 条`, renderViewToggle()) + renderSpores();
+    const isTopicList = state.stage === 'topics';
+    html = renderHead(isTopicList ? '主题' : '词条索引',
+      `共 ${listEntries().length} ${isTopicList ? '个主题' : '条'}`,
+      renderViewToggle()) + renderSpores();
   }
 
   const key = state.stage + '|' + (state.activeId || '');
   viewportEl.innerHTML = html;
+  if (state.stage === 'settings') decorateSettings();
   if (state.stage === 'metrics') updateMetrics();
   if (state.editingEntryId) growEditor();
   if (key !== state.lastView) {
@@ -3603,7 +4299,7 @@ function renderStage() {
 
 function syncTabs() {
   if (!rootEl) return;
-  const active = state.stage === 'panorama' ? 'entries' : state.stage;
+  const active = state.stage === 'panorama' ? state.listStage : state.stage;
   for (const button of rootEl.querySelectorAll('.ptx-tab')) {
     button.classList.toggle('is-active', button.getAttribute('data-stage') === active);
   }
@@ -4712,6 +5408,36 @@ function toggleMaximize() {
  * ------------------------------------------------------------------ */
 
 /* 设置页控件回写：落库后显示值与生效值永远一致（切换页签回来也会重新渲染） */
+function decorateSettings() {
+  if (!viewportEl || state.stage !== 'settings') return;
+  const shell = viewportEl.querySelector('.ptx-settings-shell');
+  if (!shell) return;
+  const outline = shell.querySelector('.ptx-settings-outline');
+  const main = shell.querySelector('.ptx-settings-main');
+  if (!outline || !main) return;
+  const sections = Array.from(main.children).filter((node) => node.classList && node.classList.contains('ptx-sec'));
+  outline.innerHTML = '<div class="ptx-outline-h">大纲</div>';
+  sections.forEach((sec, index) => {
+    const head = sec.querySelector('.ptx-sec-h');
+    if (!head) return;
+    const id = `set-sec-${index}`;
+    sec.setAttribute('data-sec', id);
+    const collapsed = state.settings.collapsedSections[id] === true;
+    sec.classList.toggle('is-collapsed', collapsed);
+    head.setAttribute('data-action', 'toggle-section');
+    head.setAttribute('data-target', id);
+    head.setAttribute('role', 'button');
+    head.setAttribute('tabindex', '0');
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'ptx-outline-item';
+    item.setAttribute('data-action', 'jump-section');
+    item.setAttribute('data-target', id);
+    item.textContent = (head.textContent || '').trim();
+    outline.appendChild(item);
+  });
+}
+
 function syncSettingsUI() {
   if (!viewportEl) return;
   const toggle = viewportEl.querySelector('[data-act="autodock"]');
@@ -4750,6 +5476,7 @@ function selectEntry(id) {
   state.editingEntryId = null;
   state.deleteArmed = false;
   state.clearArmed = false;
+  state.folds = {};
   return loadDetail(id).then(() => renderStage());
 }
 
@@ -4883,15 +5610,17 @@ function clearKnowledgeBase() {
 /* 就地切换阶段：轮询随阶段换挡；设置页就位后立刻拉取服务端提示词真值 */
 function enterStage(next) {
   state.stage = next;
+  /* 进入列表页签时记住来源：正文返回键与页签高亮都靠它指路 */
+  if (next === 'entries' || next === 'topics') state.listStage = next;
   if (next !== 'panorama') { state.editingEntryId = null; state.deleteArmed = false; }
   if (next !== 'settings') state.clearArmed = false;
   scheduleStatusPoll();
   resetIdleTimer();
   renderStage();
-  if (next === 'settings') loadPrompt();
+  if (next === 'settings') { loadPrompt(); loadTopicSettings(); }
 }
 
-function handleAction(action) {
+function handleAction(action, node) {
   if (action === 'edit-entry') startEdit();
   else if (action === 'delete-entry') { state.deleteArmed = true; renderStage(); }
   else if (action === 'cancel-delete-entry') { state.deleteArmed = false; renderStage(); }
@@ -4903,6 +5632,27 @@ function handleAction(action) {
   else if (action === 'confirm-clear-kb') clearKnowledgeBase().then(() => resetIdleTimer());
   else if (action === 'save-prompt') savePrompt().then(() => resetIdleTimer());
   else if (action === 'reset-prompt') resetPrompt().then(() => resetIdleTimer());
+  else if (action === 'save-topic-prompt') saveTopicPrompt().then(() => resetIdleTimer());
+  else if (action === 'reset-topic-prompt') resetTopicPrompt().then(() => resetIdleTimer());
+  else if (action === 'save-topic-settings') saveTopicSettings().then(() => resetIdleTimer());
+  else if (action === 'toggle-section') {
+    const target = node && node.getAttribute('data-target');
+    if (target) {
+      state.settings.collapsedSections[target] = state.settings.collapsedSections[target] !== true;
+      saveSettings();
+      decorateSettings();
+    }
+  }
+  else if (action === 'jump-section') {
+    const target = node && node.getAttribute('data-target');
+    const section = target && viewportEl ? viewportEl.querySelector(`[data-sec="${target}"]`) : null;
+    if (section) section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+  else if (action === 'toggle-topic-enabled') {
+    const topic = state.topicSettings.data;
+    if (topic && topic.settings) topic.settings.enabled = topic.settings.enabled === false;
+    renderStage();
+  }
 }
 
 function tune(options) {
@@ -4917,7 +5667,10 @@ function tune(options) {
   const quietInput = viewportEl.querySelector('[data-role="tune-quiet"]');
   const burst = burstInput ? Number(burstInput.value) : NaN;
   const quiet = quietInput ? Number(quietInput.value) : NaN;
-  if (!Number.isFinite(burst) || !Number.isFinite(quiet)) {
+  /* 沉淀下限硬限幅 6–16（服务端仍会夹紧，前端只负责拒绝非数值） */
+  const minInput = viewportEl.querySelector('[data-role="tune-min-messages"]');
+  const minMessages = minInput ? Number(minInput.value) : NaN;
+  if (!Number.isFinite(burst) || !Number.isFinite(quiet) || !Number.isFinite(minMessages)) {
     toast('参数格式无效');
     return Promise.resolve();
   }
@@ -4925,7 +5678,7 @@ function tune(options) {
   return requestJson(`${API_BASE}/api/tune`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channelId: channelScopeId(), options: { burstMultiplier: burst, quiescenceSeconds: quiet } }),
+    body: JSON.stringify({ channelId: channelScopeId(), options: { burstMultiplier: burst, quiescenceSeconds: quiet, minDiscussionMessages: minMessages } }),
   })
     .then(() => loadStatus())
     .then(() => {
@@ -4963,7 +5716,7 @@ function bindActions() {
     if (!node) return;
     const action = node.getAttribute('data-action');
     if (action) {
-      handleAction(action);
+      handleAction(action, node);
       return;
     }
     const act = node.getAttribute('data-act');
@@ -5044,6 +5797,15 @@ function bindActions() {
     if (role === 'ticker-count') applySettings({ tickerCount: field.value });
     else if (role === 'ticker-interval') applySettings({ tickerInterval: field.value });
   });
+
+  /* <details> 的 toggle 不冒泡，捕获阶段监听即可把开合态记回 state.folds，
+   * 下次整页重绘时用 data-fold 键恢复，不被刷新弹回默认态。 */
+  rootEl.addEventListener('toggle', (event) => {
+    const node = event.target;
+    if (node && node.getAttribute && node.getAttribute('data-fold')) {
+      state.folds[node.getAttribute('data-fold')] = !!node.open;
+    }
+  }, true);
 
   /* 修正页的摘要 / 正文随输入增高（到上限后由 CSS 接管内部滚动） */
   rootEl.addEventListener('input', (event) => {

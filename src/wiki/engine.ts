@@ -14,7 +14,7 @@ import { promises as fs } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import * as nodePath from 'node:path';
 
-import type { ChatMessage, DiscussionSession, WikiDebatePoint, WikiEntry } from '../types';
+import type { ChatMessage, DiscussionSession, TopicTimelineItem, WikiDebatePoint, WikiEntry } from '../types';
 import {
   INDEX_FILE_NAME,
   LOG_FILE_NAME,
@@ -43,6 +43,12 @@ const INDEX_LINE_DATE = /^- \[\[.*?\]\] - (\d{4}-\d{2}-\d{2})\b/;
 const MARKDOWN_H1 = /^#\s+(.+)$/;
 /** 词条头部的 `Date: YYYY-MM-DD` 行。 */
 const ENTRY_DATE_LINE = /^Date:\s*(\d{4}-\d{2}-\d{2})\s*$/;
+/** 词条头部的 `Status:` 行。 */
+const ENTRY_STATUS_LINE = /^Status:\s*/;
+/** 词条头部的 `Merged-Into: [[目标标题]]` 行（被归并词条的指回链接）。 */
+const ENTRY_MERGED_INTO_LINE = /^Merged-Into:\s*/;
+/** 词条头部的 `Channel:` 行。 */
+const ENTRY_CHANNEL_LINE = /^Channel:\s*(.*)$/;
 /** 词条正文的摘要分区标题。 */
 const SUMMARY_HEADING = '## 摘要';
 
@@ -51,6 +57,8 @@ const EMPTY_OPEN_QUESTIONS = '_（暂未见未决分歧）_';
 const EMPTY_DEBATE = '_（本轮讨论未形成可对照的观点阵营）_';
 const EMPTY_QUOTES = '_（本轮未采撷到值得留存的原始言论）_';
 const EMPTY_BACKGROUND = '_（无额外背景信息）_';
+const EMPTY_TIMELINE = '_（该主题尚无归入的词条）_';
+const EMPTY_TOPIC_REVIEW = '_（暂无主题综述）_';
 
 export interface WikiEngineOptions {
   /** llmwiki 根目录，`index.md` / `log.md` 落在其根下。 */
@@ -447,6 +455,54 @@ export class WikiEngine {
     });
   }
 
+  /**
+   * 把一个词条标记为「已被归并」（`status: superseded` + `Merged-Into: [[目标标题]]`）。
+   *
+   * 只动头部两行，正文原样保留（历史证据不重写）；同时从 `index.md` 移除该标题的托管行，
+   * 并向 `log.md` 追加一行归并流水（复用既有脚手架与同标题去重语义，重复调用不产生重复行）。
+   *
+   * 词条 Markdown 不存在时返回 `undefined`（调用方据此判定「无此词条」，不做任何写入）。
+   * 整个「读-改-写」走同一串行队列，不会与并发 `saveEntry` 交错。
+   */
+  async markSuperseded(
+    id: string,
+    intoTitle: string,
+  ): Promise<{ path: string; title: string } | undefined> {
+    assertEntryId('markSuperseded', id);
+    if (typeof intoTitle !== 'string' || intoTitle.trim() === '') {
+      throw new TypeError('WikiEngine.markSuperseded: intoTitle 必填且不能为空字符串');
+    }
+
+    return this.serialize(async () => {
+      const entryPath = this.entryPath(id);
+      const previous = await readTextOrNull(entryPath);
+      if (previous === null) return undefined;
+
+      const parsed = parseEntryMarkdown(previous);
+      const title = parsed.title ?? this.knownTitles.get(id) ?? sanitizeTitle(id);
+      const target = sanitizeTitle(intoTitle);
+      const channelId = parseEntryChannel(previous);
+
+      const next = applySupersededMarkdown(previous, target);
+      if (next !== previous) await fs.writeFile(entryPath, next, 'utf8');
+
+      const indexBefore = await readTextOrNull(this.indexPath);
+      if (indexBefore !== null) {
+        const indexAfter = removeIndexEntry(indexBefore, title);
+        if (indexAfter !== indexBefore) await fs.writeFile(this.indexPath, indexAfter, 'utf8');
+      }
+
+      const logLine = `- ${formatDateTime(new Date(this.now()))} [${channelId}] 归并 [[${title}]] → [[${target}]]`;
+      const logBefore = await readTextOrNull(this.logPath);
+      const logOutcome = upsertLogEntry(logBefore ?? '', logLine, title);
+      await fs.mkdir(nodePath.dirname(this.logPath), { recursive: true });
+      if (logOutcome.content !== logBefore) await fs.writeFile(this.logPath, logOutcome.content, 'utf8');
+
+      this.knownTitles.set(id, title);
+      return { path: entryPath, title };
+    });
+  }
+
   /** 串行化所有文件变更，避免并发结算互相覆盖索引。 */
   private serialize<T>(task: () => Promise<T>): Promise<T> {
     const run = this.queue.then(task, task);
@@ -481,21 +537,47 @@ export function renderEntryMarkdown(entry: WikiEntry): string {
     .filter((name) => name.length > 0);
   const participantLine =
     participants.length > 0 ? participants.map((name) => `[[${name}]]`).join(', ') : '_（未记录）_';
+  const sources = (entry.sources ?? []).map(sanitizeInline).filter((source) => source.length > 0);
+  const related = (entry.related ?? []).map(sanitizeTitle).filter((item) => item.length > 0);
+  const narrative = typeof entry.narrative === 'string' ? entry.narrative : '';
 
   const lines: string[] = [];
   lines.push(`# ${title}`, '');
   lines.push(`Status: ${entry.status}`);
+  if (entry.kind !== undefined) lines.push(`Kind: ${entry.kind}`);
   lines.push(`Date: ${entry.date}`);
   lines.push(`Tags: ${tagLine}`);
   lines.push(`Channel: ${sanitizeInline(entry.channelId)}`);
-  lines.push(`Source: ${sourcePathOf(entry.id)}`);
-  lines.push(`Participants: ${participantLine}`, '');
+  // 单源（或未声明 sources）保持 llmwiki 旧格式 `Source: raw/sessions/<id>.json`；
+  // 主题聚合这类多源词条改用 `Sources:` 列表，逐行列出每份真理源。
+  if (sources.length >= 2) {
+    lines.push('Sources:');
+    for (const source of sources) lines.push(`  - ${source}`);
+  } else if (sources.length === 1) {
+    lines.push(`Source: ${sources[0]}`);
+  } else {
+    lines.push(`Source: ${sourcePathOf(entry.id)}`);
+  }
+  lines.push(`Participants: ${participantLine}`);
+  if (related.length > 0) lines.push(`Related: ${related.map((item) => `[[${item}]]`).join(', ')}`);
+  lines.push('');
 
   lines.push('## 摘要', '');
   lines.push(paragraphOr(entry.summary, EMPTY_BACKGROUND), '');
 
   lines.push('## 背景', '');
   lines.push(paragraphOr(entry.background, EMPTY_BACKGROUND), '');
+
+  if (entry.kind === 'topic') {
+    // 主题是长期聚合视图：综述在前、时间轴在后，成员词条按日期升序逐行列出。
+    lines.push('## 主题综述', '');
+    lines.push(...(narrative.trim().length > 0 ? renderNarrative(narrative) : [EMPTY_TOPIC_REVIEW]), '');
+    lines.push('## 时间轴', '');
+    lines.push(...renderTopicTimeline(entry.timeline), '');
+  } else if (narrative.trim().length > 0) {
+    lines.push('## 讨论脉络', '');
+    lines.push(...renderNarrative(narrative), '');
+  }
 
   lines.push('## 观点碰撞矩阵', '');
   lines.push(...renderDebateMatrix(entry.debateMatrix), '');
@@ -519,6 +601,12 @@ export function renderEntryMarkdown(entry: WikiEntry): string {
     lines.push(EMPTY_OPEN_QUESTIONS);
   }
   lines.push('');
+
+  const glossary = renderGlossary(entry.glossary);
+  if (glossary.length > 0) {
+    lines.push('## 名词注', '');
+    lines.push(...glossary, '');
+  }
 
   lines.push('## 原始言论 / 金句采撷', '');
   lines.push(...renderQuotes(entry.keyQuotes));
@@ -725,6 +813,52 @@ function renderDebateMatrix(points: WikiDebatePoint[]): string[] {
   return lines;
 }
 
+/** 名词注：`- **术语**：释义` 列表，缺字段的条目跳过，空时整段缺席。 */
+function renderGlossary(glossary: WikiEntry['glossary']): string[] {
+  if (!Array.isArray(glossary)) return [];
+  const lines: string[] = [];
+  for (const item of glossary) {
+    const term = sanitizeInline(item.term ?? '');
+    const note = sanitizeInline(item.note ?? '');
+    if (term.length === 0 || note.length === 0) continue;
+    lines.push(`- **${term}**：${note}`);
+  }
+  return lines;
+}
+
+/**
+ * 主题时间轴：每条来源词条一行 `- YYYY-MM-DD 《标题》 — 贡献`。
+ * `contribution` 缺失时回退该条的 `summary`；两者都空则只留日期与标题。
+ */
+function renderTopicTimeline(timeline: WikiEntry['timeline']): string[] {
+  if (!Array.isArray(timeline) || timeline.length === 0) return [EMPTY_TIMELINE];
+  const lines: string[] = [];
+  for (const item of timeline) {
+    if (item === null || typeof item !== 'object') continue;
+    const date = sanitizeInline(item.date ?? '');
+    const title = sanitizeTitle(item.title ?? '');
+    const note = sanitizeInline(item.contribution ?? '') || sanitizeInline(item.summary ?? '');
+    const head = date.length > 0 ? `${date} 《${title}》` : `《${title}》`;
+    lines.push(note.length > 0 ? `- ${head} — ${note}` : `- ${head}`);
+  }
+  return lines.length > 0 ? lines : [EMPTY_TIMELINE];
+}
+
+/** 叙事正文（讨论脉络 / 主题综述）：按空行分段渲染，保留作者的分段，折叠多余空白。 */
+function renderNarrative(value: string): string[] {
+  const paragraphs = value
+    .replace(/\r\n?/gu, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const out: string[] = [];
+  paragraphs.forEach((paragraph, index) => {
+    if (index > 0) out.push('');
+    out.push(paragraph);
+  });
+  return out;
+}
+
 function renderQuotes(quotes: WikiEntry['keyQuotes']): string[] {
   if (quotes.length === 0) return [EMPTY_QUOTES];
 
@@ -869,6 +1003,49 @@ function parseEntryMarkdown(markdown: string): ParsedEntryMarkdown {
   return parsed;
 }
 
+/** 从词条 Markdown 读取 `Channel:` 值（缺失时为空串，流水行保留 `[]` 占位）。 */
+function parseEntryChannel(markdown: string): string {
+  for (const line of normalizeLines(markdown)) {
+    const matched = ENTRY_CHANNEL_LINE.exec(line.trim());
+    if (matched !== null) return sanitizeInline(matched[1]);
+  }
+  return '';
+}
+
+/**
+ * 把词条 Markdown 改写为「已归并」形态：`Status:` 改为 `superseded`，
+ * 紧随其后插入（或原地刷新）`Merged-Into: [[目标标题]]`，其余正文逐行不动。
+ *
+ * 没有 `Status:` 行时（手工删改过的文件）补在 H1 之后；没有 H1 时补在文首。
+ */
+function applySupersededMarkdown(markdown: string, intoTitle: string): string {
+  const lines = normalizeLines(markdown);
+  const mergedLine = `Merged-Into: [[${intoTitle}]]`;
+  const statusIndex = lines.findIndex((line) => ENTRY_STATUS_LINE.test(line.trim()));
+
+  if (statusIndex === -1) {
+    const block = ['Status: superseded', mergedLine];
+    const headingIndex = lines.findIndex((line) => MARKDOWN_H1.test(line.trim()));
+    if (headingIndex === -1) {
+      lines.unshift(...block);
+    } else {
+      const afterHeading = lines[headingIndex + 1];
+      const insertAt = afterHeading !== undefined && afterHeading.trim() === '' ? headingIndex + 2 : headingIndex + 1;
+      lines.splice(insertAt, 0, ...block);
+    }
+    return finalizeText(lines);
+  }
+
+  lines[statusIndex] = 'Status: superseded';
+  const following = lines[statusIndex + 1];
+  if (following !== undefined && ENTRY_MERGED_INTO_LINE.test(following.trim())) {
+    lines[statusIndex + 1] = mergedLine;
+  } else {
+    lines.splice(statusIndex + 1, 0, mergedLine);
+  }
+  return finalizeText(lines);
+}
+
 function assertWikiEntry(entry: WikiEntry): void {
   if (!entry || typeof entry !== 'object') {
     throw new TypeError('WikiEngine.saveEntry: entry 必须是对象');
@@ -885,6 +1062,55 @@ function assertWikiEntry(entry: WikiEntry): void {
   if (!Array.isArray(entry.debateMatrix) || !Array.isArray(entry.tags)) {
     throw new TypeError('WikiEngine.saveEntry: entry.tags / entry.debateMatrix 必须是数组');
   }
+  if (ENTRY_STATUS_TABLE[entry.status] !== true) {
+    throw new TypeError('WikiEngine.saveEntry: entry.status 必须是 verified / tentative / open / superseded');
+  }
+  if (entry.kind !== undefined && entry.kind !== 'debate' && entry.kind !== 'topic') {
+    throw new TypeError('WikiEngine.saveEntry: entry.kind 必须是 debate / topic');
+  }
+  if (entry.timeline !== undefined && !isValidTimeline(entry.timeline)) {
+    throw new TypeError(
+      'WikiEngine.saveEntry: entry.timeline 必须是 { entryId, date, title, summary, contribution? } 数组',
+    );
+  }
+  if (entry.sources !== undefined && !isStringArray(entry.sources)) {
+    throw new TypeError('WikiEngine.saveEntry: entry.sources 必须是字符串数组');
+  }
+  if (entry.related !== undefined && !isStringArray(entry.related)) {
+    throw new TypeError('WikiEngine.saveEntry: entry.related 必须是字符串数组');
+  }
+  if (entry.narrative !== undefined && typeof entry.narrative !== 'string') {
+    throw new TypeError('WikiEngine.saveEntry: entry.narrative 必须是字符串');
+  }
+  if (entry.glossary !== undefined && !Array.isArray(entry.glossary)) {
+    throw new TypeError('WikiEngine.saveEntry: entry.glossary 必须是数组');
+  }
+}
+
+/** 词条状态的合法取值域（与 `WikiEntry['status']` 同源，供运行期校验）。 */
+const ENTRY_STATUS_TABLE: Record<WikiEntry['status'], true> = {
+  verified: true,
+  tentative: true,
+  open: true,
+  superseded: true,
+};
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/** 时间轴结构校验：四个必填字符串 + 可选 `contribution`；`date` 必须是 YYYY-MM-DD。 */
+function isValidTimeline(value: unknown): value is TopicTimelineItem[] {
+  if (!Array.isArray(value)) return false;
+  return value.every((item: unknown) => {
+    if (typeof item !== 'object' || item === null) return false;
+    const record = item as Partial<Record<keyof TopicTimelineItem, unknown>>;
+    if (typeof record.entryId !== 'string' || record.entryId.trim() === '') return false;
+    if (typeof record.date !== 'string' || !DATE_PATTERN.test(record.date.trim())) return false;
+    if (typeof record.title !== 'string' || record.title.trim() === '') return false;
+    if (typeof record.summary !== 'string') return false;
+    return record.contribution === undefined || typeof record.contribution === 'string';
+  });
 }
 
 function assertDiscussionSession(session: DiscussionSession): void {

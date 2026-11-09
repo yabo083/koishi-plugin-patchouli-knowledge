@@ -136,11 +136,19 @@ function buildConfig(wikiDir, extra = {}) {
 }
 
 function decisionResponse(payload) {
+  const text = JSON.stringify(payload);
+  const body = {
+    id: 'resp_discard_dump',
+    object: 'response',
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 10 },
+  };
   return async () => ({
     ok: true,
     status: 200,
-    json: async () => ({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
-    text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
   });
 }
 
