@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { renderEntryCardPng, renderEntryLongImageHtml, renderEntryLongImagePng } from '../lib/plugin/card.js';
+import { renderEntryLongImageHtml, renderEntryLongImagePng } from '../lib/plugin/card.js';
 import { createMasker, maskPublicView } from '../lib/wiki/mask.js';
 
 function makeView(overrides = {}) {
@@ -62,7 +62,16 @@ test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与词条 id，零
   assert.ok(html.includes('<title>长图渲染与脱敏</title>'));
   assert.ok(html.includes('<h1>长图渲染与脱敏</h1>'));
   assert.ok(html.includes('2026-11-10-long'));
-  assert.ok(html.includes('patchouli-knowledge'));
+  assert.ok(html.includes('>#2026-11-10-long<'), '无序号时页眉退回词条 id');
+  assert.ok(
+    renderEntryLongImageHtml(view, { index: 7 }).includes('>#7<'),
+    '有独立序号时页眉显示自然数',
+  );
+  assert.ok(html.toLowerCase().includes('patchouli knowledge'), '页眉右侧保留品牌名');
+  assert.ok(!html.includes('<footer'), '无一言时不渲染页脚');
+  const said = renderEntryLongImageHtml(view, { saying: '知识由群聊沉淀' });
+  assert.ok(said.includes('class="said"') && said.includes('知识由群聊沉淀'), '有一言时以一言收尾');
+  assert.ok(!said.includes('class="id"'), '页脚不再重复词条 id');
   assert.equal((html.match(/<script/gu) ?? []).length, 0, '长图不得包含脚本');
   assert.equal((html.match(/https?:(?!\/\/www\.w3\.org\/2000\/svg)/gu) ?? []).length, 0, '长图不得引用外链（仅允许内联 SVG 命名空间）');
   assert.ok(!/@import|<link|src=/u.test(html), '不得引入外部字体 / 样式 / 图片');
@@ -133,6 +142,12 @@ test('LONGIMAGE-05: 优先 fullPage 截长图并关闭页面；超 maxHeight 或
   assert.equal(full.calls.screenshot[0].fullPage, true);
   assert.ok(full.calls.html.includes('长图渲染与脱敏'));
   assert.equal(full.calls.closeCount, 1);
+  // 页尾一言必须穿过 captureLongImage 传到模板（曾经在这里被吞掉）。
+  const withSaying = createFakePage({ height: 6400 });
+  await renderEntryLongImagePng({ puppeteer: { page: async () => withSaying.handle } }, makeView(), {
+    saying: '什么都无法舍弃的人，什么都无法改变。',
+  });
+  assert.ok(withSaying.calls.html.includes('class="said"'), 'saying 必须转发到模板');
 
   const tall = createFakePage({ height: 30_000 });
   await renderEntryLongImagePng({ puppeteer: { page: async () => tall.handle } }, makeView());
@@ -147,51 +162,4 @@ test('LONGIMAGE-05: 优先 fullPage 截长图并关闭页面；超 maxHeight 或
   assert.deepEqual(fallback.calls.screenshot[1].clip, { x: 0, y: 0, width: 720, height: 800 });
   assert.deepEqual(fallback.calls.viewport[1], { width: 720, height: 800, deviceScaleFactor: 2 });
   assert.equal(fallback.calls.closeCount, 1);
-});
-
-test('LONGIMAGE-06: 长图失败回落短卡时，短卡只用同一份脱敏视图（绝不发原始视图）', async () => {
-  const view = makeView({
-    title: '张三的 123456789 观察',
-    summary: '@张三 提出 QQ 123456789 的疑问。',
-    quotes: [{ speaker: '张三', text: '原句。' }],
-  });
-  // 插件 `.card` 出图前唯一的一次脱敏：长图与短卡共用这一份视图。
-  const masked = maskPublicView(view);
-
-  // 长图失败（宿主截图整体抛错 → 返回 null），进入短卡降级路径。
-  const brokenLong = {
-    puppeteer: {
-      page: async () => ({
-        setViewport: async () => {},
-        setContent: async () => {},
-        evaluate: async () => 6400,
-        screenshot: async () => {
-          throw new Error('长图截图失败');
-        },
-        close: async () => {},
-      }),
-    },
-  };
-  assert.equal(await renderEntryLongImagePng(brokenLong, masked, { masked: false }), null);
-
-  const cardPage = createFakePage({ height: 420, shot: Buffer.from('card-bytes') });
-  const cardPng = await renderEntryCardPng(
-    { puppeteer: { page: async () => cardPage.handle } },
-    masked,
-    { maxHeight: 3000 },
-  );
-  assert.ok(Buffer.isBuffer(cardPng), '长图失败后短卡必须能出图');
-  for (const secret of ['张三', '123456789']) {
-    assert.ok(!cardPage.calls.html.includes(secret), `短卡不得出现真实内容 ${secret}`);
-  }
-
-  // 控制组：短卡渲染器本身不脱敏（这正是原 bug 的根因），喂原始视图就会泄露。
-  const leakPage = createFakePage({ height: 420, shot: Buffer.from('card-bytes') });
-  await renderEntryCardPng({ puppeteer: { page: async () => leakPage.handle } }, view, { maxHeight: 3000 });
-  assert.ok(leakPage.calls.html.includes('123456789'), '控制组必须泄露，否则本断言无意义');
-
-  // 长图同样只拿这份脱敏视图（masked:false 避免二次映射）。
-  const longHtml = renderEntryLongImageHtml(masked, { masked: false });
-  assert.ok(!longHtml.includes('张三') && !longHtml.includes('123456789'));
-  assert.ok(longHtml.includes(masked.title));
 });

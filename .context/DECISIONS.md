@@ -67,13 +67,11 @@
   3. 相册语义唯一实现于 miyako-delivery（`get_qun_album_list` + `upload_image_to_qun_album`），卡片 HTML→PNG 渲染留在调用方，符合「不做渲染 DSL」红线。
 - **后果**：与宿主既有通知服务共存；跨插件契约是结构化类型，不需要运行时互相 import。
 
-## ADR-010: 公开只读面与管理面物理切分
-- **背景**：`/patchouli` 同时承载阅读与调参 / 清空 / 编辑写接口，不能直接暴露给普通群友或外链；群聊里倾倒长文本又会刷屏且易被截断。
-- **决策**：
-  1. 管理面继续留在 `/patchouli`（写操作、监控、调参）；公开面使用独立前缀 `/k`，只有 `GET`，只出 `PublicWikiView`（无 channelId / participants / userId / metadata / 原始聊天），`superseded` 对外不存在；
-  2. 群内 `patchouli.ask` 检索前置、零幻觉，命中优先输出卡片图（`ctx.puppeteer`），否则 1~3 行文本 + `/k/:id`；
-  3. 卡片是自包含 HTML（无脚本 / 无外链），渲染失败返回 `null` 并透明回退文本。
-- **后果**：公开链接可跨 QQ / 微信 / 网页分发；管理写接口不再与阅读面混在同一鉴权语境；代价是合并转发未实施，长词条在无 puppeteer 环境仍走 1800 字文本降级。
+## ADR-010: ~~公开只读面与管理面物理切分~~（已废止 · 2026-11-10）
+- **背景**：曾用独立前缀 `/k` 承载公开只读阅读面（词条 HTML、脱敏 JSON、长图），与管理面 `/patchouli` 切分，避免调参写接口与阅读面共用同一鉴权语境。
+- **废止原因**：公开只读面全链路无人引用（卡片不再回链、群内也无指令指向它），留着只是额外的对外暴露面与运维负担；群内问询服务同期删除。
+- **现状**：插件只注册 `/patchouli/*`（绑 Koishi 后台管理员），词条经 `GET /patchouli/api/card/:id` 出长图；卡片内不含任何 URL，群聊不输出直链。
+- **保留结论**：管理面写接口一律绑管理员；长图渲染失败返回 `null` 并透明回退无图版式（不伪造图片）。
 
 ## ADR-011: LLM 端点协议做成可插拔 Seam，默认 OpenAI Responses
 - **背景**：原实现把 `POST /chat/completions` 的 URL、`messages` / `max_tokens` / `response_format` 与 `choices[0].message.content` 解析硬编码在 `ModelDispatcher.postCompletion`。OpenAI 已主推 Responses API（`input` / `max_output_tokens` / `text.format` / `output_text`），今后还可能出现新协议；每次换协议都改主链路不可维护。

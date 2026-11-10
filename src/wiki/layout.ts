@@ -31,6 +31,8 @@ export const PATCHOULI_DIR_NAME = '.patchouli';
 export const DISCARDS_DIR_NAME = 'discards';
 /** 主动书记员追加式录制子目录名（相对 `.patchouli/`）。 */
 export const SCRIBE_DIR_NAME = 'scribe';
+/** 卡片素材池目录名（相对 `.patchouli/`）：背景图与一言的预取队列。 */
+export const MEDIA_DIR_NAME = 'media';
 export const INDEX_FILE_NAME = 'index.md';
 export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
@@ -56,6 +58,8 @@ export interface WikiLayout {
   discardsDir: string;
   /** `.patchouli/scribe/`：主动书记员的追加式录制（`<channelId>.jsonl`，懒创建）。 */
   scribeDir: string;
+  /** `.patchouli/media/`：卡片素材池（`image|saying/{pending,used}`，懒创建）。 */
+  mediaDir: string;
   indexPath: string;
   logPath: string;
   storePath: string;
@@ -80,6 +84,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     patchouliDir,
     discardsDir: nodePath.join(patchouliDir, DISCARDS_DIR_NAME),
     scribeDir: nodePath.join(patchouliDir, SCRIBE_DIR_NAME),
+    mediaDir: nodePath.join(patchouliDir, MEDIA_DIR_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),

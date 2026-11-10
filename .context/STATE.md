@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **卡片版式与素材池（2026-11-10，0.8.x）**：①页眉左侧改为**独立自然数序号** `#1/#2/…`（新增 `src/media/card-sequence.ts`：首次渲染分配、同一词条恒同号、`<wikiDir>/.patchouli/card-seq.json` 持久化 `{next,map}`、读写串行，重启接着数），页脚删除品牌与 id，改为一句**一言**；②新增 `src/media/pool.ts`——背景图与一言走固定目录解耦生产/消费（`<mediaDir>/{image,saying}/{pending,used}`）：水位 `lowWater` 触发批量补货、消费按文件名 FIFO、在线读完即删、离线模式消费入 `used/` 并按 `cooldownHours` 环形回收；渲染器不再联网（`fetchBackdrop` 删除，底图以 `data:` URI 传入），取不到素材就出无图 / 无页脚版式；③控制台新增「卡片素材池」分组（离线模式 / 水位 / 批量 / 冷却 / 来源），启动 `prefillMedia()` 不阻塞挂载；④导出画布等于卡片本体——`.sheet` 承接 `border-radius:26px + overflow:hidden`，底图裁在圆角内，修掉「矩形底图 + 圆角卡片」的溢出观感；⑤新增 `MEDIA-01..07` / `CARDSEQ-01..06`，`LONGIMAGE-01` 增补页眉 / 页脚断言与 `saying` 转发回归；⑥`AskService` / 群内短卡 / 编号取件整链路删除，`patchouli.status` 收归 `adminUsers`；⑦对外暴露面清零：插件只注册 `/patchouli/*`，无任何公开端点，roadmap / DECISIONS（ADR-010 废止）/ 插件 README 同步为「已下线」。
 - **Phase 4/7/8 + 技术债增量（2026-11-10）**：
   1. **技术债：dispatcher 表单改扁平 Schema**。`src/plugin/index.ts` 的 `Schema.intersect([公共段, Schema.union([三分支])])` 合并为单个 `Schema.object`：`provider` + 公共段四字段 + standalone 端点四字段**始终存在**，写回不再被分支默认值覆盖（线上两次静默退回 chatluna 的根因）。`protocol` / `responseFormat` 仍 `.hidden()` 作高级覆盖；`baseURL` / `apiKey` **保持可见**——扁平单实例无法按 provider 条件渲染，若一并收起则 standalone 用户在控制台无处填写（`CONFIG-02` 直接断言这两个 `meta.hidden === false`）。`CONFIG-01..05` 按新形状重写，新增 `CONFIG-07`（`provider:'standalone'` 解析 → 二次/三次写回幂等）。
   2. **Phase 4 L0 词汇凝聚**：`src/trigger/boundary.ts`（新增）——TextTiling 风格 5 条/块、Dice 重合度、局部极小 + 落差 + 绝对上限三重判据，输出 `{at, score}`；流式实现为**增量**结构（每条消息一次 tokenize、只留最近 3 块与 3 个落差、`pending` 队列），2000 条实测 54ms，且逐条 `push` 结果与批量 `detectBoundaries` 逐位一致。`detector.noteBoundary(channelId, at, confidence)` 与私有 `sliceAt` 落地：置信度/相位/区间/`lastSettledTime`/单调水位 `lastBoundaryAt` 五重过滤，切点前段以 `partial:true` 交付、**相位不变**、复用 `flushSlice` 的记账语义（`sessionId` / `completedSessions` / `lastSettledTime`），`flushSlice` 原义零改动。
@@ -49,7 +50,7 @@
      - 备份：`/root/backups/20261102-pre-recall/`（`koishi.yml`、`package.json`、旧 tgz、旧 `node_modules/koishi-plugin-patchouli-knowledge`）。
      - patchouli `0.2.2` 覆盖实例；`koishi.yml` 切到 `dispatcher.provider=standalone` + `protocol=responses` + `model=gemini-3.8-flash`（newapi xzz 凭据），新增 `recall` / `recallDelivery` / `query`。
      - `koishi-plugin-delivery`（包名，配置键 `delivery:patch01`）安装并加载；日志确认 `已接入 ctx.delivery`。
-     - 启动自检 `?probe=1`：`protocol=responses`、`ok`、约 3.6–5.1s；公开页 `/k/<merge-id>` 200、`superseded` 404。
+     - 启动自检 `?probe=1`：`protocol=responses`、`ok`、约 3.6–5.1s；公开页（当时的前缀）200、`superseded` 404；该面已于 2026-11-10 删除。
      - 手动触发 `POST /patchouli/api/recall`：966138163 归并 **3** 篇常青词条、**12** 篇源词条标 `superseded`（塔露拉强度 / 乌萨斯篇收尾 / 雷德结局三簇）；854365377 生成回想、无归并。`index.md` 旧行已移除，`log.md` 有归并流水。
      - 实机发现并修复：流式读取超过 60s 时 abort 被误分类为「响应不可解析」，导致 966 首次调度失败；改为透传传输错误、默认超时提到 120s，并新增 `PROTOCOL-05` 回归。
   7. **阅读区视觉重整（0.4.1 / 0.4.2）**：相关线索改为无外框分隔行（序号 + 标题/摘要 + 箭头，悬停浅绿），附录改为固定列宽对照表（# / 立场 / 支持 / 质疑 / 论据 / 反驳）+ 竖线摘句，名词注改为两列网格，落点去掉卡片、内联昵称放大到 0.95em；回想列表改用琥珀色 scroll-text 图标，与词条 spore 图标区分。双端同步并由 `WEBUI-23` 锁定。
@@ -64,10 +65,10 @@
   2. **`koishi-plugin-notifier` 运行时（基础设施）**：从零实现 `DeliveryService`（**服务名 `ctx['miyako-delivery']`**）、JSON Write-Ahead 去重库（`pending` 视为已发）、错误二分与指数退避、多目标独立 Outcome、`gateDailySlot` 日切水位、`quietHours`、`forceSilent`、album 目标（`get_qun_album_list` 反查 + `upload_image_to_qun_album` 逐张 `base64://`）。18 项单测。
      - **关键事实**：目标宿主已装 `@koishijs/plugin-notifier`，其 `NotifierService` 占用 `ctx.notifier`（Console 通知中心）。因此投递服务改用独立命名空间；包名 / 插件名 / 服务名现统一为 `miyako-delivery`，patchouli 只读 `ctx['miyako-delivery']`。
   3. **查询面（Phase 6）**：
-     - `src/wiki/public-view.ts` + `src/web/public.ts`：`/k/:id` 与 `/k/api/entries/:id`（`query.publicListing` 默认关闭，不开放全库枚举）；只出脱敏 `PublicWikiView`，`superseded` 对外不存在，`api/*` 先注册。
+     - `src/wiki/public-view.ts` + `src/web/public.ts`：曾注册两条公开只读路由（默认关闭全库枚举），只出脱敏 `PublicWikiView`，`superseded` 对外不存在；两文件已于 2026-11-10 随之删除。
      - `src/plugin/ask.ts`：检索前置、零幻觉；0/1/多命中 → miss/hit/choices；选择态 TTL 5 分钟、仅持态者发纯数字才消费；3 秒 / 8 次每分钟频控。
      - `src/plugin/card.ts`：宿主 `ctx.puppeteer` 渲染 720px 自包含卡片；无服务返回 `null`。`src/plugin/delivery.ts`：优先 `ctx['miyako-delivery']`，缺省频道降级 `bot.sendMessage`，相册结构化失败。
-     - 指令：`patchouli.ask`、`patchouli.recall`；`.show` 卡片优先；`.recent` / `.search` 追加 `/k/<id>`。
+     - 指令：当时的 `patchouli.ask` / `recall` 与列表直链；这些入口与公开面已于 2026-11-10 一并删除。
      - 相册：`recallDelivery.albumGroupId/albumId` 非空时每日回想卡片上传；无 puppeteer 告警跳过。
   4. **验证**：patchouli `pnpm build` 零错误、`pnpm test` **176 项全绿**（新增 RECALL-01..07、RECALL-SCHED-01..05、public-view/ask/card-delivery 共 40 项）；notifier `pnpm build` + `pnpm test` 18 项全绿。额外冒烟：真实 `Koishi App` 启动 → `apply` 注册全部 7 个子指令；`system.runRecall` → 回想词条 → `AskService` 选择态 → `/k/:id` HTML（不含群号）→ 卡片 HTML（无脚本）。
   5. **未做 / 下一步**：① 未部署到 bren9np（需确认后再覆盖 `local-packages` 与 `koishi.yml`）；② Phase 4 话题边界仍为预案；③ WebUI 归约治理看板未实施；④ 合并转发（OneBot 节点式）未实施，按用户要求以卡片图为主。

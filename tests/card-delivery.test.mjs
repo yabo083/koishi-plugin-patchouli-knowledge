@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { renderEntryCardHtml, renderEntryCardPng, renderWeeklyAlbumSummaryHtml, renderWeeklyAlbumSummaryPng } from '../lib/plugin/card.js';
+import { renderWeeklyAlbumSummaryHtml, renderWeeklyAlbumSummaryPng } from '../lib/plugin/card.js';
 import { deliverCardPng, deliverElements, getDeliveryService } from '../lib/plugin/delivery.js';
 
 function makeView(overrides = {}) {
@@ -64,68 +64,6 @@ function createBot(platform, { fail = false } = {}) {
     },
   };
 }
-
-test('CARD-01: 卡片 HTML 自包含、720px、转义、正文裁剪不用脚本', () => {
-  const view = makeView({ title: '<script>alert(1)</script>', summary: 'A & B "引号"' });
-  const html = renderEntryCardHtml(view);
-
-  assert.ok(!html.includes('<script'), '卡片不得包含脚本');
-  assert.ok(html.includes('&lt;script&gt;'));
-  assert.ok(html.includes('A &amp; B &quot;引号&quot;'));
-  assert.ok(html.includes('width:720px'));
-  assert.ok(html.includes('不动的大图书馆'));
-  assert.ok(!/@import|<link|src="|src='|https?:\/\//u.test(html), '卡片不得引用外部资源');
-  assert.ok(html.includes('-webkit-line-clamp'), '超长正文由 CSS 裁剪');
-  assert.equal((html.match(/<li>/gu) ?? []).length, 3, '共识最多展示 3 条');
-});
-
-test('CARD-02: 自定义宽度受钳制', () => {
-  assert.ok(renderEntryCardHtml(makeView(), { width: 100 }).includes('width:320px'));
-  assert.ok(renderEntryCardHtml(makeView(), { width: 99_999 }).includes('width:1600px'));
-});
-
-test('CARD-03: 无 puppeteer 服务时截图返回 null 而不抛', async () => {
-  assert.equal(await renderEntryCardPng({}, makeView()), null);
-  assert.equal(await renderEntryCardPng(undefined, makeView()), null);
-  assert.equal(await renderEntryCardPng({ puppeteer: {} }, makeView()), null);
-  assert.equal(await renderEntryCardPng({ puppeteer: { page: async () => ({}) } }, makeView()), null);
-});
-
-test('CARD-04: 截图走 setViewport(2x) + png clip，并关闭页面', async () => {
-  const fake = createFakePage();
-  const png = await renderEntryCardPng({ puppeteer: { page: async () => fake.handle } }, makeView());
-
-  assert.ok(Buffer.isBuffer(png));
-  assert.equal(png.toString(), 'jpeg-bytes');
-  assert.deepEqual(fake.calls.viewport[0], { width: 720, height: 900, deviceScaleFactor: 2 });
-  assert.equal(fake.calls.screenshot.length, 1);
-  assert.equal(fake.calls.screenshot[0].type, 'png');
-  assert.deepEqual(fake.calls.screenshot[0].clip, { x: 0, y: 0, width: 720, height: 400 });
-  assert.ok(fake.calls.html.includes('卡片标题'));
-  assert.equal(fake.calls.closeCount, 1);
-});
-
-test('CARD-05: 超过 maxHeight 时用 clip 截断', async () => {
-  const fake = createFakePage({ height: 5000 });
-  const png = await renderEntryCardPng(
-    { puppeteer: { page: async () => fake.handle } },
-    makeView(),
-    { maxHeight: 3000 },
-  );
-
-  assert.ok(Buffer.isBuffer(png));
-  assert.deepEqual(fake.calls.screenshot[0].clip, { x: 0, y: 0, width: 720, height: 3000 });
-  assert.equal(fake.calls.screenshot[0].fullPage, undefined);
-  assert.equal(fake.calls.closeCount, 1);
-});
-
-test('CARD-06: 截图失败返回 null，页面仍然被关闭', async () => {
-  const fake = createFakePage({ throwOnScreenshot: true });
-  const png = await renderEntryCardPng({ puppeteer: { page: async () => fake.handle } }, makeView());
-
-  assert.equal(png, null);
-  assert.equal(fake.calls.closeCount, 1);
-});
 
 test("DELIVERY-01: 只认 ctx['miyako-delivery']，ctx.notifier 不算投递服务", () => {
   assert.equal(getDeliveryService({ notifier: { send: async () => undefined } }), undefined);

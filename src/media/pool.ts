@@ -1,0 +1,289 @@
+/**
+ * 卡片素材池：背景图与一言的「生产者 / 消费者」缓冲。
+ *
+ * 生产与消费**只通过固定目录交互**，两边互不 import：
+ *   <dir>/<kind>/pending/<seq>-<rand>.<ext>   可被消费的素材（FIFO）
+ *   <dir>/<kind>/used/<seq>-<rand>.<ext>      离线模式下已消费、冷却中的素材
+ *
+ * - 生产方（`ensureFilled`）：可用水位低于 `lowWater` 时抓一批补到 `batch` 之上。
+ * - 消费方（`take`）：取最早一个；在线模式读完即删，离线模式移入 `used/`。
+ * - 环形回收（`sweep`）：`used/` 里超过 `cooldownMs` 的素材改名回 `pending/`，
+ *   于是同一批素材会被反复轮转——离线时没有网络也能持续出图。
+ *
+ * 一切失败（网络、解析、磁盘）都不抛：素材池是增强项，缺料时调用方回退到无图卡片。
+ */
+
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+
+/** 素材种类：长图底图 / 页尾一言。 */
+export type MediaKind = 'image' | 'saying';
+
+/** 素材池读写参数（由插件配置派生）。 */
+export interface MediaPoolConfig {
+  /** 素材根目录；空串表示禁用素材池。 */
+  dir: string;
+  /** 离线模式：不抓新素材，已消费素材冷却后回收复用。 */
+  offline: boolean;
+  /** 水位：可用素材低于该值时补货。 */
+  lowWater: number;
+  /** 单次补货条数。 */
+  batch: number;
+  /** 离线模式下已消费素材的冷却时长（毫秒）。 */
+  cooldownMs: number;
+  /** 底图来源（HTTP(S)，允许 302）。 */
+  imageSource: string;
+  /** 一言来源（HTTP(S)，返回 JSON `{ text }`）。 */
+  sayingSource: string;
+}
+
+/** 目录两侧的用量快照。 */
+export interface MediaPoolStats {
+  pending: number;
+  used: number;
+}
+
+/** 抓取超时（毫秒）。 */
+const FETCH_TIMEOUT_MS = 15_000;
+/** 单张底图体积上限。 */
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** 一言入库长度上限（字符）。 */
+const MAX_SAYING_CHARS = 120;
+
+const IMAGE_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+/** 文件名排序即 FIFO：固定 13 位毫秒时间戳前缀。 */
+function stamp(): string {
+  return String(Date.now()).padStart(13, '0');
+}
+
+function nonce(): string {
+  return randomBytes(4).toString('hex');
+}
+
+/** 带超时的 `fetch`（跟随重定向）。 */
+async function fetchWithTimeout(url: string): Promise<Response | undefined> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      return await fetch(url, {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: { 'user-agent': 'patchouli-knowledge/media-pool' },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export class MediaPool {
+  private readonly config: MediaPoolConfig;
+  /** 正在补货的种类：同一时刻只允许一个填充任务。 */
+  private readonly filling = new Set<MediaKind>();
+
+  public constructor(config: MediaPoolConfig) {
+    this.config = config;
+  }
+
+  /** 素材池是否可用（目录已配置）。 */
+  public get enabled(): boolean {
+    return this.config.dir.trim() !== '';
+  }
+
+  private kindDir(kind: MediaKind, side: 'pending' | 'used'): string {
+    return join(this.config.dir, kind, side);
+  }
+
+  /** 目录不存在时静默创建。 */
+  private async ensureDir(path: string): Promise<boolean> {
+    try {
+      await mkdir(path, { recursive: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async list(kind: MediaKind, side: 'pending' | 'used'): Promise<string[]> {
+    try {
+      const entries = await readdir(this.kindDir(kind, side));
+      return entries.filter((name) => !name.startsWith('.')).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  /** 两侧用量（`/api/media` 与测试使用）。 */
+  public async stats(kind: MediaKind): Promise<MediaPoolStats> {
+    return { pending: (await this.list(kind, 'pending')).length, used: (await this.list(kind, 'used')).length };
+  }
+
+  /**
+   * 环形回收：把 `used/` 里冷却结束的素材改名回 `pending/`。
+   *
+   * 只有离线模式需要它——在线模式消费即删除，`used/` 恒为空。
+   * 返回本次回收条数。
+   */
+  public async sweep(kind: MediaKind, now = Date.now()): Promise<number> {
+    if (!this.config.offline) return 0;
+    const usedDir = this.kindDir(kind, 'used');
+    const pendingDir = this.kindDir(kind, 'pending');
+    if (!(await this.ensureDir(pendingDir))) return 0;
+    let restored = 0;
+    for (const name of await this.list(kind, 'used')) {
+      const from = join(usedDir, name);
+      try {
+        const info = await stat(from);
+        if (now - info.mtimeMs < this.config.cooldownMs) continue;
+        const ext = name.slice(name.lastIndexOf('.'));
+        await rename(from, join(pendingDir, `${stamp()}-${nonce()}${ext}`));
+        restored += 1;
+      } catch {
+        // 文件被并发消费或已消失，忽略。
+      }
+    }
+    return restored;
+  }
+
+  /**
+   * 消费一个素材。
+   *
+   * - `image`：返回可直接内嵌 HTML 的 `data:` URI；
+   * - `saying`：返回文本（已裁剪换行与首尾空白）。
+   *
+   * 没有可用素材时返回 `undefined`，调用方回退到无素材版式。
+   * 消费成功后异步补货，**不阻塞调用方**。
+   */
+  public async take(kind: MediaKind): Promise<string | undefined> {
+    if (!this.enabled) return undefined;
+    await this.sweep(kind);
+    const pendingDir = this.kindDir(kind, 'pending');
+    const names = await this.list(kind, 'pending');
+    if (names.length === 0) {
+      void this.ensureFilled(kind);
+      return undefined;
+    }
+    const name = names[0];
+    const path = join(pendingDir, name);
+    let payload: string | undefined;
+    try {
+      if (kind === 'image') {
+        const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+        const mime = IMAGE_MIME[ext];
+        if (mime === undefined) payload = undefined;
+        else payload = `data:${mime};base64,${(await readFile(path)).toString('base64')}`;
+      } else {
+        payload = (await readFile(path, 'utf8')).trim();
+      }
+    } catch {
+      payload = undefined;
+    }
+
+    // 读失败的文件同样要出队，否则会永久堵在最前面。
+    try {
+      if (this.config.offline) {
+        const usedDir = this.kindDir(kind, 'used');
+        await this.ensureDir(usedDir);
+        await rename(path, join(usedDir, name));
+      } else {
+        await unlink(path);
+      }
+    } catch {
+      // 出队失败不影响本次返回。
+    }
+
+    void this.ensureFilled(kind);
+    return payload === '' ? undefined : payload;
+  }
+
+  /**
+   * 补货到水位之上。
+   *
+   * 离线模式直接返回 0（不触网）；同一时刻每种素材只有一个任务在跑。
+   * 返回本次新增条数。
+   */
+  public async ensureFilled(kind: MediaKind): Promise<number> {
+    if (!this.enabled || this.config.offline) return 0;
+    if ((kind === 'image' ? this.config.imageSource : this.config.sayingSource).trim() === '') return 0;
+    if (this.filling.has(kind)) return 0;
+    const pending = await this.list(kind, 'pending');
+    if (pending.length >= this.config.lowWater) return 0;
+
+    this.filling.add(kind);
+    try {
+      const target = Math.max(this.config.batch, this.config.lowWater - pending.length);
+      const pendingDir = this.kindDir(kind, 'pending');
+      if (!(await this.ensureDir(pendingDir))) return 0;
+      const existing = kind === 'saying' ? await this.existingSayings(pendingDir, pending) : new Set<string>();
+      let added = 0;
+      for (let index = 0; index < target; index += 1) {
+        const ok = kind === 'image'
+          ? await this.produceImage(pendingDir)
+          : await this.produceSaying(pendingDir, existing);
+        if (ok) added += 1;
+      }
+      return added;
+    } finally {
+      this.filling.delete(kind);
+    }
+  }
+
+  /** 已有一言的正文集合：避免补货时写入重复句子。 */
+  private async existingSayings(dir: string, names: readonly string[]): Promise<Set<string>> {
+    const seen = new Set<string>();
+    for (const name of names) {
+      try {
+        seen.add((await readFile(join(dir, name), 'utf8')).trim());
+      } catch {
+        // 忽略不可读文件。
+      }
+    }
+    return seen;
+  }
+
+  /** 抓一张底图落盘。 */
+  private async produceImage(dir: string): Promise<boolean> {
+    const response = await fetchWithTimeout(this.config.imageSource);
+    if (response === undefined || !response.ok) return false;
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    const ext = type.split('/')[1] ?? '';
+    if (!type.startsWith('image/') || IMAGE_MIME[ext] === undefined) return false;
+    try {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return false;
+      await writeFile(join(dir, `${stamp()}-${nonce()}.${ext}`), buffer);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 抓一条一言落盘（去重 + 截断）。 */
+  private async produceSaying(dir: string, existing: Set<string>): Promise<boolean> {
+    const response = await fetchWithTimeout(this.config.sayingSource);
+    if (response === undefined || !response.ok) return false;
+    try {
+      const raw: unknown = await response.json();
+      if (typeof raw !== 'object' || raw === null || !('text' in raw)) return false;
+      const text = typeof raw.text === 'string' ? raw.text : '';
+      const normalized = text.replace(/\s+/gu, ' ').trim().slice(0, MAX_SAYING_CHARS);
+      if (normalized === '' || existing.has(normalized)) return false;
+      existing.add(normalized);
+      await writeFile(join(dir, `${stamp()}-${nonce()}.txt`), normalized, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

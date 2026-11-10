@@ -67,6 +67,8 @@ function buildHarness({ puppeteer } = {}) {
   };
   const system = {
     config: { channels: [] },
+    media: { take: async () => undefined },
+    cardSequence: { allocate: async () => 1 },
     localStore: { getEntry: async (id) => (id === ENTRY.id ? RECORD : undefined) },
     wikiEngine: { readEntry: async (id) => (id === ENTRY.id ? '# 标题\n\n正文' : undefined) },
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
@@ -124,6 +126,6 @@ test('API-CARD-03: 有 puppeteer 时出 JPEG 长图，且渲染内容已脱敏',
   const html = htmls[0];
   assert.ok(!html.includes('张三'), '出图前必须脱敏：真实昵称不得出现在 HTML 里');
   assert.ok(!html.includes('123456789'), '出图前必须脱敏：真实号码不得出现');
-  assert.ok(html.includes(ENTRY.id), '页脚保留词条 id 便于对账');
-  assert.ok(!html.includes('/k/'), '公开面已下线，长图里不再带 /k 直链');
+  assert.ok(html.includes('>#1<'), '页眉显示独立自然数序号');
+  assert.ok(!/<a\s|https?:\/\//u.test(html), '长图不含任何 URL / 锚点');
 });

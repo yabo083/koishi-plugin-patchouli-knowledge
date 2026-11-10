@@ -22,7 +22,6 @@ export * from './wiki/mask';
 export * from './plugin/index';
 export * from './plugin/rich-message';
 export * from './plugin/media-registry';
-export * from './plugin/ask';
 export * from './plugin/card';
 export * from './plugin/delivery';
 export * from './plugin/topic-scheduler';

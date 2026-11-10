@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { MediaPool } from '../lib/media/pool.js';
+
+const ROOT = path.resolve('projects/patchouli-knowledge/tmp/media-pool-test');
+
+/** 每个用例一个干净的素材根目录。 */
+async function freshDir(name) {
+  const dir = path.join(ROOT, name);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
+function baseConfig(dir, overrides = {}) {
+  return {
+    dir,
+    offline: false,
+    lowWater: 3,
+    batch: 3,
+    cooldownMs: 60_000,
+    imageSource: 'https://example.test/image',
+    sayingSource: 'https://example.test/saying',
+    ...overrides,
+  };
+}
+
+/** 用固定响应替换全局 fetch，返回调用计数与还原函数。 */
+function stubFetch(handler) {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url));
+    return handler(String(url), init);
+  };
+  return { calls, restore: () => { globalThis.fetch = original; } };
+}
+
+function imageResponse(bytes = 'jpeg-bytes') {
+  return {
+    ok: true,
+    headers: { get: () => 'image/jpeg' },
+    arrayBuffer: async () => Buffer.from(bytes),
+  };
+}
+
+function sayingResponse(text) {
+  return { ok: true, headers: { get: () => 'application/json' }, json: async () => ({ text }) };
+}
+
+/** 永远失败的响应：用于让后台补货静默返回。 */
+function failedResponse() {
+  return { ok: false, headers: { get: () => null }, arrayBuffer: async () => Buffer.alloc(0), json: async () => ({}) };
+}
+
+test('MEDIA-01: 未配置目录时素材池完全禁用，take 与补货都不产生 I/O', async () => {
+  const stub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(''));
+    assert.equal(pool.enabled, false);
+    assert.equal(await pool.take('image'), undefined);
+    assert.equal(await pool.ensureFilled('image'), 0);
+    assert.deepEqual(stub.calls, []);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-02: 低于水位时补到 batch 条，达到水位后不再请求', async () => {
+  const dir = await freshDir('fill');
+  const stub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    assert.equal(await pool.ensureFilled('image'), 3);
+    const files = await readdir(path.join(dir, 'image', 'pending'));
+    assert.equal(files.length, 3);
+    assert.equal(await pool.ensureFilled('image'), 0, '已达水位不重复补货');
+    assert.equal(stub.calls.length, 3);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-03: 在线模式消费即删除，返回可直接内嵌的 data URI', async () => {
+  const dir = await freshDir('consume-online');
+  await mkdir(path.join(dir, 'image', 'pending'), { recursive: true });
+  await writeFile(path.join(dir, 'image', 'pending', '0000000000001-aaaa.jpeg'), 'bytes');
+  const stub = stubFetch(failedResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    const data = await pool.take('image');
+    assert.match(String(data), /^data:image\/jpeg;base64,/u);
+    assert.equal((await pool.stats('image')).pending, 0, '在线模式消费后文件被删除');
+    assert.equal((await pool.stats('image')).used, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-04: 按文件名 FIFO 取最早的一条', async () => {
+  const dir = await freshDir('fifo');
+  const pending = path.join(dir, 'saying', 'pending');
+  await mkdir(pending, { recursive: true });
+  await writeFile(path.join(pending, '0000000000002-bbbb.txt'), '第二条', 'utf8');
+  await writeFile(path.join(pending, '0000000000001-aaaa.txt'), '第一条', 'utf8');
+  const stub = stubFetch(failedResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    assert.equal(await pool.take('saying'), '第一条');
+    assert.equal(await pool.take('saying'), '第二条');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-05: 一言去重并截断到 120 字', async () => {
+  const dir = await freshDir('saying');
+  const long = '啊'.repeat(200);
+  let call = 0;
+  const stub = stubFetch(() => {
+    call += 1;
+    return sayingResponse(call === 1 ? '同一句话' : call === 2 ? '同一句话' : long);
+  });
+  try {
+    const pool = new MediaPool(baseConfig(dir, { lowWater: 5, batch: 3 }));
+    assert.equal(await pool.ensureFilled('saying'), 2, '重复句被丢弃');
+    const files = await readdir(path.join(dir, 'saying', 'pending'));
+    const texts = await Promise.all(
+      files.map(async (name) => (await import('node:fs/promises')).readFile(path.join(dir, 'saying', 'pending', name), 'utf8')),
+    );
+    assert.equal(Math.max(...texts.map((text) => text.length)), 120);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-06: 离线模式不请求上游，消费转入 used 并在冷却后回到队列', async () => {
+  const dir = await freshDir('offline');
+  await mkdir(path.join(dir, 'image', 'pending'), { recursive: true });
+  await writeFile(path.join(dir, 'image', 'pending', '0000000000001-aaaa.png'), 'png-bytes');
+  const stub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir, { offline: true, cooldownMs: 1_000 }));
+    assert.equal(await pool.ensureFilled('image'), 0, '离线模式不触网');
+    assert.deepEqual(stub.calls, []);
+
+    assert.match(String(await pool.take('image')), /^data:image\/png;base64,/u);
+    assert.equal((await pool.stats('image')).pending, 0);
+    assert.equal((await pool.stats('image')).used, 1);
+
+    // 冷却未到：不可用。
+    assert.equal(await pool.sweep('image', Date.now()), 0);
+    assert.equal((await pool.stats('image')).pending, 0);
+
+    // 冷却结束：回到 pending，再次可消费（环形缓冲）。
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(await pool.sweep('image'), 1);
+    assert.equal((await pool.stats('image')).pending, 1);
+    assert.match(String(await pool.take('image')), /^data:image\/png;base64,/u);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-07: 上游 5xx / 非图片响应不写入任何文件', async () => {
+  const dir = await freshDir('bad-upstream');
+  const stub = stubFetch(() => ({ ok: true, headers: { get: () => 'text/html' }, arrayBuffer: async () => Buffer.from('<html>') }));
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    assert.equal(await pool.ensureFilled('image'), 0);
+    assert.deepEqual(await readdir(path.join(dir, 'image', 'pending')), []);
+  } finally {
+    stub.restore();
+  }
+});
+
+test.after(async () => {
+  await rm(ROOT, { recursive: true, force: true });
+});

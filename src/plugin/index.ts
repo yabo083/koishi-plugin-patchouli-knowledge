@@ -42,11 +42,9 @@ import {
 import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } from './topic-settings';
 import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
-import { AskService, type AskOutcome } from './ask';
-import { renderEntryCardPng, renderWeeklyAlbumSummaryPng } from './card';
+import { renderWeeklyAlbumSummaryPng } from './card';
 import { deliverCardPng, deliverElements } from './delivery';
 import { toPublicView } from '../wiki/public-view';
-import { maskPublicView } from '../wiki/mask';
 import { TopicScheduler } from './topic-scheduler';
 
 /** 投递实测群：允许跨群读取全库，仅用于验证投递链路。 */
@@ -82,6 +80,8 @@ import { ScribeStore, isScribeAdmin, restoreScribeSessions, scribeScopeRefusal }
 import { registerWebUi, renderTacticalDockComponent } from '../web/api';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
+import { CardSequence, cardSequencePath } from '../media/card-sequence';
+import { MediaPool } from '../media/pool';
 import { JudgeClient } from '../judge/client';
 import type { JudgeOptions } from '../judge/client';
 import { BoundaryAnnotator, PreDispatchGate, LOW_DENSITY_REASON } from '../judge/gate';
@@ -460,11 +460,23 @@ export const Config: Schema<PluginOptions> = Schema.object({
       .description('知识周报目标相册：候选由控制台自动探测（白名单群 ∪ 机器人所在群），探测结果在线刷新，无需重启'),
   }).description('知识周报'),
   query: Schema.object({
-    enabled: Schema.boolean().default(true).description('是否开放群内问询'),
-    askEnabled: Schema.boolean().default(true).description('是否启用 patchouli.ask 与编号选择态（高级覆盖）').hidden(),
-    cardImages: Schema.boolean().default(true).description('查询结果优先渲染为卡片图（高级覆盖）').hidden(),
-    cardMaxHeight: Schema.number().default(3000).description('卡片图最大高度（CSS px；高级覆盖）').hidden(),
-  }).description('群内查询与卡片图（内部配置，控制台不展示）').hidden(),
+    cardMaxHeight: Schema.number().default(6000).description('词条长图最大高度（CSS px；高级覆盖）').hidden(),
+  }).description('长图渲染参数（内部配置，控制台不展示）').hidden(),
+  media: Schema.object({
+    offline: Schema.boolean()
+      .default(false)
+      .description('离线模式：不抓新素材，已用过的图与一言冷却后回到队列复用（环形缓冲）'),
+    lowWater: Schema.number().default(12).description('可用素材低于此数即补货'),
+    batch: Schema.number().default(8).description('单次补货条数'),
+    cooldownHours: Schema.number().default(6).description('离线模式下已用素材的冷却时长（小时）'),
+    dir: Schema.string().default('').description('素材目录（留空为 <知识库>/.patchouli/media）'),
+    imageSource: Schema.string()
+      .default('https://uapis.cn/api/v1/random/image?category=acg&type=pc&key=')
+      .description('背景图来源（HTTP(S)，允许 302）'),
+    sayingSource: Schema.string()
+      .default('https://uapis.cn/api/v1/saying')
+      .description('一言来源（返回 JSON { text }）'),
+  }).description('卡片素材池：背景图与一言的预取 / 消费 / 离线复用'),
   trigger: Schema.object({
     windowSizeSeconds: Schema.number().default(60).description('瞬时滑动窗口（秒）'),
     burstMultiplier: Schema.number().default(2.5).description('突发讨论倍率阈值'),
@@ -531,6 +543,13 @@ export class PatchouliKnowledgeSystem {
    */
   public readonly scribe: ScribeStore;
   public readonly config: PluginOptions;
+  /**
+   * 卡片素材池：背景图与一言的预取 / 消费 / 离线复用。
+   * 与渲染器只通过目录交互——渲染器不联网，抓不到素材就出无图版式。
+   */
+  public readonly media: MediaPool;
+  /** 页眉 `#编号` 的独立自然数序列（与词条 id 无关，跨重启延续）。 */
+  public readonly cardSequence: CardSequence;
   /** 本地 System-1 裁判客户端（构造零 I/O；`judge.enabled` 关闭时所有调用点直接短路）。 */
   public readonly judgeClient: JudgeClient;
   /** 平息结算前的门控（§7.3）：低密度直接舍弃，裁判不可用时 fail-open。 */
@@ -581,6 +600,19 @@ export class PatchouliKnowledgeSystem {
     this.config = config;
     this.wikiDir = resolveWikiDir(config.storage.wikiDir, baseDir);
     this.discardsDir = resolveWikiLayout(this.wikiDir).discardsDir;
+    // 旧配置文件 / 直接构造的实例可能没有 `media` 段：缺省一律按「不联网」处理，
+    // 真实默认值由控制台 Schema 提供。
+    const mediaConfig = config.media;
+    this.media = new MediaPool({
+      dir: mediaConfig?.dir.trim() ? resolveWikiDir(mediaConfig.dir, baseDir) : resolveWikiLayout(this.wikiDir).mediaDir,
+      offline: mediaConfig?.offline ?? false,
+      lowWater: mediaConfig?.lowWater ?? 12,
+      batch: mediaConfig?.batch ?? 8,
+      cooldownMs: Math.max(0, mediaConfig?.cooldownHours ?? 6) * 3_600_000,
+      imageSource: mediaConfig?.imageSource ?? '',
+      sayingSource: mediaConfig?.sayingSource ?? '',
+    });
+    this.cardSequence = new CardSequence({ file: cardSequencePath(resolveWikiLayout(this.wikiDir).patchouliDir) });
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
     this.localStore = new LocalStore({ ...config.storage, wikiDir: this.wikiDir });
     const loggerRef = this.logger;
@@ -671,6 +703,24 @@ export class PatchouliKnowledgeSystem {
     await this.ensureStorageLayout();
     await this.restoreTopicSettings();
     await this.restoreCustomPrompt();
+  }
+
+  /**
+   * 启动期补货：只在在线模式且低于水位时抓取。
+   * 失败只记一条警告——素材池是增强项，缺料时卡片自动退化为无图版式。
+   */
+  public async prefillMedia(): Promise<void> {
+    try {
+      const [images, sayings] = await Promise.all([
+        this.media.ensureFilled('image'),
+        this.media.ensureFilled('saying'),
+      ]);
+      if (images > 0 || sayings > 0) {
+        this.logger?.info(`[Patchouli] 素材池补货: 背景图 +${images}, 一言 +${sayings}`);
+      }
+    } catch (error: unknown) {
+      this.logger?.warn(`[Patchouli] 素材池补货失败: ${String(error)}`);
+    }
   }
 
   /** 回灌阅读面板保存的主题校准运行时参数（覆盖 koishi.yml 的同名字段）。 */
@@ -1338,6 +1388,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
     ctx.baseDir,
   );
   logger.info(`[Patchouli] llmwiki 存储根目录: ${system.wikiDir}`);
+  // 素材池补货：不阻塞插件挂载，断网 / 上游 5xx 只留一条警告。
+  void system.prefillMedia();
 
   // 服务加载顺序不由本插件决定：`optional` 注入不会等待 delivery 就绪，
   // 因此把探测推迟到 ready，避免「服务明明存在却报未接入」的假告警。
@@ -1350,46 +1402,6 @@ export function apply(ctx: Context, config: PluginOptions): void {
     }
   });
 
-
-  // 群内问询服务：检索前置、零幻觉；候选选择态与频控只驻留内存。
-  const ask =
-    config.query.enabled && config.query.askEnabled
-      ? new AskService(system)
-      : undefined;
-
-  /**
-   * 群内问询的统一回包：命中优先卡片图，宿主没有 puppeteer 时退回 1~3 行文本 + 直链。
-   *
-   * 返回 `undefined` 表示已经通过投递层发出去（调用方不要再返回字符串，否则会重复发一次）。
-   */
-  async function replyAsk(session: Session, outcome: AskOutcome): Promise<string | undefined> {
-    switch (outcome.kind) {
-      case 'busy':
-        return `馆内正在整理书架，请 ${Math.max(1, Math.ceil(outcome.retryAfterMs / 1000))} 秒后再问。`;
-      case 'miss':
-        return outcome.voiceLine;
-      case 'choices':
-        return (
-          `[INDEX] 馆藏里有 ${outcome.candidates.length} 篇相关记载：\n` +
-          outcome.candidates.map((candidate, index) => `${index + 1}. 《${candidate.title}》(${candidate.date})`).join('\n') +
-          '\n回复编号查看。'
-        );
-      case 'hit': {
-        if (config.query.cardImages) {
-          // 出图一律脱敏：`outcome.view` 来自 `toPublicView`，仍含引文署名（真实昵称）。
-          const png = await renderEntryCardPng(ctx, maskPublicView(outcome.view), {
-            maxHeight: config.query.cardMaxHeight,
-          });
-          if (png !== null) {
-            const channelId = `${session.platform || 'onebot'}:${session.channelId}`;
-            const delivered = await deliverCardPng(ctx, { kind: 'channel', channelId }, png);
-            if (delivered.ok) return undefined;
-          }
-        }
-        return outcome.voiceLine;
-      }
-    }
-  }
 
   function deliveryAlbumService(): AlbumServiceLike | undefined {
     const host = ctx as unknown as Record<string, unknown>;
@@ -1553,7 +1565,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
     deliveryCtx.on('dispose', stop);
   });
 
-  // 挂载「不动的大图书馆」WebUI 词条阅读页与管理 API（公开只读面 `/k` 已下线，只留 `/patchouli/api`）
+  // 挂载「不动的大图书馆」WebUI：阅读页与全部管理 API 都在 `/patchouli` 前缀下（不注册任何公开端点）
   const tryRegisterWeb = () => {
     try {
       registerWebUi(ctx, system, '/patchouli');
@@ -1597,7 +1609,6 @@ export function apply(ctx: Context, config: PluginOptions): void {
 
   ctx.on('dispose', () => {
     topicScheduler.dispose();
-    ask?.dispose();
     system.dispose();
   });
   // 监听群聊消息：使用 Koishi 框架级作用域过滤（ctx.intersect）。
@@ -1644,22 +1655,6 @@ export function apply(ctx: Context, config: PluginOptions): void {
     ctx.intersect(channelScope).on('message', handleIncomingMessage);
   };
 
-  // 编号取件：只在该问询者确实持有未过期选择态时消费纯数字消息。
-  if (ask !== undefined) {
-    ctx.middleware(async (session, next) => {
-      const channelId = session.channelId;
-      const userId = session.userId;
-      if (session.isDirect || !channelId || !userId) return next();
-      const content = session.content?.trim() ?? '';
-      if (!/^\d{1,2}$/u.test(content)) return next();
-      if (!ask.hasSelection(channelId, userId)) return next();
-      const outcome = await ask.select(channelId, userId, content);
-      const reply = await replyAsk(session, outcome);
-      if (reply !== undefined) await session.send(reply);
-      return undefined;
-    });
-  }
-
   // 注册群聊指令体系
   const cmd = ctx.command('patchouli', '「不动的大图书馆」llmwiki 词条沉淀与查阅系统')
     .action(() => {
@@ -1668,14 +1663,17 @@ export function apply(ctx: Context, config: PluginOptions): void {
         `基于群聊频率自适应突发检测的迟智知识沉淀与 llmwiki 词条生成系统。\n\n` +
         `[WEB] 词条阅读端点：/patchouli\n` +
         `可用指令：\n` +
-        `- patchouli.status: 查看当前群实时速率与基线状态\n` +
+        `- patchouli.status: 查看当前群实时速率与基线状态（管理员限定）\n` +
         `- patchouli.logon / .logoff: 自动书记开始 / 结束（管理员限定）\n`
       );
     });
 
-  cmd.subcommand('.status', '查看当前群聊的自适应频率与沉淀状态')
+  cmd.subcommand('.status', '查看当前群聊的自适应频率与沉淀状态（管理员）')
     .action(async ({ session }) => {
       if (!session?.channelId) return '请在群聊中使用此指令。';
+      if (!isScribeAdmin(config, session.userId)) {
+        return '馆藏记录权限仅限登记在册的管理者。';
+      }
       const m = system.detector.getStatus(session.channelId);
       const opts = system.detector.getOptions(session.channelId);
       const tuning = system.getTuningSnapshot(session.channelId);

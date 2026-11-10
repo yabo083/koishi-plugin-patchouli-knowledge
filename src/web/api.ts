@@ -828,7 +828,13 @@ export function registerWebUi(
     const markdown = await system.wikiEngine.readEntry(id);
     // 出图一律脱敏：与群里发图同一份投影，避免把真实昵称与号码带出群外。
     const masked = maskPublicView(toPublicView(record, markdown));
-    const image = await renderEntryLongImageJpeg(ctx, masked, { masked: false });
+    // 素材从池里取：渲染器不联网，取不到就出无图 / 无页脚的版式。
+    const [backdrop, saying, index] = await Promise.all([
+      system.media.take('image'),
+      system.media.take('saying'),
+      system.cardSequence.allocate(masked.id),
+    ]);
+    const image = await renderEntryLongImageJpeg(ctx, masked, { masked: false, backdrop, saying, index });
     if (image === null) {
       kCtx.status = 503;
       kCtx.type = 'text/plain; charset=utf-8';

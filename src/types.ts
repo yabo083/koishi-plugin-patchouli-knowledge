@@ -484,6 +484,8 @@ export interface PatchouliPluginConfig {
   topicDelivery: TopicDeliveryConfig;
   /** 群内查询与卡片投递。 */
   query: QueryConfig;
+  /** 卡片素材池（背景图 / 一言的水位与离线模式）。 */
+  media: MediaConfig;
   /**
    * 可观测性与排障留证开关。缺省（旧配置 / 未写该项）按**全部关闭**处理：
    * 普通用户只需要知识库与面板，排障证据由运维显式开启。
@@ -505,15 +507,35 @@ export interface TopicDeliveryConfig {
   albums: string[];
 }
 
-/** 群内查询与卡片投递配置。 */
+/**
+ * 卡片素材池配置。
+ *
+ * 生产方按水位批量抓取背景图与一言，落地到固定目录；渲染方每次消费一条。
+ * 两边只通过目录交互，互不 import，因此抓取失败、断网、离线都不影响出图。
+ */
+export interface MediaConfig {
+  /** 素材根目录；留空回退到 `<wikiDir>/.patchouli/media`。 */
+  dir: string;
+  /**
+   * 离线模式：不抓新素材，已消费素材进冷却区，冷却结束后回到可用队列
+   * （环形缓冲）。适合断网 / 限额场景，代价是素材会重复出现。
+   */
+  offline: boolean;
+  /** 可用素材低于该值时补货。 */
+  lowWater: number;
+  /** 单次补货条数。 */
+  batch: number;
+  /** 离线模式下已消费素材的冷却时长（小时）。 */
+  cooldownHours: number;
+  /** 背景图来源（HTTP(S)，允许 302）。 */
+  imageSource: string;
+  /** 一言来源（HTTP(S)，返回 JSON `{ text }`）。 */
+  sayingSource: string;
+}
+
+/** 长图渲染配置（内部参数，控制台不展示）。 */
 export interface QueryConfig {
-  /** 是否开放在线群内问询。 */
-  enabled: boolean;
-  /** 是否启用 `patchouli.ask` 与编号选择态。 */
-  askEnabled: boolean;
-  /** 查询结果是否优先渲染为卡片图（需要宿主提供 puppeteer）。 */
-  cardImages: boolean;
-  /** 卡片图最大高度（CSS px），超出按底部截断。 */
+  /** 长图最大高度（CSS px），超出按底部截断。 */
   cardMaxHeight: number;
 }
 

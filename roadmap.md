@@ -272,83 +272,14 @@ export class WikiConsolidator {
 
 > 每日「帕秋莉的回想」已**彻底移除**：不再生成 `Kind: recall` 词条，不再注册 `.recall` 指令 / `/api/recall` 端点，也不再保留 `RecallConsolidator` / `RecallScheduler`。跨时间知识整理统一由 Phase 6 的「主题」聚合承担；既有 recall 词条已从线上库删除，归并产生的普通 debate 词条保留。
 
-## Phase 6: 对外阅读端点与群聊交互接口预案 (Knowledge Delivery & Group Retrieval Interface · Done · 2026-11-02 落地)
+## Phase 6: 对外阅读端点与群聊交互接口 (知识投递 · 已下线 · 2026-11-10 整体移除)
 
-> 目标：为普通群成员与跨端场景建立安全、低打扰、易访问的沉淀知识查阅端口。
-> 核心矛盾：当前 WebUI (`/patchouli`) 混杂未鉴权的管理写接口，无法直接对外开放；群聊环境多人共享注意力，个人助理式的常驻自然语言对话极易造成刷屏污染与幻觉误导。
+> 本阶段的公开只读端点与群内问询门面已于 2026-11-10 整体删除：**卡片长图是唯一对外形态**，
+> 管理面 `/patchouli/api` 保留全部读写与导出能力。删除理由见 `ADR-010`（已废止）与 `.context/STATE.md` 当日条目。
 
-### 6.0 现状缺陷与安全切分 (Security Partitioning)
-
-1. **接口权限断层**：
-   - 现状：`POST /patchouli/api/clear`、`POST /patchouli/api/tune`、`POST /patchouli/api/prompt` 挂载于同一公开路由且零鉴权；
-   - 改造：严格切分为**管理私享面**与**公开只读面**：
-     - `/patchouli/*`（管理面）：绑定 Koishi 后台管理员权限，保留调参、清空、完整监控流水；
-     - `/k/*`（公开只读面）：独立前缀，零写操作、零敏感监控信息、不泄露原始聊天流水。
-
-### 6.1 P0: 公开只读词条端点 (`/k/:id`)
-
-1. **载体与定位**：Web 链接是唯一跨平台（QQ / 微信 / 网页 / Discord）且零打扰的信息载体；
-2. **页面精简**：复用既有 `renderLibraryHtml` / `organic-runtime`，剔除调参控制台、实时流量脉冲（ECG）与敏感群聊状态；
-3. **安全直链契约**：
-   ```ts
-   // GET /k/:id -> 纯净 HTML 渲染
-   // GET /k/api/entries/:id -> 脱敏后的结构化 JSON 视图
-   export interface PublicWikiView {
-     id: string;
-     title: string;
-     date: string;
-     status: string;
-     tags: string[];
-     summary: string;
-     consensus: string[];
-     divergence: string[];
-     quotes: Array<{ speaker: string; text: string }>;
-   }
-   ```
-
-### 6.2 P1: 群内结构化富文本与合并转发 (Rich Forward Delivery)
-
-1. **补齐出站构建能力**：
-   - 现状：`src/plugin/rich-message.ts` 仅负责入站富元素解析，缺乏出站渲染能力；
-   - 扩展：在 `src/plugin/rich-message.ts` 或新模块补充 `createForwardMessage(nodes)` 构建器；
-2. **终结 1800 字符硬截断**：
-   - `patchouli.show <id>`：不再直接在聊天流倾倒截断文本，改由 OneBot 节点式合并转发（Forward Message）呈现多节正文（观点碰撞矩阵 + 原话引证），节点末尾附带 `/k/:id` 公开直链；
-   - `patchouli.recent` / `patchouli.search`：结果列表末尾统一格式化追加 `▸ 链接: /k/<id>`。
-
-### 6.3 P2: 拟人化馆藏查询门面 (`src/plugin/ask.ts`)
-
-1. **交互定位**：以“不动的大图书馆·帕秋莉”为拟人化语调的**精准检索器**，而非开放域闲聊 Assistant；
-2. **触发与会话态契约**：
-   ```ts
-   export interface AskRequest {
-     channelId: string;
-     askerId: string;          // 会话选择态与频控依据
-     query: string;
-     quoteEntryId?: string;    // 引用群内历史卡片时免检索直查
-   }
-
-   export type AskOutcome =
-     | { kind: 'hit'; entry: PublicWikiView; voiceLine: string; url: string }
-     | { kind: 'choices'; candidates: Array<{ id: string; title: string; date: string }> }
-     | { kind: 'miss'; voiceLine: string }
-     | { kind: 'busy'; retryAfterMs: number };
-   ```
-3. **三大刚性不变量**：
-   - **检索前置，零幻觉**：必须先走 `localStore.searchEntries` 检索本地真实词条；检索为空时**直接返回 `miss` 模板拒答**（`"馆里未曾记载过此事"`），严禁唤醒大模型编造群聊事实；
-   - **有界选择态**：若命中多条候选，登记短期内存选择态 `(channelId, askerId)`，TTL 5 分钟，群友后续回复编号直接取件；
-   - **极简答复**：群聊内单次文字输出严控在 1~3 行，长文强制引导至 `/k/:id` 或合并转发。
-4. **与全局 Notifier 的解耦关系**：
-   - `ask.ts` 只产出结构化答复，底层发送优先桥接全局 `koishi-plugin-miyako-delivery`（若宿主已加载），缺失时透明回退至 `session.send`。
-
-### 6.4 落地记录（2026-11-02）
-
-- **公开只读面**：`src/web/public.ts` 注册 `GET /k/:id` 与 `/k/api/entries/:id`；`query.publicListing=true` 时才额外注册 `/k/api/search`、`/k/api/recent`（默认关闭，防止枚举）；只出 `PublicWikiView`（无 channelId / participants / userId / metadata / 原始聊天），`superseded` 对外 404 或过滤；`api/*` 先于 `/:id` 注册。`src/wiki/public-view.ts` 负责 Markdown 章节解析、脱敏与自包含 HTML（74ch、无脚本、无外链）。
-- **群内问询**：`src/plugin/ask.ts` 的 `AskService` 严格检索前置：0 条 `miss`、1 条 `hit`、多条 `choices`；选择态 TTL 5 分钟，只有持有状态者发纯数字才消费；同一 asker 3 秒间隔、8 次/分钟。提示词只在归约阶段出现，问询绝不调用模型。
-- **卡片与投递**：`src/plugin/card.ts` 用宿主 `ctx.puppeteer` 渲染 720px 卡片（无服务返回 `null`）；`src/plugin/delivery.ts` 优先 `ctx.delivery`，缺失时频道目标降级 `bot.sendMessage`，相册目标结构化失败；`patchouli.show` / `patchouli.ask` 命中优先生图，失败退回文本 + `/k/:id`。
-- **相册**：`topicDelivery.albumGroupId/albumId` 非空时，主题卡片经 `miyako-delivery` 的 `upload_image_to_qun_album` 上传；无 puppeteer 时告警跳过，绝不上传占位图。
-- **与预案差异**：未实施合并转发（OneBot 节点式）——用户明确以卡片图为主；`patchouli.show` 的 1800 字截断仍保留在文本降级路径。
-
----
+- **保留**：管理面 `/patchouli`（阅读页 + 全部 `api/*`，绑 Koishi 后台管理员）；词条长图 `GET /patchouli/api/card/:id`。
+- **移除**：公开只读路由文件与全部公开路由、群内问询服务、编号取件中间件、群内短卡。
+- **不再有公开 URL**：群聊不输出任何直链；词条以长图卡片（页眉 `#序号` + 页脚一言）在群内流转。
 
 ## Phase 7: 跨群信息熵势能触发器与主动书记员模式预案 (Information Potential Trigger & Active Scribe Mode · Done · 2026-11-10 落地，标定见 ADR-016)
 
@@ -588,7 +519,7 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 
 1. **输入**：任意 `WikiEntry`（不限 `Kind`），经 `src/wiki/public-view.ts` 的章节解析产出结构化视图（观点矩阵 / 共识 / 分歧 / 原句引证）；
 2. **模板**：单一 HTML 模板 + 令牌化样式（配色 / 字体 / 间距可配），分页按内容高度自适应拉长，puppeteer `fullPage` 截长图；
-3. **UI 要求**：现代排版（清晰层级、引证卡片化、标签徽章、页脚品牌与 `/k/:id` 直链），暗色学术魔导基调与现有展厅一致；
+3. **UI 要求**：现代排版（清晰层级、引证卡片化、标签徽章、页眉 `#序号` 与页脚一言），暗色基调与既有展厅一致；
 4. **降级**：无 puppeteer 时返回 `null` 走既有文本降级路径，绝不出占位图。
 
 ### 8.2 敏感信息过滤（PII Masking）
@@ -601,7 +532,7 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 ### 8.3 触发入口
 
 - 指令：`patchouli.card <id>` 显式出长图；`patchouli.show` / `patchouli.ask` 命中时可升级使用长图模板；
-- WebUI / `/k/:id` 页面可选挂载「导出长图」按钮，走同一管线。
+- 管理面 WebUI 可选挂载「导出长图」按钮，走同一管线。
 
 ---
 

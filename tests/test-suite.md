@@ -185,16 +185,16 @@
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
 | **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
-| **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页脚只带词条 id 且不再出现 `/k/` | `registerWebUi` 模拟 Router + 假 page |
-| **ASK-01..12** | 检索前置 / 选择态 / 频控 | 0 条 miss；1 条 hit；多条 choices；仅持态者纯数字消费；TTL 过期与越界 miss；3 秒 / 8 次每分钟；`superseded` 不参与 | `AskService` |
-| **CARD-01..06** | 卡片渲染 | 自包含 720px HTML、文本转义、无脚本；无 puppeteer 返回 `null`；2x jpeg、超限 clip、页面必关 | `renderEntryCardHtml/Png` |
+| **MEDIA-01..07** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘 | `MediaPool` + 桩 fetch |
+| **CARDSEQ-01..06** | 卡片序号 | 从 1 递增；同一词条恒同号；跨实例/重启延续（文件 `{next,map}`）；同 id 并发同号、异 id 不重号；文件损坏从 1 重来；空路径只内存计数 | `CardSequence` |
+| **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页眉带序号、页脚为一言、整张卡不含任何 URL | `registerWebUi` 模拟 Router + 假 page |
 | **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；服务缺失频道降级 bot、相册结构化失败；服务异常结构化返回；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
 | **ALBUM-01..08** | 群相册候选目录 | 投递服务优先、空结果回退 bot；`data.attach_info`/`has_more` 翻页；单群空结果保留旧候选；退群丢弃；union 以空值为首并保留已配置未探测项；频道条目归一；缓存往返与损坏容错；`get_group_list` 覆盖全部群 | `probeGroupAlbums` / `mergeAlbumCandidates` / `albumSchemaUnion` / `readAlbumCache` |
 | **WEEKLY-01..05** | 知识周报排程 | 空表达式回落默认并按 `Asia/Shanghai` 注册；配置表达式收敛空白后使用；段数不足 / 宿主解析抛错 / 缺 `scheduleCron` 一律不注册且留可读告警 | `registerWeeklyCron` |
 
 ---
 
-### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
+### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / MEDIA-01..07 / CARDSEQ-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
@@ -225,7 +225,7 @@
 | **MASK-03** | 视图脱敏一致性 | `participants` / `quotes.speaker` / `proponents` / `opponents` 全部脱敏且同一人前后一致 | `maskPublicView` |
 | **MASK-04** | 提及与号码 | `@昵称` 与 5~12 位号码（含群号）被替换；伪号 ≠ 任何真实号；同号同伪号 | 先登记后替换 |
 | **MASK-05** | 不改入参 | 深比较原对象不变；短名 / 空串 / 无提及不崩 | 纯函数投影 |
-| **LONGIMAGE-01** | 长图结构 | 含标题与词条 id；`<script` 计数 0；外链计数 0（仅允许内联 SVG 命名空间）；五要素（立场/支持/质疑/论据/反驳）以「争点块」呈现；人名由 `.nm` chip 包裹且带 `--nm-bg` 色相变量；宽度 720 | 自包含 + 设计契约 |
+| **LONGIMAGE-01** | 长图结构 | 页眉左侧 `#自然数序号`（缺省退回词条 id）、右侧品牌名；无一言时不渲染页脚、有一言时以一言收尾且不再有品牌/id；含标题与词条 id；`<script` 计数 0；外链计数 0（仅允许内联 SVG 命名空间）；五要素（立场/支持/质疑/论据/反驳）以「争点块」呈现；人名由 `.nm` chip 包裹且带 `--nm-bg` 色相变量；宽度 720 | 自包含 + 设计契约 |
 | **LONGIMAGE-02** | 默认脱敏 | 含真实昵称与 QQ 号的视图出图后，HTML 中不出现原昵称与原号码，同一人别名一致 | `masked` 默认 true |
 | **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
 | **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |

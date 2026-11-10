@@ -34,11 +34,11 @@ sequenceDiagram
 ## 2. 导出指令集
 
 > 以下为**代码中实际注册**的子指令（`src/plugin/index.ts` 的 `apply()`，`grep -n "subcommand"` 可核）。
-> 历史文档里出现过的 `patchouli.ask` / `patchouli.recent` / `patchouli.search` / `patchouli.show` / `patchouli.topics` / `patchouli.tune` 在当前源码中**没有注册**——`AskService`、`TopicScheduler`、`/api/tune` 只以服务与 HTTP 面存在。不要按旧表调用。
+> 历史文档里出现过的 `patchouli.ask` / `patchouli.recent` / `patchouli.search` / `patchouli.show` / `patchouli.topics` / `patchouli.tune` 在当前源码中**没有注册**。`AskService` 已删除（2026-11-10），群内不再有任何可主动调用的查词/取卡指令；`TopicScheduler`、`/api/tune` 只以服务与 HTTP 面存在。不要按旧表调用。
 
 | 指令 | 级别 | 参数 | 功能描述 |
 | :--- | :--- | :--- | :--- |
-| `patchouli.status` | 群友 | 无 | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率、状态机阶段与 AIMD 三闸门 |
+| `patchouli.status` | 管理员 | `adminUsers` | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率、状态机阶段与 AIMD 三闸门 |
 | `patchouli.logon` | 管理员（`adminUsers` 白名单） | 无 | 自动书记**开始**：录制期相位锁定 `BURSTING`、消息落 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`、2h 静默熔断。回包「自动书记开始」 |
 | `patchouli.logoff` | 管理员（`adminUsers` 白名单） | 无 | 自动书记**结束**：立即交付缓冲（不足 2 条丢弃）并删除录制文件。回包「自动书记结束」 |
 
@@ -177,7 +177,7 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 ### 3.5 公开面已下线；长图改走管理面 `/api/card/:id`
 
-`/k/*` 整条公开只读面（阅读页、`/k/api/entries/:id`、`/k/card/:id`）**已删除**——不做需要对外暴露的端点，避免额外运维面。
+公开只读面**已整体删除**：插件不注册任何无鉴权的对外端点，词条只以长图卡片流出，管理面 `/patchouli` 绑 Koishi 后台管理员。
 
 | 路由 | 语义 |
 | :--- | :--- |
@@ -185,8 +185,30 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 材质口径：单一暗色「玻璃」模式——画布由三层环境光（青绿 / 靛蓝 / 琥珀，纵向 1320px 无缝平铺）+ 低频噪点构成，面板为半透明白（158° 渐变 + `blur(26px) saturate(1.45)` + 顶部 1px 高光 + 斜向镜面 sheen + 双层投影）。人名一律由 `.nm` chip 包裹，色相 = `FNV-1a(name) % 360`，同名同色、跨词条一致。
 
-脱敏边界：出图一律过 `src/wiki/mask.ts`（发言人名 / 引证署名 / 支持与质疑者 / `@提及` / 正文裸写昵称 / 5–12 位号码）。
-长图页脚只带词条 id，不再有 `/k` 直链。
+脱敏边界：出图一律过 `src/wiki/mask.ts`（发言人名 / 引证署名 / 支持与质疑者 / `@提及` / 正文裸写昵称 / 5–12 位号码）。底图与取色：底图与一言由**素材池**（`src/media/pool.ts`）以固定目录做生产 / 消费解耦，
+渲染器本身不联网——取不到素材就出无图版式，绝不因网络问题失败。
+
+材质：底图只当色场用（`blur(14px) saturate(1.5) brightness(.86)` + 12% 放大吃掉模糊羽化），
+图与文字之间垫三层——`.veil`（柔纱）/ `.tint`（分区压暗：顶部 190px 内 `.46` 让页眉透出画面、
+300px 后 `0.8→0.86` 稳住正文对比度）/ `.content`；卡片本体 `border-radius:26px + overflow:hidden`
+把底图裁在圆角内，导出图就是卡片本身。取色：页内 64×64 直方图取色相主峰写 `--pk-accent-h`，
+驱动状态徽章 / 章节号 / 日期 / 术语 / 共识点。
+
+### 3.4 素材池（背景图 / 一言）
+
+- **目录即契约**：`<mediaDir>/<image|saying>/pending/` 放可消费素材，`used/` 放离线复用中的素材。
+  `<mediaDir>` 默认 `<wikiDir>/.patchouli/media`，可用 `media.dir` 覆盖。
+- **生产者**（`ensureFilled`）：可用素材低于 `media.lowWater` 时抓 `media.batch` 条补齐；
+  图片按 `content-type` 校验（只收 `image/*`，≤ 8 MiB），一言解析 `{ text }` 并去重、截断 120 字。
+  同类补货单飞，失败静默（上游 5xx / 断网只是不补货）。
+- **消费者**（`take`）：按文件名 FIFO 取最早一条；在线模式读完即删，离线模式移入 `used/`。
+  渲染路径为 `take('image')` → `data:` URI、`take('saying')` → 文本，二者互不依赖。
+- **离线模式**（`media.offline`，控制台可见）：生产者不触网；`used/` 里超过 `media.cooldownHours`
+  的素材由 `sweep` 改名回 `pending/`，于是同一批素材环形复用。启动时 `prefillMedia()` 补一次货，
+  不阻塞插件挂载。
+- **页眉与页脚**：页眉左侧是**独立自然数序号**（`#1`、`#2`…，与词条 id 无关，首次渲染时分配、
+  同一词条恒同号，落盘 `<wikiDir>/.patchouli/card-seq.json`，重启接着数）；页脚只放一句话（一言），
+  没有一言时整块页脚不渲染。
 
 ### 3.6 自动书记存储（`src/plugin/scribe.ts`）
 
