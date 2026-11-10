@@ -42,7 +42,7 @@ test('DELIVERY-BATCH-01: 有 broadcast 时一次批量提交，重试策略原�
   assert.deepEqual(result, { ok: true, delivered: 2, total: 2, outcomes: result.outcomes });
 });
 
-test('DELIVERY-BATCH-02: 服务只有 deliver 时退化为逐个投递，逐个累加', async () => {
+test('DELIVERY-BATCH-02: 服务只有 deliver、没有 broadcast → NO_BROADCAST，不退化逐个投递', async () => {
   const seen = [];
   const ctx = {
     'miyako-delivery': {
@@ -57,12 +57,13 @@ test('DELIVERY-BATCH-02: 服务只有 deliver 时退化为逐个投递，逐个�
     { kind: 'channel', channelId: 'onebot:2' },
   ];
   const result = await deliverCardToTargets(ctx, targets, PNG, { dedupeKeyOf: keyOf });
-  assert.deepEqual(seen, ['onebot:1', 'onebot:2']);
-  assert.equal(result.delivered, 2);
-  assert.equal(result.total, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.delivered, 0);
+  assert.equal(result.outcomes[0].error?.code, 'NO_BROADCAST');
+  assert.deepEqual(seen, [], '不得回退到逐个 deliver');
 });
 
-test('DELIVERY-BATCH-03: 无投递服务时相册目标结构化失败，不抛出', async () => {
+test('DELIVERY-BATCH-03: 无投递服务时结构化失败，不抛出', async () => {
   const targets = [{ kind: 'album', channelId: 'onebot:1', albumId: 'a' }];
   const result = await deliverCardToTargets({}, targets, PNG, { dedupeKeyOf: keyOf });
   assert.equal(result.ok, false);

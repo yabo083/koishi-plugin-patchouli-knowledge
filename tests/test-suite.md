@@ -191,7 +191,7 @@
 | **MEDIA-01..08** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘；配置 `apiKey` 时附加 `key` 参数且保留既有查询串、未配置则匿名 | `MediaPool` + 桩 fetch |
 | **CARDSEQ-01..06** | 卡片序号（按群独立） | 每群各自从 1 递增；同一词条恒同号且与传入群无关；跨实例延续（文件 `{version:2,channels:{群:{next,map}}}`）；同 id 并发同号、异 id 不重号；结构不符 / 损坏一律当空表从头数；空路径只内存计数 | `CardSequence` |
 | **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页眉带序号、页脚为一言、整张卡不含任何 URL | `registerWebUi` 模拟 Router + 假 page |
-| **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；服务缺失频道降级 bot、相册结构化失败；服务异常结构化返回；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
+| **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；**服务缺失时频道目标也显式失败且不触碰 bot**；服务异常收敛为 `DELIVERY_FAILED`；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
 | **ALBUM-01..08** | 群相册候选目录 | 投递服务优先、空结果回退 bot；`data.attach_info`/`has_more` 翻页；单群空结果保留旧候选；退群丢弃；union 以空值为首并保留已配置未探测项；频道条目归一；缓存往返与损坏容错；`get_group_list` 覆盖全部群 | `probeGroupAlbums` / `mergeAlbumCandidates` / `albumSchemaUnion` / `readAlbumCache` |
 | **WEEKLY-01..05** | 知识周报排程 | 空表达式回落默认并按 `Asia/Shanghai` 注册；配置表达式收敛空白后使用；段数不足 / 宿主解析抛错 / 缺 `scheduleCron` 一律不注册且留可读告警 | `registerWeeklyCron` |
 

@@ -123,45 +123,44 @@ test('DELIVERY-03: delivery 服务抛错 → 结构化失败而不是外抛', as
   assert.equal(outcome.error.message, '上游炸了');
 });
 
-test('DELIVERY-04: 无 delivery 服务时频道目标走 bot 直发', async () => {
+test('DELIVERY-04: 无 delivery 服务时频道目标也显式失败，绝不绕过服务直发', async () => {
   const group = createBot('onebot');
   const ctx = { bots: [group.bot] };
 
   const outcome = await deliverElements(ctx, { channelId: 'onebot:854365377' }, ['hello']);
-  assert.equal(outcome.ok, true);
-  assert.equal(outcome.messageId, 'mid-1');
-  assert.equal(outcome.attempts, 1);
-  assert.deepEqual(group.sent.messages, [{ channelId: '854365377', content: ['hello'] }]);
-
-  const priv = await deliverElements(ctx, { channelId: 'onebot:private:10000' }, ['hi']);
-  assert.equal(priv.ok, true);
-  assert.equal(priv.messageId, 'mid-private');
-  assert.deepEqual(group.sent.privates, [{ userId: '10000', content: ['hi'] }]);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error.code, 'NO_DELIVERY_SERVICE');
+  assert.equal(outcome.attempts, 0);
+  assert.deepEqual(group.sent.messages, [], '不得绕过 miyako-delivery 直接发消息');
+  assert.deepEqual(group.sent.privates, []);
 });
 
-test('DELIVERY-05: 无可用 bot / 平台不匹配 / 地址非法 → 结构化失败', async () => {
+test('DELIVERY-05: 服务缺失时平台不匹配 / 地址非法也不影响判定（契约先行）', async () => {
   const none = await deliverElements({}, { channelId: 'onebot:1' }, ['x']);
   assert.equal(none.ok, false);
-  assert.equal(none.error.code, 'NO_AVAILABLE_BOT');
-  assert.equal(none.attempts, 0);
+  assert.equal(none.error.code, 'NO_DELIVERY_SERVICE');
 
   const mismatch = await deliverElements({ bots: [createBot('qq').bot] }, { channelId: 'onebot:1' }, ['x']);
-  assert.equal(mismatch.ok, false);
-  assert.equal(mismatch.error.code, 'NO_AVAILABLE_BOT');
+  assert.equal(mismatch.error.code, 'NO_DELIVERY_SERVICE');
 
   const invalid = await deliverElements({ bots: [] }, { channelId: 'onebot::1' }, ['x']);
-  assert.equal(invalid.ok, false);
-  assert.equal(invalid.error.code, 'INVALID_CHANNEL');
+  assert.equal(invalid.error.code, 'NO_DELIVERY_SERVICE');
 });
 
-test('DELIVERY-06: bot 发送失败被捕获；无服务时相册目标明确失败', async () => {
-  const failing = createBot('onebot', { fail: true });
-  const failed = await deliverElements({ bots: [failing.bot] }, { channelId: 'onebot:1' }, ['x']);
+test('DELIVERY-06: 服务抛错被收敛为 DELIVERY_FAILED；相册目标同样要求服务', async () => {
+  const broken = {
+    'miyako-delivery': {
+      deliver: async () => {
+        throw new Error('上游炸了');
+      },
+    },
+  };
+  const failed = await deliverElements(broken, { channelId: 'onebot:1' }, ['x']);
   assert.equal(failed.ok, false);
-  assert.equal(failed.error.code, 'BOT_SEND_FAILED');
-  assert.equal(failed.attempts, 1);
+  assert.equal(failed.error.code, 'DELIVERY_FAILED');
+  assert.equal(failed.error.message, '上游炸了');
 
-  const album = await deliverElements({ bots: [failing.bot] }, { kind: 'album', channelId: 'onebot:1', albumId: 'a' }, ['x']);
+  const album = await deliverElements({}, { kind: 'album', channelId: 'onebot:1', albumId: 'a' }, ['x']);
   assert.equal(album.ok, false);
   assert.equal(album.error.code, 'NO_DELIVERY_SERVICE');
   assert.equal(album.attempts, 0);

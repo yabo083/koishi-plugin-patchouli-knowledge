@@ -26,7 +26,7 @@ sequenceDiagram
     Dispatcher-->>Plugin: DispatcherResult (WikiEntry + qualityScore + discardReason)
     Plugin->>Storage: WikiEngine.saveEntry & LocalStore.saveEntry
     Plugin->>Detector: AIMD 控制器 updateParameters (闭环动态调节)
-    Plugin-->>User: ctx['miyako-delivery'] / bot.sendMessage (沉淀通知，默认静默)
+    Plugin-->>User: ctx['miyako-delivery'] (沉淀通知 / 卡片投递，契约唯一)
 ```
 
 ---
@@ -47,7 +47,7 @@ sequenceDiagram
 
 ## 2.1 投递与查询的服务边界
 
-- 投递统一走 `ctx['miyako-delivery']`（`koishi-plugin-miyako-delivery`）；**不是** `ctx.notifier`——目标宿主上后者已被 `@koishijs/plugin-notifier` 占用。服务缺失时频道目标降级为 `bot.sendMessage`，相册目标返回结构化失败。
+- 投递统一走 `ctx['miyako-delivery']`（`koishi-plugin-miyako-delivery`）；**不是** `ctx.notifier`——目标宿主上后者已被 `@koishijs/plugin-notifier` 占用。**服务缺失即 `NO_DELIVERY_SERVICE`，没有 bot 直发降级**——投递属于生态基础设施，契约不满足就显式失败。
 - 每日主题校准由 `src/plugin/topic-scheduler.ts` 调度，内核在 `src/wiki/topics.ts`；调度器只记日切水位与重试，绝不直接调用模型或写词条。
 
 ## 2.2 群相册候选目录（`src/plugin/albums.ts`）
@@ -219,7 +219,7 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
   留空恢复相册投递。主题周报不受影响。
 - 与 HTTP 导出共用 `src/plugin/card-pipeline.ts`（脱敏 + 素材池 + 序号），不存在两条出图路径。
 - **重试与幂等归 `miyako-delivery`**：多目标走它的 `broadcast`（一次 Write-Ahead + 每目标独立指数退避），
-  本插件只透传 `retry: { maxAttempts, baseDelayMs }`，不自建队列；服务缺失时才退化为 bot 直发（单次）。
+  本插件只透传 `retry: { maxAttempts, baseDelayMs }`，不自建队列；服务缺失或未实现 `broadcast` 一律结构化失败。
 - **管理面鉴权**：`security.apiToken` 未配置时 `/patchouli/api/*` **一律 403**（fail closed）。
   凭据可用 `Authorization: Bearer`、`x-api-token`、`?token=` 或 `POST <base>/login` 换取的 HttpOnly Cookie；
   页面用 `/patchouli?token=…` 打开一次即持久化到 localStorage 并自动换取 Cookie。

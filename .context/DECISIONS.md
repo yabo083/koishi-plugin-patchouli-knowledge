@@ -63,7 +63,7 @@
 - **背景**：目标宿主 bren9np 已加载 `@koishijs/plugin-notifier`（Console 通知中心），`ctx.notifier` 被占用；基础设施插件需要独立命名空间。
 - **决策**：
   1. 包名 `koishi-plugin-miyako-delivery`、插件名 `miyako-delivery`、服务名 `miyako-delivery` 三者统一；
-  2. 所有消费方只读 `ctx['miyako-delivery']`；`patchouli` 的桥接层 `src/plugin/delivery.ts` 对缺失服务降级为频道 `bot.sendMessage`，相册目标返回结构化失败；
+  2. 所有消费方只读 `ctx['miyako-delivery']`；`patchouli` 的桥接层 `src/plugin/delivery.ts` **只认该服务**：缺失返回 `NO_DELIVERY_SERVICE`、缺 `broadcast` 返回 `NO_BROADCAST`，不再有 `bot.sendMessage` 降级；
   3. 相册语义唯一实现于 miyako-delivery（`get_qun_album_list` + `upload_image_to_qun_album`），卡片 HTML→PNG 渲染留在调用方，符合「不做渲染 DSL」红线。
 - **后果**：与宿主既有通知服务共存；跨插件契约是结构化类型，不需要运行时互相 import。
 

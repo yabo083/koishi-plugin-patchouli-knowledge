@@ -164,7 +164,7 @@
 - `patchouli.ask <问题>`：**检索前置、零幻觉**——先查本地真实词条，0 条直接答「馆里未曾记载过此事」，绝不唤醒模型编造；1 条直接命中，多条按编号选择（TTL 5 分钟，只有持选择态的问询者发纯数字才会被消费），同一问询者最小间隔 3 秒 / 每分钟 8 次；
 - 命中优先输出卡片图（宿主提供 puppeteer 时），否则回 1~3 行纯文本；卡片为自包含 PNG（米白底、720px 宽、无脚本无外链），超长按底部截断；不再输出任何公开链接；
 - 不提供公开只读网页 / JSON 端点；知识只在群内以文字或卡片图交付，管理面仍是鉴权的 `/patchouli`；
-- 投递优先桥接宿主 `ctx['miyako-delivery']`（koishi-plugin-miyako-delivery **>= 0.3.1**，从 0.3.1 起跳过 `hidden` 的模拟 Bot），缺失时频道目标透明降级为 `bot.sendMessage`，相册目标返回结构化失败。
+- 投递优先桥接宿主 `ctx['miyako-delivery']`（koishi-plugin-miyako-delivery **>= 0.3.1**，从 0.3.1 起跳过 `hidden` 的模拟 Bot），服务缺失时返回 `NO_DELIVERY_SERVICE`（不降级为 `bot.sendMessage`），批量投递另要求 `broadcast`。
 
 ---
 

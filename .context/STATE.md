@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **0.8.15 投递契约收紧（2026-11-10）**：`miyako-delivery` 定为生态基础设施，桥接层删除全部降级路径——无服务一律 `NO_DELIVERY_SERVICE`（不再 bot 直发）、无 `broadcast` 一律 `NO_BROADCAST`（不再逐个退化）；`sendViaBot`/`listBots`/`pickSender`/`parseChannelAddress` 等约 100 行连同 `BotHandle` 类型一并删除。
 - **0.8.14 派生数据不做兼容（2026-11-10）**：按「只有消息记录值得保」的原则，删掉 `CardSequence` 的旧版全局 `{next,map}` 迁移与「空桶认领」分支——结构不符即当空表、每群重新从 1 数；`/api/status` 也不再为测试替身做缺省兜底（替身补齐 `media`）。`CARDSEQ-07` 随之删除。
 - **0.8.13 治理补丁（2026-11-10）**：①投递重试改走 `miyako-delivery.broadcast`（一次 Write-Ahead + 每目标指数退避），仅透传 `retry:{maxAttempts:4,baseDelayMs:3000}`，不自建队列；②**全部管理面 API 加鉴权**（`security.apiToken` 未配置即 403 fail closed；Bearer / x-api-token / `?token` / 登录换 HttpOnly Cookie 四路，页面 `?token=` 引导自动持久化）；③配置合并 `topicDelivery`+`entryDelivery` → `albumDelivery`（词条与主题共用一个相册列表），清掉 `query.enabled/askEnabled/cardImages` 残留键；④素材池遥测进 `/api/status.media`（两侧水位 + `produced/failed/consumed/swept`）。
 - **产品决策：周报 → 讨论沉淀（2026-11-10，0.8.10）**：①页眉序号改为**按群独立计数**（`channels[<群号>]` 分桶、每群从 1 开始、同一词条恒同号、旧全局文件自动迁移）；②词条改为**每轮讨论沉淀后立即**投递到选定群相册（`entryDelivery.enabled`，相册复用 `topicDelivery.albums`），知识周报只保留主题、维持按周 cron；②出图收成单一路径 `src/plugin/card-pipeline.ts`（管理面导出与群内投递共用）；③灰度改道 `entryDelivery.redirectChannelId`：非空时所有词条卡片改发该群聊天、不进相册——本次先指向私人测试群 `836510950`，观察一周后清空恢复正常投递；④新增 `ENTRY-DELIVER-01..05`。
