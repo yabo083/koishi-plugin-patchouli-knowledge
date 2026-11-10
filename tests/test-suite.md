@@ -225,7 +225,7 @@
 | **MASK-03** | 视图脱敏一致性 | `participants` / `quotes.speaker` / `proponents` / `opponents` 全部脱敏且同一人前后一致 | `maskPublicView` |
 | **MASK-04** | 提及与号码 | `@昵称` 与 5~12 位号码（含群号）被替换；伪号 ≠ 任何真实号；同号同伪号 | 先登记后替换 |
 | **MASK-05** | 不改入参 | 深比较原对象不变；短名 / 空串 / 无提及不崩 | 纯函数投影 |
-| **LONGIMAGE-01** | 长图结构 | 含标题、`/k/<id>` 直链；`<script` 计数 0；外链资源计数 0 | 自包含契约 |
+| **LONGIMAGE-01** | 长图结构 | 含标题与词条 id；`<script` 计数 0；外链计数 0（仅允许内联 SVG 命名空间）；五要素（立场/支持/质疑/论据/反驳）以「争点块」呈现；人名由 `.nm` chip 包裹且带 `--nm-bg` 色相变量；宽度 720 | 自包含 + 设计契约 |
 | **LONGIMAGE-02** | 默认脱敏 | 含真实昵称与 QQ 号的视图出图后，HTML 中不出现原昵称与原号码，同一人别名一致 | `masked` 默认 true |
 | **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
 | **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |

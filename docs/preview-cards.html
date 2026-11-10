@@ -2,137 +2,175 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>帕秋莉词条卡片预览 · 3 例</title>
+<title>帕秋莉词条卡片 · 重设计预览</title>
 <style>
-  html,body{margin:0;padding:0;background:#070d0b}
-  body{padding:36px 0 60px;display:flex;flex-direction:column;align-items:center;gap:40px;
-       font-family:system-ui,-apple-system,"Segoe UI","Noto Sans SC",sans-serif;color:#7e968b}
-  .label{width:720px;font:11px ui-monospace,monospace;letter-spacing:.18em;color:#3ddc9a;opacity:.85}
-  .label small{color:#5d7268;letter-spacing:.08em}
-  .card{margin:0 auto;box-shadow:0 0 0 1px #16241d}
-  
-*{box-sizing:border-box;margin:0;padding:0}
-html{background:#0a120f}
-body{background:#0a120f;color:#dbe6df;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif;line-height:1.65}
-.card{width:720px;background:#0e1714;border-top:2px solid #0fa36b;padding:44px 48px 34px}
-.eyebrow{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:9px;letter-spacing:.34em;text-transform:uppercase;color:#0fa36b}
-h1{font-size:29px;line-height:1.34;font-weight:650;letter-spacing:.01em;margin:14px 0 16px;color:#f0f6f2}
-.meta{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-bottom:15px;border-bottom:1px solid #1e2d26;font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;letter-spacing:.08em;color:#7e968b}
-.badge{border:1px solid #0fa36b;border-radius:2px;padding:2px 8px;font-size:9px;letter-spacing:.16em;color:#3ddc9a}
-.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:15px}
-.tag{border:1px solid #24352d;border-radius:2px;padding:2px 8px;font-size:10px;letter-spacing:.06em;color:#8fa79b}
-.sec{margin-top:24px;padding-top:24px;border-top:1px solid #1b2922}
-.sec>h2{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;font-weight:600;letter-spacing:.26em;text-transform:uppercase;color:#3ddc9a;margin-bottom:12px}
-.sec>p{font-size:13px;line-height:1.85;color:#cad8d0;white-space:pre-line}
-.list{list-style:none}
-.list li{position:relative;padding-left:16px;margin-bottom:8px;font-size:12.5px;line-height:1.75;color:#cad8d0}
-.list li:before{content:"";position:absolute;left:0;top:.62em;width:6px;height:1px;background:#0fa36b}
-.matrix{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}
-.matrix th{padding:0 10px 8px;border-bottom:1px solid #26382f;font-family:ui-monospace,monospace;font-size:9px;font-weight:500;letter-spacing:.16em;text-align:left;color:#7e968b}
-.matrix td{padding:12px 10px;border-bottom:1px solid #182620;vertical-align:top;line-height:1.68;color:#cad8d0}
-.matrix td.viewpoint{font-weight:600;color:#f0f6f2}
-.dash{color:#4d6157}
-.args{list-style:none}
-.args li{position:relative;padding-left:12px;margin-bottom:5px}
-.args li:before{content:"";position:absolute;left:0;top:.6em;width:4px;height:1px;background:#3a4d43}
-.quote{margin-bottom:10px;padding:13px 16px;border-left:1px solid #b9a1d8;border-radius:2px;background:#111d18}
-.quote blockquote{font-size:12.5px;line-height:1.8;color:#d7e2db}
-.quote figcaption{margin-top:8px;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.14em;color:#b9a1d8}
-.quote figcaption:before{content:"— "}
-.foot{display:flex;justify-content:space-between;gap:16px;margin-top:30px;padding-top:14px;border-top:1px solid #1e2d26;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.2em;color:#63796e}
 
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{background:#05080c}
+body{
+  position:relative;min-height:100%;padding:44px 0 56px;
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  color:#eef4f1;-webkit-font-smoothing:antialiased;
+  background-color:#05080c;
+  background-image:
+    radial-gradient(680px 480px at 4% 18%,rgba(24,163,124,.24),transparent 68%),
+    radial-gradient(600px 520px at 106% 52%,rgba(86,110,238,.19),transparent 68%),
+    radial-gradient(700px 540px at 32% 86%,rgba(206,150,86,.12),transparent 70%);
+  background-size:100% 1320px;
+  background-repeat:repeat-y;
+}
+body::before{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.09'/%3E%3C/svg%3E");
+}
+.sheet{position:relative;width:720px;margin:0 auto;padding:0 40px}
+.glass{
+  position:relative;isolation:isolate;border-radius:24px;
+  background:linear-gradient(158deg,rgba(255,255,255,.125),rgba(255,255,255,.045) 54%,rgba(255,255,255,.062));
+  border:1px solid rgba(255,255,255,.12);
+  border-top-color:rgba(255,255,255,.24);
+  border-left-color:rgba(255,255,255,.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.24),
+    inset 0 -1px 0 rgba(0,0,0,.28),
+    0 22px 48px rgba(0,0,0,.38);
+  backdrop-filter:blur(26px) saturate(1.45);
+}
+.glass::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(118deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,.02) 26%,transparent 46%,transparent 78%,rgba(255,255,255,.035) 100%);
+  mix-blend-mode:screen;
+}
+.head{padding:30px 30px 26px;overflow:hidden}
+.head::after{
+  content:"";position:absolute;inset:-40% -30% auto auto;width:320px;height:320px;border-radius:50%;
+  background:radial-gradient(circle,rgba(61,220,154,.20),transparent 68%);pointer-events:none;
+}
+.eyebrow{font-size:10.5px;letter-spacing:.24em;text-transform:uppercase;color:rgba(202,226,216,.66);font-weight:600}
+h1{margin-top:14px;font-size:29px;line-height:1.32;font-weight:700;letter-spacing:-.2px;color:#f6fbf8}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px}
+.badge{
+  display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;
+  font-size:11px;font-weight:600;letter-spacing:.04em;
+  background:rgba(45,212,148,.16);color:#8cf0c2;border:1px solid rgba(72,226,164,.32);
+}
+.badge[data-status="tentative"]{background:rgba(226,170,72,.16);color:#f3cd8a;border-color:rgba(236,186,96,.32)}
+.badge[data-status="open"]{background:rgba(110,124,244,.16);color:#b8c3ff;border-color:rgba(126,140,250,.32)}
+.date{font-size:12px;color:rgba(214,230,222,.62);letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+.tag{
+  padding:3px 10px;border-radius:999px;font-size:11.5px;letter-spacing:.02em;
+  color:rgba(226,240,233,.78);background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.10);
+}
+.sec{margin-top:20px;padding:26px 28px 24px}
+.sec-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.sec-no{font:600 10.5px/1 ui-monospace,"Cascadia Mono",monospace;color:rgba(120,214,178,.85);letter-spacing:.1em}
+.sec h2{font-size:12.5px;font-weight:650;letter-spacing:.14em;color:rgba(232,246,239,.9)}
+.sec-line{flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.16),rgba(255,255,255,0))}
+p{font-size:14px;line-height:1.92;color:rgba(238,246,242,.9);letter-spacing:.005em}
+p+p{margin-top:12px}
+.bullets{list-style:none;display:flex;flex-direction:column;gap:9px}
+.bullets li{position:relative;padding-left:18px;font-size:13.5px;line-height:1.8;color:rgba(238,246,242,.88)}
+.bullets li::before{content:"";position:absolute;left:2px;top:.72em;width:6px;height:6px;border-radius:50%}
+.bullets.keep li::before{background:rgba(61,220,154,.9);box-shadow:0 0 10px rgba(61,220,154,.55)}
+.bullets.split li::before{background:rgba(240,176,92,.92);box-shadow:0 0 10px rgba(240,176,92,.5)}
+.view+.view{margin-top:18px;padding-top:18px;border-top:1px solid rgba(255,255,255,.09)}
+.view h3{font-size:15.5px;line-height:1.55;font-weight:650;color:#f4faf7}
+.side{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:10px}
+.side-label{font-size:10.5px;letter-spacing:.14em;font-weight:600;color:rgba(200,222,212,.55)}
+.side-label.pro{color:rgba(120,226,178,.8)}
+.side-label.con{color:rgba(240,190,120,.8)}
+.side-names{display:flex;flex-wrap:wrap;gap:5px}
+.arg-group{margin-top:11px;padding-left:12px;border-left:1px solid rgba(61,220,154,.28)}
+.arg-group.counter{border-left-color:rgba(240,176,92,.3)}
+.arg-label{display:block;font-size:10.5px;letter-spacing:.14em;font-weight:600;color:rgba(200,222,212,.5);margin-bottom:5px}
+.arg-group ul{list-style:none;display:flex;flex-direction:column;gap:5px}
+.arg-group li{font-size:13px;line-height:1.78;color:rgba(233,242,237,.84)}
+.quote{position:relative;padding:16px 18px 14px;border-radius:16px;background:linear-gradient(158deg,rgba(255,255,255,.07),rgba(255,255,255,.028));border:1px solid rgba(255,255,255,.10);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.quote+.quote{margin-top:10px}
+.quote::before{content:"\201C";position:absolute;top:-2px;right:14px;font-size:40px;line-height:1;color:rgba(61,220,154,.22);font-family:Georgia,serif}
+.quote blockquote{font-size:14px;line-height:1.85;color:rgba(241,248,244,.92)}
+.quote figcaption{margin-top:9px;display:flex;justify-content:flex-end}
+.tl{list-style:none;position:relative;padding-left:20px}
+.tl::before{content:"";position:absolute;left:4px;top:6px;bottom:10px;width:1px;background:linear-gradient(180deg,rgba(61,220,154,.42),rgba(61,220,154,.06))}
+.tl-item{position:relative;padding-bottom:16px}
+.tl-item:last-child{padding-bottom:0}
+.tl-item::before{content:"";position:absolute;left:-19px;top:6px;width:7px;height:7px;border-radius:50%;background:rgba(61,220,154,.85);box-shadow:0 0 0 3px rgba(61,220,154,.14)}
+.tl-date{font:600 10.5px/1 ui-monospace,"Cascadia Mono",monospace;letter-spacing:.08em;color:rgba(120,214,178,.8)}
+.tl-title{margin-top:6px;font-size:14px;line-height:1.7;font-weight:600;color:rgba(242,250,246,.92)}
+.tl-note{margin-top:4px;font-size:12.8px;line-height:1.75;color:rgba(226,238,232,.62)}
+.tl-contrib{color:rgba(226,238,232,.74)}
+.gl{display:flex;flex-direction:column;gap:10px}
+.gl-row dt{font-size:13px;font-weight:600;color:rgba(150,232,198,.92)}
+.gl-row dd{margin-top:3px;font-size:12.8px;line-height:1.75;color:rgba(226,238,232,.66)}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:24px;padding:0 6px;
+  font:500 10.5px/1 ui-monospace,"Cascadia Mono",monospace;letter-spacing:.16em;color:rgba(196,220,209,.42)}
+.nm{
+  display:inline-block;margin:0 .1em;padding:.05em .42em .1em;border-radius:.42em;
+  font-weight:600;font-size:.94em;line-height:1.45;white-space:nowrap;
+  background:var(--nm-bg);color:var(--nm-fg);border:1px solid var(--nm-bd);
+}
+
+body{padding:56px 0 72px;display:flex;flex-direction:column;align-items:center;gap:56px}
+.sheet{box-shadow:0 40px 120px rgba(0,0,0,.55)}
+.caption{width:720px;margin:-32px auto 0;font:500 11px/1.6 ui-monospace,monospace;letter-spacing:.14em;color:rgba(196,220,209,.45)}
+.caption b{color:rgba(120,226,178,.85);font-weight:600}
 </style>
 </head>
 <body>
-<div class="label">01 · TOPIC · <small>2026-11-09-topic-c8a69ccd</small></div>
-<main class="card">
-<header>
-<p class="eyebrow">不动的大图书馆 · 词条长图</p>
+<main class="sheet">
+<section class="glass head">
+<p class="eyebrow">不动的大图书馆 · 词条</p>
 <h1>《明日方舟》特化模式机制对策、干员抓位权衡与技能结算判定</h1>
-<div class="meta"><span class="badge">待考</span><span>2026-11-09</span></div>
+<div class="meta"><span class="badge" data-status="tentative">待考</span><span class="date">2026-11-09</span></div>
 <div class="tags"><span class="tag">明日方舟</span><span class="tag">集成战略</span><span class="tag">卫戍协议</span><span class="tag">关卡机制</span><span class="tag">干员抓位</span><span class="tag">技能判定</span><span class="tag">反伤机制</span></div>
-</header>
-<section class="sec"><h2>摘要</h2><p>追问在集成战略高难与卫戍协议等特化玩法中，面对棘手机制怪时的干员抓位优先级与技能交互结算逻辑</p></section>
-<section class="sec"><h2>主题综述</h2><p>讨论起步于集成战略高难树海环境的解法复盘。群友围绕黑流开局对策展开技术交锋，聚焦于高台与地面决战技在应对刺箱反伤机制时的判定结算与实操可行性，权衡高难抗性下的战术解法。
+</section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">01</span><h2>摘要</h2><span class="sec-line"></span></header><p>追问在集成战略高难与卫戍协议等特化玩法中，面对棘手机制怪时的干员抓位优先级与技能交互结算逻辑</p></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">02</span><h2>主题综述</h2><span class="sec-line"></span></header><p>讨论起步于集成战略高难树海环境的解法复盘。群友围绕黑流开局对策展开技术交锋，聚焦于高台与地面决战技在应对刺箱反伤机制时的判定结算与实操可行性，权衡高难抗性下的战术解法。</p><p>随后，对策探讨由集成战略延伸至卫戍协议及常规高难关卡。针对不同战斗环境中的棘手敌人，群友深入拆解了冻河、霍尔海雅等特化干员的战术价值与叠层机制，重新评估其在特定模式下的抓位权重与阵容构建逻辑。</p></section>
+<section class="sec glass timeline"><header class="sec-head"><span class="sec-no">03</span><h2>时间轴</h2><span class="sec-line"></span></header><ul class="tl"><li class="tl-item"><span class="tl-date">2026-11-06</span><p class="tl-title">肉鸽黑流对策与刺箱反伤机制判定交锋</p><p class="tl-note">剖析高难肉鸽黑流开局与高台/地面决战技应对刺箱反伤的机制判定。</p><p class="tl-note tl-contrib">剖析高难肉鸽黑流开局与高台/地面决战技应对刺箱反伤的机制判定。</p></li><li class="tl-item"><span class="tl-date">2026-11-09</span><p class="tl-title">卫戍协议干员抓位与高难怪机制对策探讨</p><p class="tl-note">拓展至卫戍协议模式，探讨冻河与霍尔海雅的叠层机制与干员抓位优先级。</p><p class="tl-note tl-contrib">拓展至卫戍协议模式，探讨冻河与霍尔海雅的叠层机制与干员抓位优先级。</p></li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">04</span><h2>共识</h2><span class="sec-line"></span></header><ul class="bullets keep"><li>刺箱的反伤机制对常规决战技形成制约，需依赖特定高台或地面手段进行机制判定对策</li><li>在卫戍协议模式下，冻河与霍尔海雅依托叠层机制具备明确的对策战术价值</li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">05</span><h2>分歧</h2><span class="sec-line"></span></header><ul class="bullets split"><li>高台决战技与地面决战技在面对高难刺箱反伤机制时的最优承伤与输出解法边界</li><li>卫戍协议模式中特化对策干员相比常规泛用干员的整体抓位优先级如何定序</li></ul></section>
 
-随后，对策探讨由集成战略延伸至卫戍协议及常规高难关卡。针对不同战斗环境中的棘手敌人，群友深入拆解了冻河、霍尔海雅等特化干员的战术价值与叠层机制，重新评估其在特定模式下的抓位权重与阵容构建逻辑。</p></section>
-<section class="sec"><h2>共识</h2><ul class="list"><li>刺箱的反伤机制对常规决战技形成制约，需依赖特定高台或地面手段进行机制判定对策</li><li>在卫戍协议模式下，冻河与霍尔海雅依托叠层机制具备明确的对策战术价值</li></ul></section>
-<section class="sec"><h2>分歧</h2><ul class="list"><li>高台决战技与地面决战技在面对高难刺箱反伤机制时的最优承伤与输出解法边界</li><li>卫戍协议模式中特化对策干员相比常规泛用干员的整体抓位优先级如何定序</li></ul></section>
-
+<section class="sec glass "><header class="sec-head"><span class="sec-no">06</span><h2>名词注</h2><span class="sec-line"></span></header><dl class="gl"><div class="gl-row"><dt>刺箱</dt><dd>指关卡中具备反弹攻击伤害机制的特殊敌人或障碍单位</dd></div><div class="gl-row"><dt>黑流</dt><dd>指集成战略树海主题中的特化关卡或敌人线路机制</dd></div><div class="gl-row"><dt>卫戍协议</dt><dd>明日方舟的一种特化关卡活动玩法模式</dd></div></dl></section>
 
 <footer class="foot"><span>patchouli-knowledge</span><span>2026-11-09-topic-c8a69ccd</span></footer>
 </main>
-<div class="label">02 · DEBATE · <small>2026-11-09-session-5dcb8e4e74</small></div>
-<main class="card">
-<header>
-<p class="eyebrow">不动的大图书馆 · 词条长图</p>
+<div class="caption"><b>01 · TOPIC</b> &nbsp;2026-11-09-topic-c8a69ccd</div>
+<main class="sheet">
+<section class="glass head">
+<p class="eyebrow">不动的大图书馆 · 词条</p>
 <h1>卫戍玩法中莱塔尼亚阵营外挂香蕉姐构筑与本家策略局限</h1>
-<div class="meta"><span class="badge">待考</span><span>2026-11-09</span></div>
+<div class="meta"><span class="badge" data-status="tentative">待考</span><span class="date">2026-11-09</span></div>
 <div class="tags"><span class="tag">明日方舟</span><span class="tag">卫戍</span><span class="tag">莱塔尼亚</span><span class="tag">构筑分析</span><span class="tag">香蕉姐</span><span class="tag">本家策略</span></div>
-</header>
-<section class="sec"><h2>摘要</h2><p>探讨莱塔尼亚外挂香蕉姐的数值与机制契合度，指出其实战易受搜牌概率限制，并反思本家检索策略的经济陷阱。</p></section>
-<section class="sec"><h2>主题综述</h2><p>讨论围绕莱塔尼亚体系在卫戍玩法中的构筑上限与实操痛点展开。洩矢诹访子 主张莱塔尼亚体系最理想的外挂 5 本核心是「香蕉姐」，其论据建立在机制的高效互补上：车老师提供的「鼓」兼具快速回转、白值加成与召唤物支援三重增益，能够完美契合香蕉姐高倍率短轴输出及其自带的「大兵」召唤物；这一组合既补足了莱塔尼亚阵营紧缺的「真群攻」与 5 本前排扛线能力，后期还可配合大变老师提供双转职，与霍尔海雅形成法术精准与群攻的双核驱动。
+</section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">01</span><h2>摘要</h2><span class="sec-line"></span></header><p>探讨莱塔尼亚外挂香蕉姐的数值与机制契合度，指出其实战易受搜牌概率限制，并反思本家检索策略的经济陷阱。</p></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">02</span><h2>主题综述</h2><span class="sec-line"></span></header><p>讨论围绕莱塔尼亚体系在卫戍玩法中的构筑上限与实操痛点展开。<span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span> 主张莱塔尼亚体系最理想的外挂 5 本核心是「香蕉姐」，其论据建立在机制的高效互补上：车老师提供的「鼓」兼具快速回转、白值加成与召唤物支援三重增益，能够完美契合香蕉姐高倍率短轴输出及其自带的「大兵」召唤物；这一组合既补足了莱塔尼亚阵营紧缺的「真群攻」与 5 本前排扛线能力，后期还可配合大变老师提供双转职，与霍尔海雅形成法术精准与群攻的双核驱动。</p><p>但这套理想构筑随即遭遇了稳定性维度的质疑。<span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span> 从发牌期望的角度提出反驳，指出香蕉姐在实战中极难稳定获取，更以自身「霍尔海雅12回合才来第一张」险些误判卡牌被禁的经历为例，直指该构筑在搜牌不顺时极易陷入节奏断档的死循环。<span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span> 对此表示认可，表明该方案更多是提供一种机制联动的上限理解，而非稳扎稳打的过渡套路。</p><p>由此讨论顺势转向对莱塔尼亚本家机制的批判。<span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span> 揭示了车老师本家策略的致命伤——检索不仅必须花钱转牌，且转牌消耗呈阶梯式递增，经济模型严重劣化；<span class="nm" style="--nm-bg:hsl(338 72% 62% / .17);--nm-bd:hsl(338 80% 70% / .34);--nm-fg:hsl(338 88% 87%)">八意永琳</span> 对此表示赞同并直言「本家策略 太牢了」，认为在检索与抓卡稳定性上远不如杰西卡等体系实用。讨论最终在机制层面达成共识：本期卫戍模式缺乏真正具备自洽强度的大本家系列，过度依赖转牌检索的本家策略造价高昂，实战价值大打折扣。</p></section>
 
-但这套理想构筑随即遭遇了稳定性维度的质疑。洩矢诹访子 从发牌期望的角度提出反驳，指出香蕉姐在实战中极难稳定获取，更以自身「霍尔海雅12回合才来第一张」险些误判卡牌被禁的经历为例，直指该构筑在搜牌不顺时极易陷入节奏断档的死循环。洩矢诹访子 对此表示认可，表明该方案更多是提供一种机制联动的上限理解，而非稳扎稳打的过渡套路。
-
-由此讨论顺势转向对莱塔尼亚本家机制的批判。洩矢诹访子 揭示了车老师本家策略的致命伤——检索不仅必须花钱转牌，且转牌消耗呈阶梯式递增，经济模型严重劣化；八意永琳 对此表示赞同并直言「本家策略 太牢了」，认为在检索与抓卡稳定性上远不如杰西卡等体系实用。讨论最终在机制层面达成共识：本期卫戍模式缺乏真正具备自洽强度的大本家系列，过度依赖转牌检索的本家策略造价高昂，实战价值大打折扣。</p></section>
-<section class="sec"><h2>共识</h2><ul class="list"><li>莱塔尼亚车老师的本家策略因转牌检索费用递增而极度拖累经济，实战体验较牢，不建议盲目玩本家策略。</li></ul></section>
-<section class="sec"><h2>分歧</h2><ul class="list"><li>在不依赖本家高昂检索的前提下，莱塔尼亚前期应如何平稳过渡至 5 本核心成型？</li></ul></section>
-<section class="sec"><h2>观点碰撞矩阵</h2><table class="matrix">
-<colgroup><col style="width:23%"><col style="width:15%"><col style="width:15%"><col style="width:24%"><col style="width:23%"></colgroup>
-<thead><tr><th>立场</th><th>支持</th><th>质疑</th><th>论据</th><th>反驳</th></tr></thead>
-<tbody><tr>
-<td class="viewpoint">莱塔尼亚外挂 5 本香蕉姐是兼顾输出与抗线的优质上限解</td>
-<td>洩矢诹访子</td>
-<td>爱丽丝</td>
-<td><ul class="args"><li>车老师的鼓提供回转、白值与召唤物加成，能全面强化香蕉姐的短轴爆发与自带大兵。</li><li>香蕉姐能直接补足莱塔尼亚最欠缺的真群攻与 5 本扛线需求。</li></ul></td>
-<td><ul class="args"><li>高本核心在实战中上手率极不稳定，关键卡牌可能拖至十几回合不来导致崩盘。</li></ul></td>
-</tr><tr>
-<td class="viewpoint">莱塔尼亚车老师的本家策略存在严重机制缺陷，不宜盲目选用</td>
-<td>洩矢诹访子、八意永琳</td>
-<td><span class="dash">—</span></td>
-<td><ul class="args"><li>检索必须花钱转牌且成本逐次递增，经济消耗过高、收益极不稳定。</li><li>抓卡和检索效率落后于杰西卡等体系，且环境内缺乏强力大本家支撑。</li></ul></td>
-<td><span class="dash">—</span></td>
-</tr></tbody>
-</table></section>
-<section class="sec"><h2>原句引证</h2><figure class="quote"><blockquote>车老师的检索竟然还要花钱转牌，甚至这个转牌花的钱还要越花越多，孩子们千万不要玩本家策略。</blockquote><figcaption>洩矢诹访子</figcaption></figure><figure class="quote"><blockquote>说的好，我刚才一把霍尔海雅12回合才来第一张，要不是我瞅一眼精准奥术都在，我以为因为ban掉了。</blockquote><figcaption>爱丽丝</figcaption></figure></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">03</span><h2>共识</h2><span class="sec-line"></span></header><ul class="bullets keep"><li>莱塔尼亚车老师的本家策略因转牌检索费用递增而极度拖累经济，实战体验较牢，不建议盲目玩本家策略。</li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">04</span><h2>分歧</h2><span class="sec-line"></span></header><ul class="bullets split"><li>在不依赖本家高昂检索的前提下，莱塔尼亚前期应如何平稳过渡至 5 本核心成型？</li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">05</span><h2>观点碰撞</h2><span class="sec-line"></span></header><article class="view"><h3>莱塔尼亚外挂 5 本香蕉姐是兼顾输出与抗线的优质上限解</h3><div class="side"><span class="side-label pro">支持</span><span class="side-names"><span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span></span></div><div class="side"><span class="side-label con">质疑</span><span class="side-names"><span class="nm" style="--nm-bg:hsl(282 72% 62% / .17);--nm-bd:hsl(282 80% 70% / .34);--nm-fg:hsl(282 88% 87%)">爱丽丝</span></span></div><div class="arg-group"><span class="arg-label">论据</span><ul><li>车老师的鼓提供回转、白值与召唤物加成，能全面强化香蕉姐的短轴爆发与自带大兵。</li><li>香蕉姐能直接补足莱塔尼亚最欠缺的真群攻与 5 本扛线需求。</li></ul></div><div class="arg-group counter"><span class="arg-label">反驳</span><ul><li>高本核心在实战中上手率极不稳定，关键卡牌可能拖至十几回合不来导致崩盘。</li></ul></div></article><article class="view"><h3>莱塔尼亚车老师的本家策略存在严重机制缺陷，不宜盲目选用</h3><div class="side"><span class="side-label pro">支持</span><span class="side-names"><span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span><span class="nm" style="--nm-bg:hsl(338 72% 62% / .17);--nm-bd:hsl(338 80% 70% / .34);--nm-fg:hsl(338 88% 87%)">八意永琳</span></span></div><div class="arg-group"><span class="arg-label">论据</span><ul><li>检索必须花钱转牌且成本逐次递增，经济消耗过高、收益极不稳定。</li><li>抓卡和检索效率落后于杰西卡等体系，且环境内缺乏强力大本家支撑。</li></ul></div></article></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">06</span><h2>名词注</h2><span class="sec-line"></span></header><dl class="gl"><div class="gl-row"><dt>鼓</dt><dd>车老师机制所提供的增益道具或效果，具备技能快速回转、白值提升与召唤物支援功能。</dd></div><div class="gl-row"><dt>本家策略</dt><dd>依靠所属阵营专属机制进行检索或强化的运营流派，在此特指莱塔尼亚消耗递增费用进行转牌检索的路线。</dd></div><div class="gl-row"><dt>5本</dt><dd>玩法中的高级别科技或高阶卡牌梯队，通常具备较高的单卡强度。</dd></div></dl></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">07</span><h2>原句引证</h2><span class="sec-line"></span></header><figure class="quote"><blockquote>车老师的检索竟然还要花钱转牌，甚至这个转牌花的钱还要越花越多，孩子们千万不要玩本家策略。</blockquote><figcaption><span class="nm" style="--nm-bg:hsl(46 72% 62% / .17);--nm-bd:hsl(46 80% 70% / .34);--nm-fg:hsl(46 88% 87%)">洩矢诹访子</span></figcaption></figure><figure class="quote"><blockquote>说的好，我刚才一把霍尔海雅12回合才来第一张，要不是我瞅一眼精准奥术都在，我以为因为ban掉了。</blockquote><figcaption><span class="nm" style="--nm-bg:hsl(282 72% 62% / .17);--nm-bd:hsl(282 80% 70% / .34);--nm-fg:hsl(282 88% 87%)">爱丽丝</span></figcaption></figure></section>
 <footer class="foot"><span>patchouli-knowledge</span><span>2026-11-09-session-5dcb8e4e74</span></footer>
 </main>
-<div class="label">03 · DEBATE · <small>2026-11-06-session-e4f05aa4fd</small></div>
-<main class="card">
-<header>
-<p class="eyebrow">不动的大图书馆 · 词条长图</p>
+<div class="caption"><b>02 · DEBATE</b> &nbsp;2026-11-09-session-5dcb8e4e74</div>
+<main class="sheet">
+<section class="glass head">
+<p class="eyebrow">不动的大图书馆 · 词条</p>
 <h1>方舟社区“天意”批评话语的泛化与讨论生态异化</h1>
-<div class="meta"><span class="badge">待考</span><span>2026-11-06</span></div>
+<div class="meta"><span class="badge" data-status="tentative">待考</span><span class="date">2026-11-06</span></div>
 <div class="tags"><span class="tag">明日方舟</span><span class="tag">文艺批评</span><span class="tag">社区生态</span><span class="tag">叙事逻辑</span><span class="tag">天意梗</span></div>
-</header>
-<section class="sec"><h2>摘要</h2><p>剖析方舟社区挪用《新三国》“天意”梗抨击剧作的现象，反思概念泛化对叙事批评及玩家研讨氛围的消解。</p></section>
-<section class="sec"><h2>主题综述</h2><p>讨论始于对社区近期批评风向的反弹。小野塚小町 率先指出社区正陷入被带节奏的怪圈，将影视剧批评中的“天意”概念生硬套入《明日方舟》的剧情审视。他认为这种批评标准极度双标且虚无——若将无法彻底纯粹解释的崇高动机都打成“天意”，那么总辖飞天或临光的骑士精神同样无法幸免；这种将宏大主题无限矮化、将微小瑕疵无限放大的批评话语，本质上消解了作品本身的所有叙事价值。
+</section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">01</span><h2>摘要</h2><span class="sec-line"></span></header><p>剖析方舟社区挪用《新三国》“天意”梗抨击剧作的现象，反思概念泛化对叙事批评及玩家研讨氛围的消解。</p></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">02</span><h2>主题综述</h2><span class="sec-line"></span></header><p>讨论始于对社区近期批评风向的反弹。<span class="nm" style="--nm-bg:hsl(299 72% 62% / .17);--nm-bd:hsl(299 80% 70% / .34);--nm-fg:hsl(299 88% 87%)">小野塚小町</span> 率先指出社区正陷入被带节奏的怪圈，将影视剧批评中的“天意”概念生硬套入《明日方舟》的剧情审视。他认为这种批评标准极度双标且虚无——若将无法彻底纯粹解释的崇高动机都打成“天意”，那么总辖飞天或临光的骑士精神同样无法幸免；这种将宏大主题无限矮化、将微小瑕疵无限放大的批评话语，本质上消解了作品本身的所有叙事价值。</p><p>这就引出了对该梗来源及其词意演变的技术性溯源。<span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span> 一针见血地指出该词在当前语境下「本质恨编剧」，只是拐弯抹角宣泄攻击情绪的代号。<span class="nm" style="--nm-bg:hsl(174 72% 62% / .17);--nm-bd:hsl(174 80% 70% / .34);--nm-fg:hsl(174 88% 87%)">八云紫</span> 随后精准复盘了《新三国》原梗的剧作成因：编剧在该剧中对前置逻辑与原著设定做了大量颠覆性魔改，按推演走向本已脱轨，但最终为了贴合既定历史结局又不得不强行扳回，才催生了突兀的“天意”强行圆场；如今部分玩家却把这种剧作硬伤直接扣在方舟头上，甚至带有玩家脑补受挫后的迁怒色彩。对此 <span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span> 概括为热词传播中必然经历的「先异化再泛化」过程，指明该词已脱离剧作分析范畴，沦为纯粹的情绪标签。</p><p>讨论最后收敛于对玩家社区研讨生态降级的整体审视。<span class="nm" style="--nm-bg:hsl(299 72% 62% / .17);--nm-bd:hsl(299 80% 70% / .34);--nm-fg:hsl(299 88% 87%)">小野塚小町</span> 批评当下方舟社区已丧失了早期的发散性思维，沉溺于围绕不值得讨论的伪概念制造对立；与早期玩家愿意深入干员档案字句进行合理考据与推演的生态相比，当前社区已被泛化梗与情绪化宣泄严重侵蚀。该论点得到了 <span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span> 的认同，全场对流行话语泛滥导致讨论深度丧失的现状形成一致意见。</p></section>
 
-这就引出了对该梗来源及其词意演变的技术性溯源。藤原妹红 一针见血地指出该词在当前语境下「本质恨编剧」，只是拐弯抹角宣泄攻击情绪的代号。八云紫 随后精准复盘了《新三国》原梗的剧作成因：编剧在该剧中对前置逻辑与原著设定做了大量颠覆性魔改，按推演走向本已脱轨，但最终为了贴合既定历史结局又不得不强行扳回，才催生了突兀的“天意”强行圆场；如今部分玩家却把这种剧作硬伤直接扣在方舟头上，甚至带有玩家脑补受挫后的迁怒色彩。对此 藤原妹红 概括为热词传播中必然经历的「先异化再泛化」过程，指明该词已脱离剧作分析范畴，沦为纯粹的情绪标签。
-
-讨论最后收敛于对玩家社区研讨生态降级的整体审视。小野塚小町 批评当下方舟社区已丧失了早期的发散性思维，沉溺于围绕不值得讨论的伪概念制造对立；与早期玩家愿意深入干员档案字句进行合理考据与推演的生态相比，当前社区已被泛化梗与情绪化宣泄严重侵蚀。该论点得到了 藤原妹红 的认同，全场对流行话语泛滥导致讨论深度丧失的现状形成一致意见。</p></section>
-<section class="sec"><h2>共识</h2><ul class="list"><li>“天意”原梗特指剧作前置逻辑改动与既定结局收束断裂时的生硬处理，在当前手游社区中已被脱离原意泛化为宣泄情绪的标签</li><li>社区当前的剧情研讨氛围相比早期缺乏基于文本细节的有效考据与推演，呈现出浮躁与概念滥用倾向</li></ul></section>
-<section class="sec"><h2>分歧</h2><ul class="list"><li>在既定世界观事件收敛的前提下，剧作应如何在宏观事件节点与微观角色动因之间保持自洽？</li></ul></section>
-<section class="sec"><h2>观点碰撞矩阵</h2><table class="matrix">
-<colgroup><col style="width:23%"><col style="width:15%"><col style="width:15%"><col style="width:24%"><col style="width:23%"></colgroup>
-<thead><tr><th>立场</th><th>支持</th><th>质疑</th><th>论据</th><th>反驳</th></tr></thead>
-<tbody><tr>
-<td class="viewpoint">社区滥用“天意”批评剧情是批评逻辑的异化与情绪化发泄</td>
-<td>小野塚小町、藤原妹红、八云紫</td>
-<td><span class="dash">—</span></td>
-<td><ul class="args"><li>原梗源于《新三国》因前序逻辑魔改与结局强行贴合造成的剧作脱节，生搬硬套会抹杀角色本身的合理动机。</li><li>热词在流传中经历了先异化再泛化的过程，已退化为攻击编剧的情绪宣泄工具。</li></ul></td>
-<td><span class="dash">—</span></td>
-</tr><tr>
-<td class="viewpoint">社区当前对剧情的讨论生态严重退化</td>
-<td>小野塚小町、藤原妹红</td>
-<td><span class="dash">—</span></td>
-<td><ul class="args"><li>社区缺乏开服初期基于干员档案推演设定的发散性思维，充斥着不值得深入讨论的概念争吵。</li></ul></td>
-<td><span class="dash">—</span></td>
-</tr></tbody>
-</table></section>
-<section class="sec"><h2>原句引证</h2><figure class="quote"><blockquote>把这种大的东西无限缩小，小的东西无限放大的烂词引进来解释一切。那还有什么东西能逃过审视呢</blockquote><figcaption>小野塚小町</figcaption></figure><figure class="quote"><blockquote>新三国是他自己对原著进行了很多改动，但是改来改去按理来说走向就变了，但实际上又还是按原作走向来的</blockquote><figcaption>八云紫</figcaption></figure><figure class="quote"><blockquote>热词总要先异化再泛化的</blockquote><figcaption>藤原妹红</figcaption></figure></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">03</span><h2>共识</h2><span class="sec-line"></span></header><ul class="bullets keep"><li>“天意”原梗特指剧作前置逻辑改动与既定结局收束断裂时的生硬处理，在当前手游社区中已被脱离原意泛化为宣泄情绪的标签</li><li>社区当前的剧情研讨氛围相比早期缺乏基于文本细节的有效考据与推演，呈现出浮躁与概念滥用倾向</li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">04</span><h2>分歧</h2><span class="sec-line"></span></header><ul class="bullets split"><li>在既定世界观事件收敛的前提下，剧作应如何在宏观事件节点与微观角色动因之间保持自洽？</li></ul></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">05</span><h2>观点碰撞</h2><span class="sec-line"></span></header><article class="view"><h3>社区滥用“天意”批评剧情是批评逻辑的异化与情绪化发泄</h3><div class="side"><span class="side-label pro">支持</span><span class="side-names"><span class="nm" style="--nm-bg:hsl(299 72% 62% / .17);--nm-bd:hsl(299 80% 70% / .34);--nm-fg:hsl(299 88% 87%)">小野塚小町</span><span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span><span class="nm" style="--nm-bg:hsl(174 72% 62% / .17);--nm-bd:hsl(174 80% 70% / .34);--nm-fg:hsl(174 88% 87%)">八云紫</span></span></div><div class="arg-group"><span class="arg-label">论据</span><ul><li>原梗源于《新三国》因前序逻辑魔改与结局强行贴合造成的剧作脱节，生搬硬套会抹杀角色本身的合理动机。</li><li>热词在流传中经历了先异化再泛化的过程，已退化为攻击编剧的情绪宣泄工具。</li></ul></div></article><article class="view"><h3>社区当前对剧情的讨论生态严重退化</h3><div class="side"><span class="side-label pro">支持</span><span class="side-names"><span class="nm" style="--nm-bg:hsl(299 72% 62% / .17);--nm-bd:hsl(299 80% 70% / .34);--nm-fg:hsl(299 88% 87%)">小野塚小町</span><span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span></span></div><div class="arg-group"><span class="arg-label">论据</span><ul><li>社区缺乏开服初期基于干员档案推演设定的发散性思维，充斥着不值得深入讨论的概念争吵。</li></ul></div></article></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">06</span><h2>名词注</h2><span class="sec-line"></span></header><dl class="gl"><div class="gl-row"><dt>天意</dt><dd>本场讨论中指源自对电视剧《新三国》剧本逻辑断裂的批评梗，后被社区泛化用于指责编剧无逻辑地推动既定结局。</dd></div><div class="gl-row"><dt>新三</dt><dd>指电视剧《新三国》（2010版三国），因剧本台词设计与对原著情节的颠覆性改编在网络批评中成为常客。</dd></div></dl></section>
+<section class="sec glass "><header class="sec-head"><span class="sec-no">07</span><h2>原句引证</h2><span class="sec-line"></span></header><figure class="quote"><blockquote>把这种大的东西无限缩小，小的东西无限放大的烂词引进来解释一切。那还有什么东西能逃过审视呢</blockquote><figcaption><span class="nm" style="--nm-bg:hsl(299 72% 62% / .17);--nm-bd:hsl(299 80% 70% / .34);--nm-fg:hsl(299 88% 87%)">小野塚小町</span></figcaption></figure><figure class="quote"><blockquote>新三国是他自己对原著进行了很多改动，但是改来改去按理来说走向就变了，但实际上又还是按原作走向来的</blockquote><figcaption><span class="nm" style="--nm-bg:hsl(174 72% 62% / .17);--nm-bd:hsl(174 80% 70% / .34);--nm-fg:hsl(174 88% 87%)">八云紫</span></figcaption></figure><figure class="quote"><blockquote>热词总要先异化再泛化的</blockquote><figcaption><span class="nm" style="--nm-bg:hsl(63 72% 62% / .17);--nm-bd:hsl(63 80% 70% / .34);--nm-fg:hsl(63 88% 87%)">藤原妹红</span></figcaption></figure></section>
 <footer class="foot"><span>patchouli-knowledge</span><span>2026-11-06-session-e4f05aa4fd</span></footer>
 </main>
+<div class="caption"><b>03 · DEBATE</b> &nbsp;2026-11-06-session-e4f05aa4fd</div>
 </body>
 </html>

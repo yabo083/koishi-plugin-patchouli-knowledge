@@ -25,7 +25,7 @@ import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
 import { renderTacticalDockComponent } from './tactical-dock';
-import { renderEntryLongImagePng } from '../plugin/card';
+import { renderEntryLongImageJpeg } from '../plugin/card';
 import { maskPublicView } from '../wiki/mask';
 import { toPublicView } from '../wiki/public-view';
 export { renderLibraryHtml, renderTacticalDockComponent };
@@ -828,15 +828,15 @@ export function registerWebUi(
     const markdown = await system.wikiEngine.readEntry(id);
     // 出图一律脱敏：与群里发图同一份投影，避免把真实昵称与号码带出群外。
     const masked = maskPublicView(toPublicView(record, markdown));
-    const png = await renderEntryLongImagePng(ctx, masked, { masked: false });
-    if (png === null) {
+    const image = await renderEntryLongImageJpeg(ctx, masked, { masked: false });
+    if (image === null) {
       kCtx.status = 503;
       kCtx.type = 'text/plain; charset=utf-8';
       kCtx.body = '未启用图片渲染：宿主缺少 puppeteer 服务';
       return;
     }
-    kCtx.type = 'image/png';
-    kCtx.body = png;
+    kCtx.type = 'image/jpeg';
+    kCtx.body = image;
   });
 
   // 3b. API: 编辑词条（元数据可选字段 + 可选整篇正文），返回与 GET 详情完全一致的载荷

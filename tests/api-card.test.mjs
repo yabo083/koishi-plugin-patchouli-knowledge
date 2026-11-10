@@ -43,15 +43,18 @@ const RECORD = {
   updatedAt: 2,
 };
 
-/** 假页面：记录 setContent 收到的 HTML，截图返回一个可识别的 PNG 头。 */
-function createFakePage(htmls) {
+/** 假页面：记录 setContent 收到的 HTML 与截图参数。 */
+function createFakePage(htmls, shots = []) {
   return {
     setContent: async (html) => {
       htmls.push(html);
     },
     setViewport: async () => {},
     evaluate: async () => 1200,
-    screenshot: async () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]),
+    screenshot: async (options) => {
+      shots.push(options ?? {});
+      return Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    },
     close: async () => {},
   };
 }
@@ -103,18 +106,20 @@ test('API-CARD-02: 宿主没有 puppeteer 时返回 503 且不伪造图片', asy
   assert.equal(Buffer.isBuffer(kCtx.body), false, '不得返回任何二进制图片');
 });
 
-test('API-CARD-03: 有 puppeteer 时出 PNG，且渲染内容已脱敏', async () => {
+test('API-CARD-03: 有 puppeteer 时出 JPEG 长图，且渲染内容已脱敏', async () => {
   const htmls = [];
-  const page = createFakePage(htmls);
+  const shots = [];
+  const page = createFakePage(htmls, shots);
   const { handler } = buildHarness({ puppeteer: { page: async () => page } });
 
   const kCtx = koaContext({ id: ENTRY.id });
   await handler('GET /patchouli/api/card/:id')(kCtx);
 
   assert.equal(kCtx.status, 200);
-  assert.equal(kCtx.type, 'image/png');
-  assert.ok(Buffer.isBuffer(kCtx.body), '必须返回 PNG 缓冲区');
+  assert.equal(kCtx.type, 'image/jpeg', '长图走 JPEG（同画质体积约 PNG 的 1/4）');
+  assert.ok(Buffer.isBuffer(kCtx.body), '必须返回图片缓冲区');
   assert.equal(htmls.length, 1, '渲染一次长图 HTML');
+  assert.equal(shots[0]?.type, 'jpeg', '截图必须显式要求 jpeg');
 
   const html = htmls[0];
   assert.ok(!html.includes('张三'), '出图前必须脱敏：真实昵称不得出现在 HTML 里');

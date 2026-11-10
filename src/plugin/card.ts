@@ -21,6 +21,7 @@ const MIN_MAX_HEIGHT = 320;
 const MAX_MAX_HEIGHT = 20_000;
 const CARD_CONSENSUS_LIMIT = 3;
 const CARD_TAG_LIMIT = 6;
+const DEFAULT_LONG_IMAGE_QUALITY = 90;
 const DEFAULT_LONG_IMAGE_MAX_HEIGHT = 20_000;
 const MAX_LONG_IMAGE_MAX_HEIGHT = 40_000;
 
@@ -32,7 +33,9 @@ const STATUS_LABELS: Record<string, string> = {
 
 interface ScreenshotOptions {
   type?: 'jpeg' | 'png';
+  quality?: number;
   fullPage?: boolean;
+  captureBeyondViewport?: boolean;
   clip?: { x: number; y: number; width: number; height: number };
 }
 
@@ -331,51 +334,99 @@ export function renderEntryLongImageHtml(
   const width = clampInt(options.width, DEFAULT_CARD_WIDTH, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
   const source = options.masked === false ? view : maskPublicView(view, options.masker ?? createMasker());
 
+  const names = collectKnownNames(source);
+  const rich = (text: string): string => chipify(escapeHtml(text), names);
+  const paragraphs = (text: string): string =>
+    text
+      .split(/\n{2,}/u)
+      .map((item) => item.trim())
+      .filter((item) => item !== '')
+      .map((item) => `<p>${rich(item)}</p>`)
+      .join('');
+
   const tags = source.tags
     .filter((tag) => tag.trim() !== '')
     .map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`)
     .join('');
-  const narrative = typeof source.narrative === 'string' ? source.narrative.trim() : '';
-  const section = (title: string, body: string): string =>
-    body === '' ? '' : `<section class="sec"><h2>${title}</h2>${body}</section>`;
-  const list = (items: readonly string[]): string =>
-    items.length === 0 ? '' : `<ul class="list">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
-  const argsCell = (items: readonly string[]): string =>
-    items.length === 0
-      ? '<span class="dash">—</span>'
-      : `<ul class="args">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
 
-  const matrixView = source as PublicWikiView & { debateMatrix?: PublicDebatePoint[] };
-  const points =
-    Array.isArray(matrixView.debateMatrix) && matrixView.debateMatrix.length > 0
-      ? matrixView.debateMatrix
-      : (source.debate ?? []);
-  const debateRows = points
-    .map(
-      (point) => `<tr>
-<td class="viewpoint">${escapeHtml(point.viewpoint)}</td>
-<td>${point.proponents.length === 0 ? '<span class="dash">—</span>' : escapeHtml(point.proponents.join('、'))}</td>
-<td>${point.opponents.length === 0 ? '<span class="dash">—</span>' : escapeHtml(point.opponents.join('、'))}</td>
-<td>${argsCell(point.arguments)}</td>
-<td>${argsCell(point.counterArguments)}</td>
-</tr>`,
-    )
-    .join('');
-  const matrix =
-    debateRows === ''
+  const narrative = typeof source.narrative === 'string' ? source.narrative.trim() : '';
+  const bullets = (items: readonly string[], kind: 'keep' | 'split'): string =>
+    items.length === 0
       ? ''
-      : `<table class="matrix">
-<colgroup><col style="width:23%"><col style="width:15%"><col style="width:15%"><col style="width:24%"><col style="width:23%"></colgroup>
-<thead><tr><th>立场</th><th>支持</th><th>质疑</th><th>论据</th><th>反驳</th></tr></thead>
-<tbody>${debateRows}</tbody>
-</table>`;
+      : `<ul class="bullets ${kind}">${items.map((item) => `<li>${rich(item)}</li>`).join('')}</ul>`;
+
+  const debates = (source.debate ?? [])
+    .map((point) => {
+      const side = (label: string, list: readonly string[] | undefined, tone: 'pro' | 'con'): string => {
+        const items = (list ?? []).filter((name) => name.trim() !== '');
+        if (items.length === 0) return '';
+        return (
+          `<div class="side"><span class="side-label ${tone}">${label}</span>` +
+          `<span class="side-names">${items.map((name) => chip(name)).join('')}</span></div>`
+        );
+      };
+      const args = (point.arguments ?? []).filter((item) => item.trim() !== '');
+      const counters = (point.counterArguments ?? []).filter((item) => item.trim() !== '');
+      return (
+        `<article class="view">` +
+        `<h3>${rich(point.viewpoint)}</h3>` +
+        side('支持', point.proponents, 'pro') +
+        side('质疑', point.opponents, 'con') +
+        (args.length === 0
+          ? ''
+          : `<div class="arg-group"><span class="arg-label">论据</span><ul>${args.map((item) => `<li>${rich(item)}</li>`).join('')}</ul></div>`) +
+        (counters.length === 0
+          ? ''
+          : `<div class="arg-group counter"><span class="arg-label">反驳</span><ul>${counters.map((item) => `<li>${rich(item)}</li>`).join('')}</ul></div>`) +
+        `</article>`
+      );
+    })
+    .join('');
 
   const quotes = source.quotes
+    .filter((quote) => quote.text.trim() !== '')
     .map(
       (quote) =>
-        `<figure class="quote"><blockquote>${escapeHtml(quote.text)}</blockquote><figcaption>${escapeHtml(quote.speaker)}</figcaption></figure>`,
+        `<figure class="quote"><blockquote>${rich(quote.text)}</blockquote>` +
+        `<figcaption>${chip(quote.speaker)}</figcaption></figure>`,
     )
     .join('');
+
+  const timeline = (source.timeline ?? [])
+    .filter((item) => item.title.trim() !== '' || item.summary.trim() !== '')
+    .map((item) => {
+      const contribution = (item.contribution ?? '').trim();
+      return (
+        `<li class="tl-item"><span class="tl-date">${escapeHtml(item.date)}</span>` +
+        `<p class="tl-title">${rich(item.title)}</p>` +
+        (item.summary.trim() === '' ? '' : `<p class="tl-note">${rich(item.summary.trim())}</p>`) +
+        (contribution === '' ? '' : `<p class="tl-note tl-contrib">${rich(contribution)}</p>`) +
+        `</li>`
+      );
+    })
+    .join('');
+
+  const glossary = (source.glossary ?? [])
+    .filter((item) => item.term.trim() !== '')
+    .map(
+      (item) =>
+        `<div class="gl-row"><dt>${rich(item.term)}</dt><dd>${rich(item.note)}</dd></div>`,
+    )
+    .join('');
+
+  let index = 0;
+  const section = (title: string, body: string, className = ''): string => {
+    if (body === '') return '';
+    index += 1;
+    const number = String(index).padStart(2, '0');
+    return (
+      `<section class="sec glass ${className}">` +
+      `<header class="sec-head"><span class="sec-no">${number}</span><h2>${title}</h2><span class="sec-line"></span></header>` +
+      `${body}</section>`
+    );
+  };
+
+  const status = statusLabel(source.status);
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -383,50 +434,128 @@ export function renderEntryLongImageHtml(
 <meta charset="UTF-8">
 <title>${escapeHtml(source.title)}</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0}
-html{background:#0a120f}
-body{background:#0a120f;color:#dbe6df;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif;line-height:1.65}
-.card{width:${width}px;background:#0e1714;border-top:2px solid #0fa36b;padding:44px 48px 34px}
-.eyebrow{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:9px;letter-spacing:.34em;text-transform:uppercase;color:#0fa36b}
-h1{font-size:29px;line-height:1.34;font-weight:650;letter-spacing:.01em;margin:14px 0 16px;color:#f0f6f2}
-.meta{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-bottom:15px;border-bottom:1px solid #1e2d26;font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;letter-spacing:.08em;color:#7e968b}
-.badge{border:1px solid #0fa36b;border-radius:2px;padding:2px 8px;font-size:9px;letter-spacing:.16em;color:#3ddc9a}
-.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:15px}
-.tag{border:1px solid #24352d;border-radius:2px;padding:2px 8px;font-size:10px;letter-spacing:.06em;color:#8fa79b}
-.sec{margin-top:24px;padding-top:24px;border-top:1px solid #1b2922}
-.sec>h2{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;font-weight:600;letter-spacing:.26em;text-transform:uppercase;color:#3ddc9a;margin-bottom:12px}
-.sec>p{font-size:13px;line-height:1.85;color:#cad8d0;white-space:pre-line}
-.list{list-style:none}
-.list li{position:relative;padding-left:16px;margin-bottom:8px;font-size:12.5px;line-height:1.75;color:#cad8d0}
-.list li:before{content:"";position:absolute;left:0;top:.62em;width:6px;height:1px;background:#0fa36b}
-.matrix{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}
-.matrix th{padding:0 10px 8px;border-bottom:1px solid #26382f;font-family:ui-monospace,monospace;font-size:9px;font-weight:500;letter-spacing:.16em;text-align:left;color:#7e968b}
-.matrix td{padding:12px 10px;border-bottom:1px solid #182620;vertical-align:top;line-height:1.68;color:#cad8d0}
-.matrix td.viewpoint{font-weight:600;color:#f0f6f2}
-.dash{color:#4d6157}
-.args{list-style:none}
-.args li{position:relative;padding-left:12px;margin-bottom:5px}
-.args li:before{content:"";position:absolute;left:0;top:.6em;width:4px;height:1px;background:#3a4d43}
-.quote{margin-bottom:10px;padding:13px 16px;border-left:1px solid #b9a1d8;border-radius:2px;background:#111d18}
-.quote blockquote{font-size:12.5px;line-height:1.8;color:#d7e2db}
-.quote figcaption{margin-top:8px;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.14em;color:#b9a1d8}
-.quote figcaption:before{content:"— "}
-.foot{display:flex;justify-content:space-between;gap:16px;margin-top:30px;padding-top:14px;border-top:1px solid #1e2d26;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.2em;color:#63796e}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{background:#05080c}
+body{
+  position:relative;min-height:100%;padding:44px 0 56px;
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  color:#eef4f1;-webkit-font-smoothing:antialiased;
+  background-color:#05080c;
+  background-image:
+    radial-gradient(680px 480px at 4% 18%,rgba(24,163,124,.24),transparent 68%),
+    radial-gradient(600px 520px at 106% 52%,rgba(86,110,238,.19),transparent 68%),
+    radial-gradient(700px 540px at 32% 86%,rgba(206,150,86,.12),transparent 70%);
+  background-size:100% 1320px;
+  background-repeat:repeat-y;
+}
+body::before{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.012' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.09'/%3E%3C/svg%3E");
+}
+.sheet{position:relative;width:${width}px;margin:0 auto;padding:0 40px}
+.glass{
+  position:relative;isolation:isolate;border-radius:24px;
+  background:linear-gradient(158deg,rgba(255,255,255,.125),rgba(255,255,255,.045) 54%,rgba(255,255,255,.062));
+  border:1px solid rgba(255,255,255,.12);
+  border-top-color:rgba(255,255,255,.24);
+  border-left-color:rgba(255,255,255,.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.24),
+    inset 0 -1px 0 rgba(0,0,0,.28),
+    0 22px 48px rgba(0,0,0,.38);
+  backdrop-filter:blur(26px) saturate(1.45);
+}
+.glass::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(118deg,rgba(255,255,255,.10) 0%,rgba(255,255,255,.02) 26%,transparent 46%,transparent 78%,rgba(255,255,255,.035) 100%);
+  mix-blend-mode:screen;
+}
+.head{padding:30px 30px 26px;overflow:hidden}
+.head::after{
+  content:"";position:absolute;inset:-40% -30% auto auto;width:320px;height:320px;border-radius:50%;
+  background:radial-gradient(circle,rgba(61,220,154,.20),transparent 68%);pointer-events:none;
+}
+.eyebrow{font-size:10.5px;letter-spacing:.24em;text-transform:uppercase;color:rgba(202,226,216,.66);font-weight:600}
+h1{margin-top:14px;font-size:29px;line-height:1.32;font-weight:700;letter-spacing:-.2px;color:#f6fbf8}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px}
+.badge{
+  display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;
+  font-size:11px;font-weight:600;letter-spacing:.04em;
+  background:rgba(45,212,148,.16);color:#8cf0c2;border:1px solid rgba(72,226,164,.32);
+}
+.badge[data-status="tentative"]{background:rgba(226,170,72,.16);color:#f3cd8a;border-color:rgba(236,186,96,.32)}
+.badge[data-status="open"]{background:rgba(110,124,244,.16);color:#b8c3ff;border-color:rgba(126,140,250,.32)}
+.date{font-size:12px;color:rgba(214,230,222,.62);letter-spacing:.04em;font-variant-numeric:tabular-nums}
+.tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+.tag{
+  padding:3px 10px;border-radius:999px;font-size:11.5px;letter-spacing:.02em;
+  color:rgba(226,240,233,.78);background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.10);
+}
+.sec{margin-top:20px;padding:26px 28px 24px}
+.sec-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.sec-no{font:600 10.5px/1 ui-monospace,"Cascadia Mono",monospace;color:rgba(120,214,178,.85);letter-spacing:.1em}
+.sec h2{font-size:12.5px;font-weight:650;letter-spacing:.14em;color:rgba(232,246,239,.9)}
+.sec-line{flex:1;height:1px;background:linear-gradient(90deg,rgba(255,255,255,.16),rgba(255,255,255,0))}
+p{font-size:14px;line-height:1.92;color:rgba(238,246,242,.9);letter-spacing:.005em}
+p+p{margin-top:12px}
+.bullets{list-style:none;display:flex;flex-direction:column;gap:9px}
+.bullets li{position:relative;padding-left:18px;font-size:13.5px;line-height:1.8;color:rgba(238,246,242,.88)}
+.bullets li::before{content:"";position:absolute;left:2px;top:.72em;width:6px;height:6px;border-radius:50%}
+.bullets.keep li::before{background:rgba(61,220,154,.9);box-shadow:0 0 10px rgba(61,220,154,.55)}
+.bullets.split li::before{background:rgba(240,176,92,.92);box-shadow:0 0 10px rgba(240,176,92,.5)}
+.view+.view{margin-top:18px;padding-top:18px;border-top:1px solid rgba(255,255,255,.09)}
+.view h3{font-size:15.5px;line-height:1.55;font-weight:650;color:#f4faf7}
+.side{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:10px}
+.side-label{font-size:10.5px;letter-spacing:.14em;font-weight:600;color:rgba(200,222,212,.55)}
+.side-label.pro{color:rgba(120,226,178,.8)}
+.side-label.con{color:rgba(240,190,120,.8)}
+.side-names{display:flex;flex-wrap:wrap;gap:5px}
+.arg-group{margin-top:11px;padding-left:12px;border-left:1px solid rgba(61,220,154,.28)}
+.arg-group.counter{border-left-color:rgba(240,176,92,.3)}
+.arg-label{display:block;font-size:10.5px;letter-spacing:.14em;font-weight:600;color:rgba(200,222,212,.5);margin-bottom:5px}
+.arg-group ul{list-style:none;display:flex;flex-direction:column;gap:5px}
+.arg-group li{font-size:13px;line-height:1.78;color:rgba(233,242,237,.84)}
+.quote{position:relative;padding:16px 18px 14px;border-radius:16px;background:linear-gradient(158deg,rgba(255,255,255,.07),rgba(255,255,255,.028));border:1px solid rgba(255,255,255,.10);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.quote+.quote{margin-top:10px}
+.quote::before{content:"\\201C";position:absolute;top:-2px;right:14px;font-size:40px;line-height:1;color:rgba(61,220,154,.22);font-family:Georgia,serif}
+.quote blockquote{font-size:14px;line-height:1.85;color:rgba(241,248,244,.92)}
+.quote figcaption{margin-top:9px;display:flex;justify-content:flex-end}
+.tl{list-style:none;position:relative;padding-left:20px}
+.tl::before{content:"";position:absolute;left:4px;top:6px;bottom:10px;width:1px;background:linear-gradient(180deg,rgba(61,220,154,.42),rgba(61,220,154,.06))}
+.tl-item{position:relative;padding-bottom:16px}
+.tl-item:last-child{padding-bottom:0}
+.tl-item::before{content:"";position:absolute;left:-19px;top:6px;width:7px;height:7px;border-radius:50%;background:rgba(61,220,154,.85);box-shadow:0 0 0 3px rgba(61,220,154,.14)}
+.tl-date{font:600 10.5px/1 ui-monospace,"Cascadia Mono",monospace;letter-spacing:.08em;color:rgba(120,214,178,.8)}
+.tl-title{margin-top:6px;font-size:14px;line-height:1.7;font-weight:600;color:rgba(242,250,246,.92)}
+.tl-note{margin-top:4px;font-size:12.8px;line-height:1.75;color:rgba(226,238,232,.62)}
+.tl-contrib{color:rgba(226,238,232,.74)}
+.gl{display:flex;flex-direction:column;gap:10px}
+.gl-row dt{font-size:13px;font-weight:600;color:rgba(150,232,198,.92)}
+.gl-row dd{margin-top:3px;font-size:12.8px;line-height:1.75;color:rgba(226,238,232,.66)}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:24px;padding:0 6px;
+  font:500 10.5px/1 ui-monospace,"Cascadia Mono",monospace;letter-spacing:.16em;color:rgba(196,220,209,.42)}
+.nm{
+  display:inline-block;margin:0 .1em;padding:.05em .42em .1em;border-radius:.42em;
+  font-weight:600;font-size:.94em;line-height:1.45;white-space:nowrap;
+  background:var(--nm-bg);color:var(--nm-fg);border:1px solid var(--nm-bd);
+}
 </style>
 </head>
 <body>
-<main class="card">
-<header>
-<p class="eyebrow">不动的大图书馆 · 词条长图</p>
-<h1>${escapeHtml(source.title)}</h1>
-<div class="meta"><span class="badge">${escapeHtml(statusLabel(source.status))}</span><span>${escapeHtml(source.date)}</span></div>
+<main class="sheet">
+<section class="glass head">
+<p class="eyebrow">不动的大图书馆 · 词条</p>
+<h1>${rich(source.title)}</h1>
+<div class="meta"><span class="badge" data-status="${escapeHtml(source.status)}">${escapeHtml(status)}</span><span class="date">${escapeHtml(source.date)}</span></div>
 ${tags === '' ? '' : `<div class="tags">${tags}</div>`}
-</header>
-${section('摘要', `<p>${escapeHtml(source.summary)}</p>`)}
-${section('主题综述', narrative === '' ? '' : `<p>${escapeHtml(narrative)}</p>`)}
-${section('共识', list(source.consensus))}
-${section('分歧', list(source.divergence))}
-${section('观点碰撞矩阵', matrix)}
+</section>
+${section('摘要', source.summary.trim() === '' ? '' : `<p>${rich(source.summary.trim())}</p>`)}
+${section('主题综述', narrative === '' ? '' : paragraphs(narrative))}
+${section('时间轴', timeline === '' ? '' : `<ul class="tl">${timeline}</ul>`, 'timeline')}
+${section('共识', bullets(source.consensus, 'keep'))}
+${section('分歧', bullets(source.divergence, 'split'))}
+${section('观点碰撞', debates)}
+${section('名词注', glossary === '' ? '' : `<dl class="gl">${glossary}</dl>`)}
 ${section('原句引证', quotes)}
 <footer class="foot"><span>patchouli-knowledge</span><span>${escapeHtml(source.id)}</span></footer>
 </main>
@@ -434,16 +563,80 @@ ${section('原句引证', quotes)}
 </html>`;
 }
 
+/** FNV-1a 32 位散列：名字 → 稳定色相（同一名字在任何词条里同色）。 */
+function nameHue(name: string): number {
+  let hash = 2_166_136_261;
+  for (let index = 0; index < name.length; index += 1) {
+    hash ^= name.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0) % 360;
+}
+
+/** 名字 chip：同名同色，色相散列后用固定饱和度/明度保证正文可读。 */
+function chip(name: string): string {
+  const hue = nameHue(name);
+  const style =
+    `--nm-bg:hsl(${hue} 72% 62% / .17);` +
+    `--nm-bd:hsl(${hue} 80% 70% / .34);` +
+    `--nm-fg:hsl(${hue} 88% 87%)`;
+  return `<span class="nm" style="${style}">${escapeHtml(name)}</span>`;
+}
+
+/** 视图可能附带但契约未声明的人名字段（`maskPublicView` 同款做法）。 */
+interface ViewNameExtras {
+  participants?: string[];
+}
+
+/** 收集一篇视图里出现的全部人名（发言人 / 支持者 / 质疑者 / 引证署名）。 */
+function collectKnownNames(view: PublicWikiView): string[] {
+  const names = new Set<string>();
+  for (const name of (view as PublicWikiView & ViewNameExtras).participants ?? []) names.add(name.trim());
+  for (const quote of view.quotes) names.add(quote.speaker.trim());
+  for (const point of view.debate ?? []) {
+    for (const name of point.proponents ?? []) names.add(name.trim());
+    for (const name of point.opponents ?? []) names.add(name.trim());
+  }
+  return [...names].filter((name) => name.length >= 2).sort((left, right) => right.length - left.length);
+}
+
 /**
- * 把整篇词条截成长图 PNG。
+ * 把正文里裸写的人名包成 chip（长者优先，避免短名先命中把长名切碎）。
  *
- * 优先 `fullPage: true` 整页截；宿主不支持时按实测高度设视口并用 `clip` 截；
- * 结果超过 `maxHeight` 时按 `maxHeight` 裁剪。无 puppeteer / 截图失败一律返回 `null`。
+ * 输入必须是**已转义**的 HTML 片段；只用于我们自己生成的文本节点，
+ * 绝不作用于属性或标签结构。
  */
-export async function renderEntryLongImagePng(
+function chipify(html: string, names: readonly string[]): string {
+  if (names.length === 0 || html === '') return html;
+  let output = html;
+  for (const name of names) {
+    const escaped = escapeHtml(name);
+    if (!output.includes(escaped)) continue;
+    output = output.split(escaped).join(chip(name));
+  }
+  return output;
+}
+
+export interface LongImageOptions {
+  width?: number;
+  maxHeight?: number;
+  masked?: boolean;
+  masker?: Masker;
+  /** JPEG 质量（仅 `renderEntryLongImageJpeg` 使用），默认 90。 */
+  quality?: number;
+}
+
+/**
+ * 截长图（PNG / JPEG 共用一套几何逻辑）。
+ *
+ * 优先 `fullPage` 整页截；宿主不支持时按实测高度设视口 + `clip`；
+ * 超过 `maxHeight` 时按上限裁剪。任何路径都关页，失败返回 `null`。
+ */
+async function captureLongImage(
   ctx: unknown,
   view: PublicWikiView,
-  options: { width?: number; maxHeight?: number; masked?: boolean; masker?: Masker } = {},
+  options: LongImageOptions,
+  type: 'png' | 'jpeg',
 ): Promise<Buffer | null> {
   const puppeteer = getPuppeteer(ctx);
   if (puppeteer === undefined) return null;
@@ -455,7 +648,9 @@ export async function renderEntryLongImagePng(
     MIN_MAX_HEIGHT,
     MAX_LONG_IMAGE_MAX_HEIGHT,
   );
+  const quality = clampInt(options.quality, DEFAULT_LONG_IMAGE_QUALITY, 40, 100);
   const html = renderEntryLongImageHtml(view, { width, masked: options.masked, masker: options.masker });
+  const encode = (): Partial<ScreenshotOptions> => (type === 'jpeg' ? { type, quality } : { type });
 
   let page: ReadyPage | undefined;
   try {
@@ -470,7 +665,7 @@ export async function renderEntryLongImagePng(
     if (measured <= maxHeight) {
       try {
         const whole = toBuffer(
-          await page.screenshot({ type: 'png', fullPage: true, captureBeyondViewport: true } as ScreenshotOptions),
+          await page.screenshot({ ...encode(), fullPage: true, captureBeyondViewport: true } as ScreenshotOptions),
         );
         if (whole !== undefined) return whole;
       } catch {
@@ -481,7 +676,7 @@ export async function renderEntryLongImagePng(
     const height = Math.min(maxHeight, measured);
     await page.setViewport?.({ width, height, deviceScaleFactor: 2 });
     const shot = await page.screenshot({
-      type: 'png',
+      ...encode(),
       captureBeyondViewport: true,
       clip: { x: 0, y: 0, width, height },
     } as ScreenshotOptions);
@@ -495,4 +690,27 @@ export async function renderEntryLongImagePng(
       // 页面已被宿主回收，忽略。
     }
   }
+}
+
+/** 长图 PNG；宿主无 puppeteer 或截图失败时返回 `null`。 */
+export async function renderEntryLongImagePng(
+  ctx: unknown,
+  view: PublicWikiView,
+  options: LongImageOptions = {},
+): Promise<Buffer | null> {
+  return captureLongImage(ctx, view, options, 'png');
+}
+
+/**
+ * 长图 JPEG（默认 q90）。
+ *
+ * 为什么需要它：玻璃 + 环境光是一整片低对比渐变，PNG 在这种画面上几乎不压缩
+ * （实测 1440×5130 达 2.8 MB），JPEG 同画质约 1/4 体积，适合发群。
+ */
+export async function renderEntryLongImageJpeg(
+  ctx: unknown,
+  view: PublicWikiView,
+  options: LongImageOptions = {},
+): Promise<Buffer | null> {
+  return captureLongImage(ctx, view, options, 'jpeg');
 }

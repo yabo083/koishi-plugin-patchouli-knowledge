@@ -64,11 +64,18 @@ test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与词条 id，零
   assert.ok(html.includes('2026-11-10-long'));
   assert.ok(html.includes('patchouli-knowledge'));
   assert.equal((html.match(/<script/gu) ?? []).length, 0, '长图不得包含脚本');
-  assert.equal((html.match(/https?:/gu) ?? []).length, 0, '长图不得引用外链');
+  assert.equal((html.match(/https?:(?!\/\/www\.w3\.org\/2000\/svg)/gu) ?? []).length, 0, '长图不得引用外链（仅允许内联 SVG 命名空间）');
   assert.ok(!/@import|<link|src=/u.test(html), '不得引入外部字体 / 样式 / 图片');
   assert.ok(html.includes('width:720px'));
-  for (const header of ['立场', '支持', '质疑', '论据', '反驳']) assert.ok(html.includes(`<th>${header}</th>`));
+  // 五要素（立场 / 支持 / 质疑 / 论据 / 反驳）在窄宽下改为「争点块」而非五列表格。
+  assert.ok(html.includes('class="view"'), '争点必须以独立区块呈现');
+  assert.ok(html.includes('是否收录'), '争点立场必须出现');
+  for (const label of ['支持', '质疑', '论据', '反驳']) {
+    assert.ok(html.includes(`>${label}<`), `争点五要素缺 ${label}`);
+  }
   assert.ok(html.includes('已确证'), '状态徽章走既有映射');
+  assert.ok(html.includes('class="nm"'), '人名必须由 chip 组件包裹');
+  assert.ok(html.includes('--nm-bg:hsl('), 'chip 必须带同名同色的色相变量');
 });
 
 test('LONGIMAGE-02: 真实昵称与号码不出现在长图，同一人多处别名一致', () => {
@@ -92,8 +99,8 @@ test('LONGIMAGE-02: 真实昵称与号码不出现在长图，同一人多处别
   }
   const alias = createMasker().maskName('张三');
   assert.ok(html.includes(alias));
-  assert.ok(html.includes(`@${alias}`), '正文提及与署名同步替换');
-  assert.ok(html.split(alias).length - 1 >= 3, '同一人在摘要、署名与矩阵支持列使用同一别名');
+  assert.ok(html.includes(`>${alias}</span>`), '别名必须由 chip 包裹（正文提及与署名同步替换）');
+  assert.ok(html.split(alias).length - 1 >= 3, '同一人在摘要、署名与争点支持列使用同一别名');
 });
 
 test('LONGIMAGE-03: 无 puppeteer 时返回 null 且不抛', async () => {
@@ -112,9 +119,9 @@ test('LONGIMAGE-04: masked:false 时原始昵称可见', () => {
   });
   const html = renderEntryLongImageHtml(view, { masked: false });
 
-  assert.ok(html.includes('@张三'));
+  assert.ok(/@<span class="nm"[^>]*>张三<\/span>/u.test(html), '正文提及保持原文（@ + chip）');
   assert.ok(html.includes('123456789'));
-  assert.ok(html.includes('<figcaption>张三</figcaption>'));
+  assert.ok(/<figcaption><span class="nm"[^>]*>张三<\/span><\/figcaption>/u.test(html), '署名仍由 chip 包裹');
 });
 
 test('LONGIMAGE-05: 优先 fullPage 截长图并关闭页面；超 maxHeight 或宿主不支持时走视口 + clip', async () => {
