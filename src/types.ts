@@ -531,6 +531,11 @@ export interface MediaConfig {
   imageSource: string;
   /** 一言来源（HTTP(S)，返回 JSON `{ text }`）。 */
   sayingSource: string;
+  /**
+   * 可选：素材来源的 key。留空即匿名调用（公开端点不需要）；填写后作为 `key`
+   * 查询参数附加到两个来源 URL，绝不写进日志或渲染产物。
+   */
+  apiKey: string;
 }
 
 /** 长图渲染配置（内部参数，控制台不展示）。 */

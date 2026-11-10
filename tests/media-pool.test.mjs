@@ -22,8 +22,9 @@ function baseConfig(dir, overrides = {}) {
     lowWater: 3,
     batch: 3,
     cooldownMs: 60_000,
-    imageSource: 'https://example.test/image',
+    imageSource: 'https://example.test/image?category=acg',
     sayingSource: 'https://example.test/saying',
+    apiKey: '',
     ...overrides,
   };
 }
@@ -174,6 +175,35 @@ test('MEDIA-07: 上游 5xx / 非图片响应不写入任何文件', async () => 
     assert.deepEqual(await readdir(path.join(dir, 'image', 'pending')), []);
   } finally {
     stub.restore();
+  }
+});
+
+test('MEDIA-08: 配置 apiKey 时附加 key 参数且保留既有查询串；未配置则匿名请求', async () => {
+  const anonDir = await freshDir('anon');
+  const anonStub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(anonDir));
+    await pool.ensureFilled('image');
+    assert.ok(!anonStub.calls.some((url) => url.includes('key=')), '未配置密钥不得带 key');
+    assert.ok(anonStub.calls[0].includes('category=acg'), '既有查询串保留');
+  } finally {
+    anonStub.restore();
+  }
+
+  const keyedDir = await freshDir('keyed');
+  const keyedStub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(keyedDir, { apiKey: 'secret-token' }));
+    await pool.ensureFilled('image');
+    assert.ok(keyedStub.calls.length > 0);
+    const url = new URL(keyedStub.calls[0]);
+    assert.equal(url.searchParams.get('key'), 'secret-token');
+    assert.equal(url.searchParams.get('category'), 'acg');
+    // 密钥只在请求里，不写进素材文件。
+    const files = await readdir(path.join(keyedDir, 'image', 'pending'));
+    assert.equal(files.length, 3);
+  } finally {
+    keyedStub.restore();
   }
 });
 

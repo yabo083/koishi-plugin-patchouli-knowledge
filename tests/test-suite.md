@@ -185,7 +185,7 @@
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
 | **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
-| **MEDIA-01..07** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘 | `MediaPool` + 桩 fetch |
+| **MEDIA-01..08** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘；配置 `apiKey` 时附加 `key` 参数且保留既有查询串、未配置则匿名 | `MediaPool` + 桩 fetch |
 | **CARDSEQ-01..06** | 卡片序号 | 从 1 递增；同一词条恒同号；跨实例/重启延续（文件 `{next,map}`）；同 id 并发同号、异 id 不重号；文件损坏从 1 重来；空路径只内存计数 | `CardSequence` |
 | **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页眉带序号、页脚为一言、整张卡不含任何 URL | `registerWebUi` 模拟 Router + 假 page |
 | **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；服务缺失频道降级 bot、相册结构化失败；服务异常结构化返回；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
@@ -194,7 +194,7 @@
 
 ---
 
-### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / MEDIA-01..07 / CARDSEQ-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
+### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / MEDIA-01..08 / CARDSEQ-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |

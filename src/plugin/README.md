@@ -201,6 +201,9 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **生产者**（`ensureFilled`）：可用素材低于 `media.lowWater` 时抓 `media.batch` 条补齐；
   图片按 `content-type` 校验（只收 `image/*`，≤ 8 MiB），一言解析 `{ text }` 并去重、截断 120 字。
   同类补货单飞，失败静默（上游 5xx / 断网只是不补货）。
+- **密钥（opt-in）**：两个来源默认用公开端点、匿名调用（实测无需任何 key）。仓库里**不预置任何密钥**；
+  需要账号额度时在控制台填 `media.apiKey`（`role('secret')`，默认空），它只作为 `key` 查询参数附加到请求 URL，
+  不落盘、不进日志、不进渲染产物。
 - **消费者**（`take`）：按文件名 FIFO 取最早一条；在线模式读完即删，离线模式移入 `used/`。
   渲染路径为 `take('image')` → `data:` URI、`take('saying')` → 文本，二者互不依赖。
 - **离线模式**（`media.offline`，控制台可见）：生产者不触网；`used/` 里超过 `media.cooldownHours`

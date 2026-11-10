@@ -36,6 +36,11 @@ export interface MediaPoolConfig {
   imageSource: string;
   /** 一言来源（HTTP(S)，返回 JSON `{ text }`）。 */
   sayingSource: string;
+  /**
+   * 可选的来源密钥；空串表示匿名调用（公开端点不需要）。
+   * 只作为 `key` 查询参数拼进请求 URL，不落盘、不进日志、不进渲染产物。
+   */
+  apiKey?: string;
 }
 
 /** 目录两侧的用量快照。 */
@@ -99,6 +104,24 @@ export class MediaPool {
   /** 素材池是否可用（目录已配置）。 */
   public get enabled(): boolean {
     return this.config.dir.trim() !== '';
+  }
+
+  /**
+   * 给来源 URL 附加可选的 `key` 参数。
+   *
+   * 用 `URL` 而不是字符串拼接，保留既有查询串；来源 URL 非法时原样返回，
+   * 由 `fetch` 自己去失败（补货失败只表现为不补货）。
+   */
+  private authUrl(source: string): string {
+    const key = (this.config.apiKey ?? '').trim();
+    if (key === '') return source;
+    try {
+      const url = new URL(source);
+      if (!url.searchParams.has('key')) url.searchParams.set('key', key);
+      return url.toString();
+    } catch {
+      return source;
+    }
   }
 
   private kindDir(kind: MediaKind, side: 'pending' | 'used'): string {
@@ -254,7 +277,7 @@ export class MediaPool {
 
   /** 抓一张底图落盘。 */
   private async produceImage(dir: string): Promise<boolean> {
-    const response = await fetchWithTimeout(this.config.imageSource);
+    const response = await fetchWithTimeout(this.authUrl(this.config.imageSource));
     if (response === undefined || !response.ok) return false;
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
     const ext = type.split('/')[1] ?? '';
@@ -271,7 +294,7 @@ export class MediaPool {
 
   /** 抓一条一言落盘（去重 + 截断）。 */
   private async produceSaying(dir: string, existing: Set<string>): Promise<boolean> {
-    const response = await fetchWithTimeout(this.config.sayingSource);
+    const response = await fetchWithTimeout(this.authUrl(this.config.sayingSource));
     if (response === undefined || !response.ok) return false;
     try {
       const raw: unknown = await response.json();

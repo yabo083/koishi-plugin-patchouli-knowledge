@@ -471,11 +471,15 @@ export const Config: Schema<PluginOptions> = Schema.object({
     cooldownHours: Schema.number().default(6).description('离线模式下已用素材的冷却时长（小时）'),
     dir: Schema.string().default('').description('素材目录（留空为 <知识库>/.patchouli/media）'),
     imageSource: Schema.string()
-      .default('https://uapis.cn/api/v1/random/image?category=acg&type=pc&key=')
-      .description('背景图来源（HTTP(S)，允许 302）'),
+      .default('https://uapis.cn/api/v1/random/image?category=acg&type=pc')
+      .description('背景图来源（HTTP(S)，允许 302；公开端点无需密钥）'),
     sayingSource: Schema.string()
       .default('https://uapis.cn/api/v1/saying')
-      .description('一言来源（返回 JSON { text }）'),
+      .description('一言来源（返回 JSON { text }；公开端点无需密钥）'),
+    apiKey: Schema.string()
+      .role('secret')
+      .default('')
+      .description('可选：素材来源的 key（留空即匿名调用；填写后作为 key 参数附加到两个来源 URL）'),
   }).description('卡片素材池：背景图与一言的预取 / 消费 / 离线复用'),
   trigger: Schema.object({
     windowSizeSeconds: Schema.number().default(60).description('瞬时滑动窗口（秒）'),
@@ -611,6 +615,7 @@ export class PatchouliKnowledgeSystem {
       cooldownMs: Math.max(0, mediaConfig?.cooldownHours ?? 6) * 3_600_000,
       imageSource: mediaConfig?.imageSource ?? '',
       sayingSource: mediaConfig?.sayingSource ?? '',
+      apiKey: mediaConfig?.apiKey ?? '',
     });
     this.cardSequence = new CardSequence({ file: cardSequencePath(resolveWikiLayout(this.wikiDir).patchouliDir) });
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
