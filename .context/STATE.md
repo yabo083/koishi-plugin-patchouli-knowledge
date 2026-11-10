@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **0.8.20 初始化来源限制（2026-11-10）**：首次初始化只接受 loopback / 私网来源——对端地址与 `x-forwarded-for` 最左跳都必须判为私网（IPv4 10/172.16-31/192.168/169.254、IPv6 ::1/fc00::/7/fe80::/10、`::ffff:` 映射），否则 **423** 并提示改在配置里填 `security.apiToken`；`AUTH-16/17` 覆盖，部署产物实测 publicPeer/viaTunnel 均 blocked、local ok。
 - **0.8.19 首次初始化与公开可用性（2026-11-10）**：`security.apiToken` 留空且无落盘密钥时，`/session` 报 `bootstrapRequired`，面板弹「首次初始化」——可留空由服务端生成 32B 随机串或自定义（≥16 字符），密钥只显示一次并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录；已初始化后 `/bootstrap` 恒 409。启动日志给出引导提示；`AUTH-11..15` 覆盖生成/弱口令/409/重启恢复/`bootstrapRequired`。
 - **0.8.17 令牌体系与前端门禁（2026-11-10）**：①服务端改为**会话制**——`apiToken` 只留服务端，`POST /login` 换 32 字节会话票据（12h、过半滑动续期、上限 64、登出/重启即失效），新增 `GET /session`、`POST /logout`，守卫失败语义由 403 改为 **401**；②前端 `src/web/auth-bootstrap.ts` 页面与 Console 浮窗共用：**打开即弹模态**（无未过期票据时不发业务请求），输入后换会话存 localStorage，401 自动重弹；浏览器不再保存长期令牌；③`AUTH-01..10` 覆盖签发/续期/过期/吊销/上限/守卫。
 - **0.8.15 投递契约收紧（2026-11-10）**：`miyako-delivery` 定为生态基础设施，桥接层删除全部降级路径——无服务一律 `NO_DELIVERY_SERVICE`（不再 bot 直发）、无 `broadcast` 一律 `NO_BROADCAST`（不再逐个退化）；`sendViaBot`/`listBots`/`pickSender`/`parseChannelAddress` 等约 100 行连同 `BotHandle` 类型一并删除。

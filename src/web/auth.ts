@@ -40,6 +40,8 @@ export type AuthResult =
 
 /** 鉴权所需的最小 Koa 上下文面。 */
 interface AuthContextLike {
+  ip?: string;
+  request?: { ip?: string };
   headers?: Record<string, string | string[] | undefined>;
   query?: Record<string, unknown>;
   set?: (name: string, value: string) => void;
@@ -310,6 +312,46 @@ export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): 
   };
 }
 
+/**
+ * 判断地址是否落在 loopback / 私有网段（IPv4 + IPv6）。
+ *
+ * `::ffff:a.b.c.d` 这类映射地址先还原成 IPv4 再判；解析失败一律视为「不可信」。
+ */
+export function isPrivateAddress(raw: string | undefined): boolean {
+  const value = raw?.trim().replace(/^\[|\]$/gu, '');
+  if (value === undefined || value === '') return false;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/iu.exec(value);
+  const address = mapped === null ? value : mapped[1];
+  if (address === '::1') return true;
+  if (/^f[cd][0-9a-f]{2}:/iu.test(address)) return true; // fc00::/7 ULA
+  if (/^fe[89ab][0-9a-f]:/iu.test(address)) return true; // fe80::/10
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(address);
+  if (v4 === null) return false;
+  const octets = v4.slice(1).map((part) => Number(part));
+  if (octets.some((part) => part > 255)) return false;
+  const [a, b] = octets;
+  if (a === 127 || a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+/**
+ * 首次初始化是否允许来自该请求。
+ *
+ * 规则：对端必须是 loopback / 私网；若带 `x-forwarded-for`，其**最左一跳**也必须是私网
+ * （反代透传的公网客户端在这里被挡掉）。非法或空地址一律拒绝。
+ */
+export function allowsBootstrapFrom(ctx: AuthContextLike): boolean {
+  const peer = ctx.ip ?? ctx.request?.ip;
+  if (!isPrivateAddress(peer)) return false;
+  const forwarded = headerValue(ctx.headers, 'x-forwarded-for');
+  if (forwarded === undefined) return true;
+  const hops = forwarded.split(',').map((part) => part.trim()).filter((part) => part !== '');
+  return hops.length === 0 || isPrivateAddress(hops[0]);
+}
+
 /** 生成一枚长期令牌：32 字节十六进制。 */
 export function generateApiToken(): string {
   return randomBytes(32).toString('hex');
@@ -355,13 +397,25 @@ export async function handleBootstrap(
   authority: TokenAuthority,
   body: unknown,
   options: { file: string },
-): Promise<'ok' | 'already-configured' | 'weak-token' | 'persist-failed'> {
+): Promise<'ok' | 'already-configured' | 'weak-token' | 'persist-failed' | 'blocked-remote'> {
   if (authority.configured) {
     ctx.status = 409;
     ctx.type = 'application/json; charset=utf-8';
     ctx.body = { error: 'already-initialized' };
     return 'already-configured';
   }
+  // 首次初始化只能在 loopback / 私网完成：避免公网首个请求就把密钥拿走。
+  // 反代透传的公网客户端（x-forwarded-for 最左跳）同样拒绝。
+  if (!allowsBootstrapFrom(ctx)) {
+    ctx.status = 423;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = {
+      error: 'bootstrap-requires-local',
+      message: '首次初始化只允许从本机 / 内网打开面板完成；远程请先在配置里填写 security.apiToken',
+    };
+    return 'blocked-remote';
+  }
+
   const requested = typeof body === 'object' && body !== null && 'token' in body
     ? String((body as { token: unknown }).token ?? '').trim()
     : '';

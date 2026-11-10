@@ -231,7 +231,8 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **首次初始化**：`security.apiToken` 留空且没有已落盘密钥时，`/session` 返回 `bootstrapRequired: true`，
   面板弹「首次初始化」——留空由服务端生成 32 字节随机串，或自定义（≥16 字符）；密钥**只显示一次**
   并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录。已初始化后 `/bootstrap` 恒 409，
-  不会被第二个请求顶掉。
+  不会被第二个请求顶掉。**初始化只接受本机 / 内网来源**（对端与 `x-forwarded-for` 最左跳都必须是私网），
+  公网直接 423 并提示改为在配置里填 `security.apiToken`。
 - **素材池遥测**：`GET /api/status` 的 `media` 字段给出两侧 `pending`/`used` 水位与进程内计数
   `{ produced, failed, consumed, swept }`——`failed` 是上游抖动唯一可见的信号。
 

@@ -8,8 +8,10 @@ import path from 'node:path';
 import {
   TokenAuthority,
   createApiGuard,
+  allowsBootstrapFrom,
   handleBootstrap,
   handleLogin,
+  isPrivateAddress,
   handleLogout,
   handleSession,
   readApiTokenFile,
@@ -161,7 +163,7 @@ test('AUTH-11: 首次初始化生成密钥并落盘，当场签发会话', async
   const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
   const file = path.join(dir, 'api-token.txt');
   const authority = new TokenAuthority('');
-  const ctx = { status: 0, headers: {}, set: (n, v) => { ctx[n] = v; } };
+  const ctx = { status: 0, ip: '127.0.0.1', headers: {}, set: (n, v) => { ctx[n] = v; } };
 
   assert.equal(await handleBootstrap(ctx, authority, {}, { file }), 'ok');
   assert.equal(ctx.status, 200);
@@ -186,13 +188,13 @@ test('AUTH-12: 初始化接受自定义密钥（≥16 字符），过短拒绝',
   const file = path.join(dir, 'api-token.txt');
 
   const weak = new TokenAuthority('');
-  const weakCtx = { status: 0, headers: {}, set: () => {} };
+  const weakCtx = { status: 0, ip: '127.0.0.1', headers: {}, set: () => {} };
   assert.equal(await handleBootstrap(weakCtx, weak, { token: 'short' }, { file }), 'weak-token');
   assert.equal(weakCtx.status, 400);
   assert.equal(weak.configured, false, '弱密钥不得落定');
 
   const ok = new TokenAuthority('');
-  const okCtx = { status: 0, headers: {}, set: () => {} };
+  const okCtx = { status: 0, ip: '10.0.0.5', headers: {}, set: () => {} };
   assert.equal(await handleBootstrap(okCtx, ok, { token: 'a-sufficiently-long-token' }, { file }), 'ok');
   assert.equal(okCtx.body.generated, false);
   assert.equal(await readApiTokenFile(file), 'a-sufficiently-long-token');
@@ -203,7 +205,7 @@ test('AUTH-13: 已配置后初始化返回 409，不会被第二个请求顶掉'
   const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
   const file = path.join(dir, 'api-token.txt');
   const authority = new TokenAuthority(TOKEN);
-  const ctx = { status: 0, headers: {}, set: () => {} };
+  const ctx = { status: 0, ip: '127.0.0.1', headers: {}, set: () => {} };
   assert.equal(await handleBootstrap(ctx, authority, { token: 'another-long-token-here' }, { file }), 'already-configured');
   assert.equal(ctx.status, 409);
   assert.equal(authority.authorize({ headers: { 'x-api-token': TOKEN } }).ok, true, '原密钥仍然有效');
@@ -214,13 +216,13 @@ test('AUTH-14: 重启后用落盘密钥恢复（配置留空也能工作）', as
   const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
   const file = path.join(dir, 'api-token.txt');
   const first = new TokenAuthority('');
-  const ctx = { status: 0, headers: {}, set: () => {} };
+  const ctx = { status: 0, ip: '127.0.0.1', headers: {}, set: () => {} };
   await handleBootstrap(ctx, first, {}, { file });
 
   const restored = await readApiTokenFile(file);
   const second = new TokenAuthority(restored ?? '');
   assert.equal(second.configured, true);
-  assert.equal(await handleBootstrap({ status: 0, headers: {}, set: () => {} }, second, {}, { file }), 'already-configured');
+  assert.equal(await handleBootstrap({ status: 0, ip: '127.0.0.1', headers: {}, set: () => {} }, second, {}, { file }), 'already-configured');
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -230,4 +232,35 @@ test('AUTH-15: /session 在未配置时报告 bootstrapRequired', () => {
   handleSession(ctx, empty);
   assert.equal(ctx.body.bootstrapRequired, true);
   assert.equal(ctx.body.configured, false);
+});
+
+test('AUTH-16: 私网/回环地址判定（IPv4、IPv6、映射地址）', () => {
+  for (const address of ['127.0.0.1', '10.1.2.3', '172.20.0.9', '192.168.1.7', '169.254.1.1', '::1', 'fd00::1', 'fe80::1', '::ffff:192.168.0.2']) {
+    assert.equal(isPrivateAddress(address), true, `${address} 应判为私网`);
+  }
+  for (const address of ['8.8.8.8', '172.32.0.1', '1.1.1.1', '2001:db8::1', '', undefined, 'not-an-ip', '999.1.1.1']) {
+    assert.equal(isPrivateAddress(address), false, `${String(address)} 应判为非私网`);
+  }
+});
+
+test('AUTH-17: 首次初始化只允许本机/内网；公网或透传公网一律 423', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+
+  assert.equal(allowsBootstrapFrom({ ip: '127.0.0.1' }), true);
+  assert.equal(allowsBootstrapFrom({ ip: '192.168.0.10' }), true);
+  assert.equal(allowsBootstrapFrom({ ip: '8.8.8.8' }), false);
+  assert.equal(allowsBootstrapFrom({ ip: '127.0.0.1', headers: { 'x-forwarded-for': '8.8.8.8' } }), false, '反代透传的公网客户端不得初始化');
+  assert.equal(allowsBootstrapFrom({ ip: '127.0.0.1', headers: { 'x-forwarded-for': '192.168.0.9' } }), true);
+
+  const authority = new TokenAuthority('');
+  const remote = { status: 0, ip: '8.8.8.8', headers: {}, set: () => {} };
+  assert.equal(await handleBootstrap(remote, authority, {}, { file }), 'blocked-remote');
+  assert.equal(remote.status, 423);
+  assert.equal(authority.configured, false, '被拒绝时不得落定密钥');
+
+  const tunneled = { status: 0, ip: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.9' }, set: () => {} };
+  assert.equal(await handleBootstrap(tunneled, authority, {}, { file }), 'blocked-remote');
+
+  await rm(dir, { recursive: true, force: true });
 });
