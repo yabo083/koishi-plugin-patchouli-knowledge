@@ -24,7 +24,16 @@ import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-mes
 import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
-import { TokenAuthority, createApiGuard, handleLogin, handleLogout, handleSession } from './auth';
+import { readFileSync } from 'node:fs';
+import {
+  TokenAuthority,
+  createApiGuard,
+  handleBootstrap,
+  handleLogin,
+  handleLogout,
+  handleSession,
+  readApiTokenFile,
+} from './auth';
 import { renderTacticalDockComponent } from './tactical-dock';
 import { renderEntryCard } from '../plugin/card-pipeline';
 import { maskPublicView } from '../wiki/mask';
@@ -633,6 +642,20 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * 首次初始化落到 `<wikiDir>/.patchouli/api-token.txt` 的密钥。
+ *
+ * 注册路由时同步读一次（文件极小）；读不到就当未配置，由面板走 `/bootstrap`。
+ */
+function readApiTokenFileSync(file: string): string | undefined {
+  try {
+    const token = readFileSync(file, 'utf8').trim();
+    return token === '' ? undefined : token;
+  } catch {
+    return undefined;
+  }
+}
+
 export function registerWebUi(
   ctx: Context,
   system: PatchouliKnowledgeSystem,
@@ -658,9 +681,12 @@ export function registerWebUi(
 
   // 管理面鉴权：长期令牌只留在服务端，浏览器拿短票据（见 src/web/auth.ts）。
   // 测试替身可能没有 config；缺省按「未配置令牌」处理，正好等于 fail closed。
-  const apiToken =
+  const configuredToken =
     (system.config as { security?: { apiToken?: string } } | undefined)?.security?.apiToken ?? '';
-  const authority = new TokenAuthority(apiToken);
+  // 配置优先；配置留空时用首次初始化落到 `<wikiDir>/.patchouli/api-token.txt` 的密钥。
+  const tokenPath = system.apiTokenPath;
+  const fileToken = configuredToken.trim() === '' ? readApiTokenFileSync(tokenPath) : undefined;
+  const authority = new TokenAuthority(configuredToken.trim() === '' ? (fileToken ?? '') : configuredToken);
 
   // Koishi Router 类型没有暴露 `use`，但运行时就是 Koa Router（支持路径前缀中间件）。
   const routerWithUse = router as unknown as {
@@ -680,7 +706,20 @@ export function registerWebUi(
     });
   }
 
-  // 会话自检：客户端启动第一件事，决定是否弹令牌模态。
+  // 首次初始化：未配置密钥时由面板生成/自定义，落盘并当场签发会话。
+  if (typeof router.post === 'function') {
+    router.post(`${cleanBase}/bootstrap`, async (kCtx: KoishiKoaContext) => {
+      const body: unknown = (kCtx as unknown as { request?: { body?: unknown } }).request?.body;
+      await handleBootstrap(
+        kCtx as unknown as Parameters<typeof handleBootstrap>[0],
+        authority,
+        body,
+        { file: tokenPath },
+      );
+    });
+  }
+
+  // 会话自检：客户端启动第一件事，决定弹「首次初始化」还是「登录」。
   router.get(`${cleanBase}/session`, (kCtx: KoishiKoaContext) => {
     handleSession(kCtx as unknown as Parameters<typeof handleSession>[0], authority);
   });

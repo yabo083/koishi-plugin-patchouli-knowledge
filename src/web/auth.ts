@@ -12,6 +12,8 @@
  */
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 /** 页面/客户端保存会话的 Cookie 名。 */
 export const SESSION_COOKIE_NAME = 'patchouli_session';
@@ -94,7 +96,7 @@ export function extractCredential(ctx: AuthContextLike): { bearer?: string; toke
  * 所有时间比较都走注入的 `now`，单测可直接拨表；过期项在每次访问时惰性清理。
  */
 export class TokenAuthority {
-  private readonly apiToken: string;
+  private apiToken: string;
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly maxSessions: number;
@@ -110,9 +112,21 @@ export class TokenAuthority {
     this.maxSessions = options.maxSessions ?? MAX_SESSIONS;
   }
 
-  /** 是否配置了长期令牌；未配置时一切鉴权都失败（fail closed）。 */
+  /** 是否配置了长期令牌；未配置时一切鉴权都失败（fail closed），面板会走首次初始化。 */
   public get configured(): boolean {
     return this.apiToken !== '';
+  }
+
+  /**
+   * 首次初始化：在尚未配置时落定一个长期令牌。
+   *
+   * 已配置时返回 `false`（幂等且不可覆盖，避免被远端的第二个请求顶掉）。
+   */
+  public configure(token: string): boolean {
+    const next = token.trim();
+    if (this.apiToken !== '' || next === '') return false;
+    this.apiToken = next;
+    return true;
   }
 
   public get ttl(): number {
@@ -276,7 +290,12 @@ export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): 
   ctx.type = 'application/json; charset=utf-8';
   if (!result.ok) {
     ctx.status = 200;
-    ctx.body = { authenticated: false, reason: result.reason, configured: authority.configured };
+    ctx.body = {
+      authenticated: false,
+      reason: result.reason,
+      configured: authority.configured,
+      bootstrapRequired: !authority.configured,
+    };
     return;
   }
   ctx.status = 200;
@@ -284,8 +303,102 @@ export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): 
     authenticated: true,
     via: result.via,
     configured: true,
+    bootstrapRequired: false,
     expiresAt: result.session?.expiresAt ?? null,
     ttl: authority.ttl,
     session: credential.session ?? credential.bearer ?? null,
   };
+}
+
+/** 生成一枚长期令牌：32 字节十六进制。 */
+export function generateApiToken(): string {
+  return randomBytes(32).toString('hex');
+}
+
+/** 读取落盘的长期令牌；不存在/为空返回 `undefined`。 */
+export async function readApiTokenFile(file: string): Promise<string | undefined> {
+  if (file.trim() === '') return undefined;
+  try {
+    const token = (await readFile(file, 'utf8')).trim();
+    return token === '' ? undefined : token;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 落盘长期令牌（0600，尽力而为）。
+ *
+ * 目录不存在时创建；权限设置失败不阻断（Windows 上没有 POSIX 权限位）。
+ */
+export async function writeApiTokenFile(file: string, token: string): Promise<boolean> {
+  if (file.trim() === '') return false;
+  try {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    await chmod(file, 0o600).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 首次初始化：`POST <base>/bootstrap`。
+ *
+ * - 只在**尚未配置**时可用（配置了长期令牌就 409，避免被第二个请求顶掉）；
+ * - 请求体带 `token` 就用它（长度 ≥ 16，拒绝弱口令），否则服务端生成 32 字节随机串；
+ * - 成功后立即签发会话，并把令牌**一次性**返回给前端展示，同时落盘。
+ */
+export async function handleBootstrap(
+  ctx: AuthContextLike,
+  authority: TokenAuthority,
+  body: unknown,
+  options: { file: string },
+): Promise<'ok' | 'already-configured' | 'weak-token' | 'persist-failed'> {
+  if (authority.configured) {
+    ctx.status = 409;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = { error: 'already-initialized' };
+    return 'already-configured';
+  }
+  const requested = typeof body === 'object' && body !== null && 'token' in body
+    ? String((body as { token: unknown }).token ?? '').trim()
+    : '';
+  if (requested !== '' && requested.length < 16) {
+    ctx.status = 400;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = { error: 'weak-token', message: '密钥至少 16 个字符；留空则由服务端生成' };
+    return 'weak-token';
+  }
+  const token = requested === '' ? generateApiToken() : requested;
+  const persisted = await writeApiTokenFile(options.file, token);
+  if (!persisted) {
+    ctx.status = 500;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = { error: 'persist-failed', message: `无法写入密钥文件：${options.file}` };
+    return 'persist-failed';
+  }
+  authority.configure(token);
+  const session = authority.login(token);
+  if (session === undefined) {
+    ctx.status = 500;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = { error: 'session-failed' };
+    return 'persist-failed';
+  }
+  ctx.set?.('Set-Cookie', sessionCookie(session, authority.ttl));
+  ctx.set?.('Cache-Control', 'no-store');
+  ctx.type = 'application/json; charset=utf-8';
+  ctx.status = 200;
+  ctx.body = {
+    initialized: true,
+    generated: requested === '',
+    token,
+    tokenPath: options.file,
+    session: session.id,
+    expiresAt: session.expiresAt,
+    ttl: authority.ttl,
+  };
+  return 'ok';
 }

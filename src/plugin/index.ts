@@ -568,6 +568,8 @@ export class PatchouliKnowledgeSystem {
   public readonly media: MediaPool;
   /** 页眉 `#编号` 的独立自然数序列（与词条 id 无关，跨重启延续）。 */
   public readonly cardSequence: CardSequence;
+  /** 首次初始化落盘的管理密钥路径（`<wikiDir>/.patchouli/api-token.txt`）。 */
+  public readonly apiTokenPath: string;
   /**
    * 词条沉淀后的卡片投递钩子：由 `apply()` 注入（渲染 + 投递都在宿主侧完成）。
    * 未注入时静默跳过——直接构造本类的测试 / 嵌入方不需要投递能力。
@@ -636,7 +638,9 @@ export class PatchouliKnowledgeSystem {
       sayingSource: mediaConfig?.sayingSource ?? '',
       apiKey: mediaConfig?.apiKey ?? '',
     });
-    this.cardSequence = new CardSequence({ file: cardSequencePath(resolveWikiLayout(this.wikiDir).patchouliDir) });
+    const patchouliLayout = resolveWikiLayout(this.wikiDir);
+    this.cardSequence = new CardSequence({ file: cardSequencePath(patchouliLayout.patchouliDir) });
+    this.apiTokenPath = patchouliLayout.apiTokenPath;
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
     this.localStore = new LocalStore({ ...config.storage, wikiDir: this.wikiDir });
     const loggerRef = this.logger;
@@ -1426,6 +1430,13 @@ export function apply(ctx: Context, config: PluginOptions): void {
     ctx.baseDir,
   );
   logger.info(`[Patchouli] llmwiki 存储根目录: ${system.wikiDir}`);
+  // 管理面密钥：配置留空且尚未初始化时，引导用户从面板完成（不再要求先上服务器抄 token）。
+  if (config.security.apiToken.trim() === '' && !existsSync(system.apiTokenPath)) {
+    logger.info(
+      `[Patchouli] 管理面尚未初始化：打开面板会弹出「首次初始化」，生成的密钥写入 ${system.apiTokenPath}`,
+    );
+  }
+
   // 素材池补货：不阻塞插件挂载，断网 / 上游 5xx 只留一条警告。
   void system.prefillMedia();
 

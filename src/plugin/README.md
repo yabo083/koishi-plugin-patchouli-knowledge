@@ -226,8 +226,12 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
   未认证一律 **401**（`{error:'unauthorized', reason}`），运维直连可用 `Bearer <apiToken>` / `x-api-token` / `?token=`。
   另有 `GET <base>/session` 自检与 `POST <base>/logout`。
 - **前端门禁**：页面与 Console 浮窗共用 `src/web/auth-bootstrap.ts`——**打开即弹模态**（本地无未过期票据时
-  不发起任何业务请求），输入 `apiToken` 换会话后写入 localStorage；每个 `/api` 请求自动带
-  `Authorization: Bearer <sid>`，401 即清票据并重新弹模态。浏览器**永不保存 apiToken**。
+  不发起任何业务请求）；每个 `/api` 请求自动带 `Authorization: Bearer <sid>`，401 即清票据重新弹。
+  浏览器**永不保存 apiToken**，只存 12h 会话票据。
+- **首次初始化**：`security.apiToken` 留空且没有已落盘密钥时，`/session` 返回 `bootstrapRequired: true`，
+  面板弹「首次初始化」——留空由服务端生成 32 字节随机串，或自定义（≥16 字符）；密钥**只显示一次**
+  并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录。已初始化后 `/bootstrap` 恒 409，
+  不会被第二个请求顶掉。
 - **素材池遥测**：`GET /api/status` 的 `media` 字段给出两侧 `pending`/`used` 水位与进程内计数
   `{ produced, failed, consumed, swept }`——`failed` 是上游抖动唯一可见的信号。
 

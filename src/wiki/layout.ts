@@ -33,6 +33,8 @@ export const DISCARDS_DIR_NAME = 'discards';
 export const SCRIBE_DIR_NAME = 'scribe';
 /** 卡片素材池目录名（相对 `.patchouli/`）：背景图与一言的预取队列。 */
 export const MEDIA_DIR_NAME = 'media';
+/** 首次初始化时生成的管理面密钥文件（相对 `.patchouli/`，仅存服务端）。 */
+export const API_TOKEN_FILE_NAME = 'api-token.txt';
 export const INDEX_FILE_NAME = 'index.md';
 export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
@@ -60,6 +62,8 @@ export interface WikiLayout {
   scribeDir: string;
   /** `.patchouli/media/`：卡片素材池（`image|saying/{pending,used}`，懒创建）。 */
   mediaDir: string;
+  /** `.patchouli/api-token.txt`：面板首次初始化生成的管理密钥（配置留空时的来源）。 */
+  apiTokenPath: string;
   indexPath: string;
   logPath: string;
   storePath: string;
@@ -85,6 +89,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     discardsDir: nodePath.join(patchouliDir, DISCARDS_DIR_NAME),
     scribeDir: nodePath.join(patchouliDir, SCRIBE_DIR_NAME),
     mediaDir: nodePath.join(patchouliDir, MEDIA_DIR_NAME),
+    apiTokenPath: nodePath.join(patchouliDir, API_TOKEN_FILE_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),

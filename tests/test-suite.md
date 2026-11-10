@@ -185,7 +185,7 @@
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
 | **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
-| **AUTH-01..10** | 管理面鉴权（会话体系） | 未配置 fail closed；登录换 64 位会话、Cookie/Bearer 双通道；错误令牌 / 未知会话 / 无凭据分别归类；长期令牌仍可运维直连；会话过期即拒且过半滑动续期；登出吊销且幂等；守卫 401 短路；登录写 HttpOnly Cookie 且不含长期令牌；`/session` 自检；会话表上限与淘汰 | `TokenAuthority` / `src/web/auth.ts` |
+| **AUTH-01..15** | 管理面鉴权（会话 + 首次初始化） | 未配置 fail closed；登录换 64 位会话、Cookie/Bearer 双通道；错误令牌 / 未知会话 / 无凭据分别归类；长期令牌可运维直连；过期即拒且过半滑动续期；登出吊销幂等；守卫 401 短路；Cookie 不含长期令牌；`/session` 自检与 `bootstrapRequired`；会话表上限；`/bootstrap` 生成 32B 密钥并落盘 0600、自定义密钥 ≥16、已配置 409、重启用落盘密钥恢复 | `TokenAuthority` / `handleBootstrap` |
 | **DELIVERY-BATCH-01..04** | 批量投递 | 有 `broadcast` 时单次提交并透传 retry；只有 `deliver` 时退化为逐个；无服务时相册目标结构化失败；空目标表直接成功 | `deliverCardToTargets` |
 | **ENTRY-DELIVER-01..05** | 词条投递目标 | 未改道时按相册表逐个投递；配置 `redirectChannelId` 后只发该群聊天（相册被忽略）；改道目标允许带平台前缀；非法 / 重复相册串丢弃；两者皆空返回空表供调用方告警 | `planEntryTargets` |
 | **MEDIA-01..08** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘；配置 `apiKey` 时附加 `key` 参数且保留既有查询串、未配置则匿名 | `MediaPool` + 桩 fetch |

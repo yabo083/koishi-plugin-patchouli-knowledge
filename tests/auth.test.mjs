@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import {
   TokenAuthority,
   createApiGuard,
+  handleBootstrap,
   handleLogin,
   handleLogout,
   handleSession,
+  readApiTokenFile,
   SESSION_COOKIE_NAME,
 } from '../lib/web/auth.js';
 
@@ -149,4 +155,79 @@ test('AUTH-10: 会话表有上限，超出时淘汰最早到期的', () => {
   assert.equal(authority.size, 3, '最多保留 3 个会话');
   assert.equal(authority.sessionOf(sessions[0].id), undefined, '最早的被淘汰');
   assert.ok(authority.sessionOf(sessions[3].id));
+});
+
+test('AUTH-11: 首次初始化生成密钥并落盘，当场签发会话', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const authority = new TokenAuthority('');
+  const ctx = { status: 0, headers: {}, set: (n, v) => { ctx[n] = v; } };
+
+  assert.equal(await handleBootstrap(ctx, authority, {}, { file }), 'ok');
+  assert.equal(ctx.status, 200);
+  assert.equal(ctx.body.generated, true);
+  assert.equal(ctx.body.token.length, 64, '默认生成 32 字节十六进制');
+  assert.equal(authority.configured, true);
+  assert.match(String(ctx['Set-Cookie']), /HttpOnly/u);
+
+  const persisted = (await readFile(file, 'utf8')).trim();
+  assert.equal(persisted, ctx.body.token);
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(file)).mode & 0o777, 0o600, '密钥文件必须 0600（Windows 无 POSIX 权限位）');
+  }
+
+  const session = ctx.body.session;
+  assert.equal(authority.authorize({ headers: { authorization: `Bearer ${session}` } }).ok, true);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-12: 初始化接受自定义密钥（≥16 字符），过短拒绝', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+
+  const weak = new TokenAuthority('');
+  const weakCtx = { status: 0, headers: {}, set: () => {} };
+  assert.equal(await handleBootstrap(weakCtx, weak, { token: 'short' }, { file }), 'weak-token');
+  assert.equal(weakCtx.status, 400);
+  assert.equal(weak.configured, false, '弱密钥不得落定');
+
+  const ok = new TokenAuthority('');
+  const okCtx = { status: 0, headers: {}, set: () => {} };
+  assert.equal(await handleBootstrap(okCtx, ok, { token: 'a-sufficiently-long-token' }, { file }), 'ok');
+  assert.equal(okCtx.body.generated, false);
+  assert.equal(await readApiTokenFile(file), 'a-sufficiently-long-token');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-13: 已配置后初始化返回 409，不会被第二个请求顶掉', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const authority = new TokenAuthority(TOKEN);
+  const ctx = { status: 0, headers: {}, set: () => {} };
+  assert.equal(await handleBootstrap(ctx, authority, { token: 'another-long-token-here' }, { file }), 'already-configured');
+  assert.equal(ctx.status, 409);
+  assert.equal(authority.authorize({ headers: { 'x-api-token': TOKEN } }).ok, true, '原密钥仍然有效');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-14: 重启后用落盘密钥恢复（配置留空也能工作）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const first = new TokenAuthority('');
+  const ctx = { status: 0, headers: {}, set: () => {} };
+  await handleBootstrap(ctx, first, {}, { file });
+
+  const restored = await readApiTokenFile(file);
+  const second = new TokenAuthority(restored ?? '');
+  assert.equal(second.configured, true);
+  assert.equal(await handleBootstrap({ status: 0, headers: {}, set: () => {} }, second, {}, { file }), 'already-configured');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-15: /session 在未配置时报告 bootstrapRequired', () => {
+  const empty = new TokenAuthority('');
+  const ctx = { headers: {}, status: 0, set: () => {} };
+  handleSession(ctx, empty);
+  assert.equal(ctx.body.bootstrapRequired, true);
+  assert.equal(ctx.body.configured, false);
 });
