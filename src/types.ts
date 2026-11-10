@@ -486,6 +486,8 @@ export interface PatchouliPluginConfig {
   query: QueryConfig;
   /** 卡片素材池（背景图 / 一言的水位与离线模式）。 */
   media: MediaConfig;
+  /** 词条投递（讨论后立即发图，含灰度改道）。 */
+  entryDelivery: EntryDeliveryConfig;
   /**
    * 可观测性与排障留证开关。缺省（旧配置 / 未写该项）按**全部关闭**处理：
    * 普通用户只需要知识库与面板，排障证据由运维显式开启。
@@ -536,6 +538,21 @@ export interface MediaConfig {
    * 查询参数附加到两个来源 URL，绝不写进日志或渲染产物。
    */
   apiKey: string;
+}
+
+/**
+ * 词条投递：每轮讨论沉淀后立刻把词条长图投到选定相册。
+ *
+ * 相册目标复用 `topicDelivery.albums`（同一份「群/相册」候选表）。
+ */
+export interface EntryDeliveryConfig {
+  /** 关闭后只沉淀不发图（默认开启）。 */
+  enabled: boolean;
+  /**
+   * 灰度改道：非空时所有词条卡片改为发到该群聊天、不进相册；
+   * 填裸群号即可（如 `836510950`）。留空恢复相册投递。
+   */
+  redirectChannelId: string;
 }
 
 /** 长图渲染配置（内部参数，控制台不展示）。 */

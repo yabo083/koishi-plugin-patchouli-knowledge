@@ -209,6 +209,16 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **离线模式**（`media.offline`，控制台可见）：生产者不触网；`used/` 里超过 `media.cooldownHours`
   的素材由 `sweep` 改名回 `pending/`，于是同一批素材环形复用。启动时 `prefillMedia()` 补一次货，
   不阻塞插件挂载。
+### 3.5 词条投递（讨论结束即出图）
+
+产品决策（2026-11-10）：**知识周报只保留主题**（按周定时），词条改为**每轮讨论沉淀后立即**出图投递。
+
+- `entryDelivery.enabled`（默认开）：沉淀成功后渲染该词条长图并投递；失败只告警，不影响沉淀与结算。
+- 目标：复用 `topicDelivery.albums`（`<group>/<album>` 列表，逐个投递、去重）。
+- `entryDelivery.redirectChannelId`：灰度改道。填群号（`836510950`）后**所有词条卡片改发该群聊天、不进相册**；
+  留空恢复相册投递。主题周报不受影响。
+- 与 HTTP 导出共用 `src/plugin/card-pipeline.ts`（脱敏 + 素材池 + 序号），不存在两条出图路径。
+
 - **页眉与页脚**：页眉左侧是**独立自然数序号**（`#1`、`#2`…，与词条 id 无关，首次渲染时分配、
   同一词条恒同号，落盘 `<wikiDir>/.patchouli/card-seq.json`，重启接着数）；页脚只放一句话（一言），
   没有一言时整块页脚不渲染。

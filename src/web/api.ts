@@ -25,7 +25,7 @@ import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
 import { renderTacticalDockComponent } from './tactical-dock';
-import { renderEntryLongImageJpeg } from '../plugin/card';
+import { renderEntryCard } from '../plugin/card-pipeline';
 import { maskPublicView } from '../wiki/mask';
 import { toPublicView } from '../wiki/public-view';
 export { renderLibraryHtml, renderTacticalDockComponent };
@@ -825,24 +825,22 @@ export function registerWebUi(
       kCtx.body = `馆藏中没有《${id}》这篇记载`;
       return;
     }
-    const markdown = await system.wikiEngine.readEntry(id);
-    // 出图一律脱敏：与群里发图同一份投影，避免把真实昵称与号码带出群外。
-    const masked = maskPublicView(toPublicView(record, markdown));
-    // 素材从池里取：渲染器不联网，取不到就出无图 / 无页脚的版式。
-    const [backdrop, saying, index] = await Promise.all([
-      system.media.take('image'),
-      system.media.take('saying'),
-      system.cardSequence.allocate(masked.id),
-    ]);
-    const image = await renderEntryLongImageJpeg(ctx, masked, { masked: false, backdrop, saying, index });
-    if (image === null) {
+    // 与管理面 / 群内投递共用一条出图管线（脱敏 + 素材池 + 序号）。
+    const rendered = await renderEntryCard(ctx, system, id);
+    if (rendered.kind === 'no-puppeteer') {
       kCtx.status = 503;
       kCtx.type = 'text/plain; charset=utf-8';
       kCtx.body = '未启用图片渲染：宿主缺少 puppeteer 服务';
       return;
     }
+    if (rendered.kind !== 'image') {
+      kCtx.status = 404;
+      kCtx.type = 'text/plain; charset=utf-8';
+      kCtx.body = `馆藏中没有《${id}》这篇记载`;
+      return;
+    }
     kCtx.type = 'image/jpeg';
-    kCtx.body = image;
+    kCtx.body = rendered.image;
   });
 
   // 3b. API: 编辑词条（元数据可选字段 + 可选整篇正文），返回与 GET 详情完全一致的载荷

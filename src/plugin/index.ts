@@ -81,6 +81,8 @@ import { registerWebUi, renderTacticalDockComponent } from '../web/api';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
 import { CardSequence, cardSequencePath } from '../media/card-sequence';
+import { renderEntryCard } from './card-pipeline';
+import { planEntryTargets } from './entry-delivery';
 import { MediaPool } from '../media/pool';
 import { JudgeClient } from '../judge/client';
 import type { JudgeOptions } from '../judge/client';
@@ -451,6 +453,14 @@ export const Config: Schema<PluginOptions> = Schema.object({
     maxSessionsPerRun: Schema.number().default(20).description('单次最多读取多少个原始会话'),
     maxMessagesPerSession: Schema.number().default(60).description('单个会话最多提交多少条原始消息'),
   }).description('每日「主题校准」：把窗口内未归档的词条并入已有主题或新建主题（面板可调，控制台不再展示）').hidden(),
+  entryDelivery: Schema.object({
+    enabled: Schema.boolean()
+      .default(true)
+      .description('每轮讨论沉淀后立即把词条长图投递到选定相册（关闭后只沉淀不发图）'),
+    redirectChannelId: Schema.string()
+      .default('')
+      .description('灰度改道：填群号则所有词条卡片改发该群聊天、不进相册；留空按相册投递'),
+  }).description('词条投递：讨论结束即出图（相册目标复用「知识周报」的相册选择）'),
   topicDelivery: Schema.object({
     cron: Schema.string()
       .default(DEFAULT_WEEKLY_CRON)
@@ -554,6 +564,11 @@ export class PatchouliKnowledgeSystem {
   public readonly media: MediaPool;
   /** 页眉 `#编号` 的独立自然数序列（与词条 id 无关，跨重启延续）。 */
   public readonly cardSequence: CardSequence;
+  /**
+   * 词条沉淀后的卡片投递钩子：由 `apply()` 注入（渲染 + 投递都在宿主侧完成）。
+   * 未注入时静默跳过——直接构造本类的测试 / 嵌入方不需要投递能力。
+   */
+  private entryCardSink?: (entryId: string, channelId: string) => Promise<void>;
   /** 本地 System-1 裁判客户端（构造零 I/O；`judge.enabled` 关闭时所有调用点直接短路）。 */
   public readonly judgeClient: JudgeClient;
   /** 平息结算前的门控（§7.3）：低密度直接舍弃，裁判不可用时 fail-open。 */
@@ -698,6 +713,11 @@ export class PatchouliKnowledgeSystem {
     this.ready = this.initialize();
     void this.restorePersistedCadenceStates();
     this.markWhitelistedChannelsMonitored();
+  }
+
+  /** 注入词条投递钩子（幂等，后注入覆盖先注入）。 */
+  public setEntryCardSink(sink: (entryId: string, channelId: string) => Promise<void>): void {
+    this.entryCardSink = sink;
   }
 
   /**
@@ -1109,7 +1129,16 @@ export class PatchouliKnowledgeSystem {
             ` (raw: ${writeRes.rawSessionPath}${writeRes.rawSessionCreated ? '' : '，已存在未覆写'}；${quality})`,
         );
 
-        // 3. 是否在群内轻量播报
+        // 3. 词条卡片投递：产品决策（2026-11-10）改为「讨论结束即出图」，
+        //    不再等周报；投递失败不影响沉淀结果，也不拖慢结算。
+        if (this.config.entryDelivery?.enabled !== false && this.entryCardSink !== undefined) {
+          const sink = this.entryCardSink;
+          void sink(result.entry.id, session.channelId).catch((error: unknown) => {
+            this.logger?.warn(`[Patchouli] 词条投递异常: ${String(error)}`);
+          });
+        }
+
+        // 4. 是否在群内轻量播报
         if (this.config.notifyOnSummarized && this.onNotify) {
           const notifyText =
             `[PATCHOULI] llmwiki 知识阅读器\n` +
@@ -1395,6 +1424,42 @@ export function apply(ctx: Context, config: PluginOptions): void {
   logger.info(`[Patchouli] llmwiki 存储根目录: ${system.wikiDir}`);
   // 素材池补货：不阻塞插件挂载，断网 / 上游 5xx 只留一条警告。
   void system.prefillMedia();
+
+  // 词条投递：每轮讨论沉淀后立刻出图并投递（相册目标复用「知识周报」的相册选择）。
+  // `redirectChannelId` 非空时全部改发该群聊天，用于灰度观察。
+  system.setEntryCardSink(async (entryId: string, sourceChannelId: string) => {
+    const entryConfig = config.entryDelivery ?? { enabled: true, redirectChannelId: '' };
+    if (entryConfig.enabled === false) return;
+    const targets = planEntryTargets(config.topicDelivery.albums, entryConfig.redirectChannelId);
+    if (targets.length === 0) {
+      logger.warn(`[Patchouli] 词条《${entryId}》未投递：相册未选择且未配置改道目标`);
+      return;
+    }
+    const rendered = await renderEntryCard(ctx, system, entryId);
+    if (rendered.kind !== 'image') {
+      logger.warn(`[Patchouli] 词条《${entryId}》出图失败（${rendered.kind}），本轮不投递`);
+      return;
+    }
+    let sent = 0;
+    for (const target of targets) {
+      const dedupeKey = `${entryId}:${target.channelId}${target.kind === 'album' ? `/${target.albumId}` : ''}`;
+      const outcome = await deliverCardPng(ctx, target, rendered.image, {
+        scope: 'patchouli:entry',
+        dedupeKey,
+      });
+      if (outcome.ok && outcome.skipped === undefined) {
+        sent += 1;
+      } else if (!outcome.ok && outcome.skipped === undefined) {
+        logger.warn(
+          `[Patchouli] 词条投递 ${dedupeKey} 失败: ${outcome.error?.code ?? 'UNKNOWN'} ${outcome.error?.message ?? ''}`,
+        );
+      }
+    }
+    logger.info(
+      `[Patchouli] 词条《${entryId}》投递 ${sent}/${targets.length}（来源群 ${sourceChannelId}，` +
+        `${entryConfig.redirectChannelId.trim() === '' ? '相册' : `改道 ${entryConfig.redirectChannelId.trim()}`}）`,
+    );
+  });
 
   // 服务加载顺序不由本插件决定：`optional` 注入不会等待 delivery 就绪，
   // 因此把探测推迟到 ready，避免「服务明明存在却报未接入」的假告警。
