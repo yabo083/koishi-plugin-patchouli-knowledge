@@ -1,25 +1,43 @@
 /**
- * 管理面 API 鉴权。
+ * 管理面令牌体系。
  *
- * 公网部署时 `/patchouli/api/*` 是唯一能读全库、改词条、触发出图的入口，必须默认关门：
- * `security.apiToken` 未配置 → 一律 403（fail closed），绝不因为「没配」而放开。
+ * 三层：
+ * 1. **长期令牌** `security.apiToken`：只存在服务端配置里，用于换会话（登录）与运维直连；
+ * 2. **会话票据**：`login` 时签发 `sid`（32 字节随机），服务端内存表持有 `{createdAt, expiresAt}`，
+ *    Cookie 与 `Authorization: Bearer <sid>` 都可用；到期前使用会**滑动续期**；
+ * 3. **守卫**：`/patchouli/api/*` 一律要求「有效会话」或「长期令牌」，否则 401。
  *
- * 凭据来源（任一命中即可）：
- * - `Authorization: Bearer <token>`
- * - `x-api-token: <token>`
- * - 查询串 `?token=<token>`（给 curl / `<img>` 直链用）
- * - Cookie `patchouli_token`（页面过一次 `POST /login` 后自动携带）
+ * 客户端**永不保存 apiToken**，只保存会话票据；因此吊销（重启 / 轮换 apiToken / 会话到期）
+ * 会真实生效，而不是把密钥摊在浏览器里。
  */
 
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 
-/** 页面登录后写入的 Cookie 名。 */
-export const AUTH_COOKIE_NAME = 'patchouli_token';
+/** 页面/客户端保存会话的 Cookie 名。 */
+export const SESSION_COOKIE_NAME = 'patchouli_session';
+
+/** 默认会话有效期：12 小时。 */
+export const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** 会话表硬上限：超出时淘汰最早到期的一批，避免内存无界。 */
+export const MAX_SESSIONS = 64;
+
+/** 一次会话服务端记录。 */
+export interface SessionRecord {
+  id: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** 鉴权失败的四种成因（对客户端只暴露统一种类，细节进日志）。 */
+export type AuthFailure = 'unconfigured' | 'missing' | 'invalid' | 'expired';
+
+/** 鉴权结果。 */
+export type AuthResult =
+  | { ok: true; via: 'session' | 'token'; session?: SessionRecord }
+  | { ok: false; reason: AuthFailure };
 
 /** 鉴权所需的最小 Koa 上下文面。 */
 interface AuthContextLike {
-  method?: string;
-  path?: string;
   headers?: Record<string, string | string[] | undefined>;
   query?: Record<string, unknown>;
   set?: (name: string, value: string) => void;
@@ -47,7 +65,7 @@ function cookieValue(cookieHeader: string | undefined, name: string): string | u
   return undefined;
 }
 
-/** 恒定时间比较，长度不同直接判失败（不泄露长度信息以外的东西）。 */
+/** 恒定时间比较；长度不同直接失败。 */
 function safeEqual(left: string, right: string): boolean {
   const a = Buffer.from(left, 'utf8');
   const b = Buffer.from(right, 'utf8');
@@ -55,73 +73,219 @@ function safeEqual(left: string, right: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-/** 取出请求携带的令牌（按来源优先级）。 */
-export function extractToken(ctx: AuthContextLike): string | undefined {
+/** 请求携带的 bearer / 查询串 / Cookie 凭据（按优先级）。 */
+export function extractCredential(ctx: AuthContextLike): { bearer?: string; token?: string; session?: string } {
   const authorization = headerValue(ctx.headers, 'authorization');
-  if (authorization !== undefined) {
-    const match = /^Bearer\s+(.+)$/iu.exec(authorization.trim());
-    if (match !== null) return match[1].trim();
-  }
-  const explicit = headerValue(ctx.headers, 'x-api-token');
-  if (explicit !== undefined && explicit.trim() !== '') return explicit.trim();
-  const queryToken = ctx.query?.token;
-  if (typeof queryToken === 'string' && queryToken.trim() !== '') return queryToken.trim();
-  const cookie = cookieValue(headerValue(ctx.headers, 'cookie'), AUTH_COOKIE_NAME);
-  if (cookie !== undefined && cookie.trim() !== '') return cookie.trim();
-  return undefined;
-}
-
-/** 请求是否已通过鉴权（未配置令牌时恒为 false）。 */
-export function isAuthorized(ctx: AuthContextLike, apiToken: string): boolean {
-  const expected = apiToken.trim();
-  if (expected === '') return false;
-  const provided = extractToken(ctx);
-  return provided !== undefined && safeEqual(provided, expected);
-}
-
-/** 统一拒绝响应：不泄露任何服务端状态。 */
-function reject(ctx: AuthContextLike, message: string): void {
-  ctx.status = 403;
-  ctx.type = 'application/json; charset=utf-8';
-  ctx.body = { error: message };
+  const bearerMatch = authorization === undefined ? null : /^Bearer\s+(.+)$/iu.exec(authorization.trim());
+  const bearer = bearerMatch?.[1]?.trim();
+  const explicit = headerValue(ctx.headers, 'x-api-token')?.trim();
+  const query = typeof ctx.query?.token === 'string' ? ctx.query.token.trim() : undefined;
+  const cookie = cookieValue(headerValue(ctx.headers, 'cookie'), SESSION_COOKIE_NAME)?.trim();
+  return {
+    bearer: bearer === '' ? undefined : bearer,
+    token: explicit === '' ? undefined : (explicit ?? (query === '' ? undefined : query)),
+    session: cookie === '' ? undefined : cookie,
+  };
 }
 
 /**
- * 生成挂在 `/patchouli/api` 上的 Koa 中间件。
+ * 会话签发与校验。
  *
- * `apiToken` 为空时**全部拒绝**并提示去配置：安全默认值优先于可用性。
+ * 所有时间比较都走注入的 `now`，单测可直接拨表；过期项在每次访问时惰性清理。
  */
-export function createApiGuard(apiToken: string): (ctx: AuthContextLike, next: () => Promise<unknown>) => Promise<unknown> {
-  return async (ctx, next) => {
-    if (apiToken.trim() === '') {
-      reject(ctx, 'API 鉴权未配置：请在插件配置填写 security.apiToken');
-      return;
+export class TokenAuthority {
+  private readonly apiToken: string;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private readonly maxSessions: number;
+  private readonly sessions = new Map<string, SessionRecord>();
+
+  public constructor(
+    apiToken: string,
+    options: { ttlMs?: number; now?: () => number; maxSessions?: number } = {},
+  ) {
+    this.apiToken = apiToken.trim();
+    this.ttlMs = options.ttlMs ?? DEFAULT_SESSION_TTL_MS;
+    this.now = options.now ?? (() => Date.now());
+    this.maxSessions = options.maxSessions ?? MAX_SESSIONS;
+  }
+
+  /** 是否配置了长期令牌；未配置时一切鉴权都失败（fail closed）。 */
+  public get configured(): boolean {
+    return this.apiToken !== '';
+  }
+
+  public get ttl(): number {
+    return this.ttlMs;
+  }
+
+  /** 活跃会话数（观测用）。 */
+  public get size(): number {
+    this.sweep();
+    return this.sessions.size;
+  }
+
+  /** 用长期令牌换会话；令牌不正确返回 `undefined`。 */
+  public login(rawToken: string): SessionRecord | undefined {
+    if (!this.configured) return undefined;
+    if (!safeEqual(rawToken.trim(), this.apiToken)) return undefined;
+    this.sweep();
+    const now = this.now();
+    const session: SessionRecord = {
+      id: randomBytes(32).toString('hex'),
+      createdAt: now,
+      expiresAt: now + this.ttlMs,
+    };
+    this.sessions.set(session.id, session);
+    this.evictOverflow();
+    return session;
+  }
+
+  /** 吊销会话（幂等）。 */
+  public logout(sid: string | undefined): boolean {
+    if (sid === undefined) return false;
+    return this.sessions.delete(sid);
+  }
+
+  /** 校验一次请求；会话命中时滑动续期。 */
+  public authorize(ctx: AuthContextLike): AuthResult {
+    if (!this.configured) return { ok: false, reason: 'unconfigured' };
+    const credential = extractCredential(ctx);
+
+    // 1) 会话优先：sid 可以是 Cookie，也可以是 Bearer。
+    for (const sid of [credential.session, credential.bearer]) {
+      if (sid === undefined) continue;
+      const session = this.sessions.get(sid);
+      if (session === undefined) continue;
+      const now = this.now();
+      if (session.expiresAt <= now) {
+        this.sessions.delete(sid);
+        return { ok: false, reason: 'expired' };
+      }
+      // 滑动续期：过半即续满，避免长任务中途被踢。
+      if (session.expiresAt - now < this.ttlMs / 2) session.expiresAt = now + this.ttlMs;
+      return { ok: true, via: 'session', session };
     }
-    if (!isAuthorized(ctx, apiToken)) {
-      reject(ctx, '未授权：缺少或错误的访问令牌');
+
+    // 2) 长期令牌：只给运维直连（curl / 探针）用，不进浏览器存储。
+    const token = credential.token ?? credential.bearer;
+    if (token !== undefined && safeEqual(token, this.apiToken)) return { ok: true, via: 'token' };
+
+    return { ok: false, reason: credential.session !== undefined || credential.bearer !== undefined ? 'invalid' : 'missing' };
+  }
+
+  /** 由会话 id 反查（`/session` 端点用）。 */
+  public sessionOf(sid: string | undefined): SessionRecord | undefined {
+    if (sid === undefined) return undefined;
+    const session = this.sessions.get(sid);
+    if (session === undefined) return undefined;
+    if (session.expiresAt <= this.now()) {
+      this.sessions.delete(sid);
+      return undefined;
+    }
+    return session;
+  }
+
+  private sweep(): void {
+    const now = this.now();
+    for (const [id, session] of this.sessions) {
+      if (session.expiresAt <= now) this.sessions.delete(id);
+    }
+  }
+
+  /** 超出上限时按到期时间淘汰最早的，保证内存有界。 */
+  private evictOverflow(): void {
+    if (this.sessions.size <= this.maxSessions) return;
+    const sorted = [...this.sessions.values()].sort((left, right) => left.expiresAt - right.expiresAt);
+    for (const session of sorted.slice(0, this.sessions.size - this.maxSessions)) {
+      this.sessions.delete(session.id);
+    }
+  }
+}
+
+/** 统一拒绝响应：对外只说「未授权」，成因写进 body 方便排障但不泄露服务端状态。 */
+export function rejectUnauthorized(ctx: AuthContextLike, reason: AuthFailure): void {
+  ctx.status = 401;
+  ctx.type = 'application/json; charset=utf-8';
+  ctx.body = { error: 'unauthorized', reason };
+}
+
+/** 生成挂在 `/patchouli/api` 上的 Koa 中间件。 */
+export function createApiGuard(
+  authority: TokenAuthority,
+): (ctx: AuthContextLike, next: () => Promise<unknown>) => Promise<unknown> {
+  return async (ctx, next) => {
+    const result = authority.authorize(ctx);
+    if (!result.ok) {
+      rejectUnauthorized(ctx, result.reason);
       return;
     }
     return next();
   };
 }
 
-/** 登录：令牌正确时写入 HttpOnly Cookie，供页面后续请求自动携带。 */
-export function handleLogin(ctx: AuthContextLike, apiToken: string, body: unknown): boolean {
-  if (apiToken.trim() === '') {
-    reject(ctx, 'API 鉴权未配置：请在插件配置填写 security.apiToken');
+/** 会话 Cookie（HttpOnly；值只放 sid，不放长期令牌）。 */
+export function sessionCookie(session: SessionRecord, ttlMs: number): string {
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(session.id)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(ttlMs / 1000)}`;
+}
+
+/** 清除会话 Cookie。 */
+export function clearedSessionCookie(): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`;
+}
+
+/**
+ * 登录：校验长期令牌 → 签发会话 → 写 Cookie。
+ *
+ * 返回体会携带 `{session, expiresAt}`：客户端只保存这个短票据。
+ */
+export function handleLogin(ctx: AuthContextLike, authority: TokenAuthority, body: unknown): boolean {
+  if (!authority.configured) {
+    rejectUnauthorized(ctx, 'unconfigured');
     return false;
   }
   const token = typeof body === 'object' && body !== null && 'token' in body
     ? String((body as { token: unknown }).token ?? '').trim()
     : '';
-  if (token === '' || !isAuthorized({ ...ctx, headers: { ...ctx.headers, authorization: `Bearer ${token}` } }, apiToken)) {
-    reject(ctx, '令牌无效');
+  const session = token === '' ? undefined : authority.login(token);
+  if (session === undefined) {
+    rejectUnauthorized(ctx, 'invalid');
     return false;
   }
-  ctx.set?.(
-    'Set-Cookie',
-    `${AUTH_COOKIE_NAME}=${encodeURIComponent(apiToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`,
-  );
-  ctx.status = 204;
+  ctx.set?.('Set-Cookie', sessionCookie(session, authority.ttl));
+  ctx.set?.('Cache-Control', 'no-store');
+  ctx.type = 'application/json; charset=utf-8';
+  ctx.status = 200;
+  ctx.body = { session: session.id, expiresAt: session.expiresAt, ttl: authority.ttl };
   return true;
+}
+
+/** 登出：吊销当前会话并清 Cookie。 */
+export function handleLogout(ctx: AuthContextLike, authority: TokenAuthority): void {
+  const credential = extractCredential(ctx);
+  authority.logout(credential.session ?? credential.bearer);
+  ctx.set?.('Set-Cookie', clearedSessionCookie());
+  ctx.status = 204;
+}
+
+/** 会话自检：客户端启动时先问一句「我还行吗」，再决定是否弹模态。 */
+export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): void {
+  const credential = extractCredential(ctx);
+  const result = authority.authorize(ctx);
+  ctx.set?.('Cache-Control', 'no-store');
+  ctx.type = 'application/json; charset=utf-8';
+  if (!result.ok) {
+    ctx.status = 200;
+    ctx.body = { authenticated: false, reason: result.reason, configured: authority.configured };
+    return;
+  }
+  ctx.status = 200;
+  ctx.body = {
+    authenticated: true,
+    via: result.via,
+    configured: true,
+    expiresAt: result.session?.expiresAt ?? null,
+    ttl: authority.ttl,
+    session: credential.session ?? credential.bearer ?? null,
+  };
 }

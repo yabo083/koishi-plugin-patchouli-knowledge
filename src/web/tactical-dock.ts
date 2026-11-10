@@ -7,6 +7,7 @@
  * 红线：零 Emoji，100% 内联 SVG 矢量图标，零外部资源，绝不新开窗口。
  */
 
+import { authBootstrap } from './auth-bootstrap';
 import { organicMarkup, organicRuntime } from './organic-runtime';
 import { organicStyles } from './organic-style';
 
@@ -23,6 +24,7 @@ ${organicStyles(`#${ROOT_ID}`, 'dock', PREFIX)}
 </style>
 
 <script>
+${authBootstrap(basePath)}
 ${organicRuntime({ basePath, prefix: PREFIX, mode: 'dock' })}
 </script>`;
 }

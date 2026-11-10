@@ -24,7 +24,7 @@ import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-mes
 import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
-import { createApiGuard, handleLogin } from './auth';
+import { TokenAuthority, createApiGuard, handleLogin, handleLogout, handleSession } from './auth';
 import { renderTacticalDockComponent } from './tactical-dock';
 import { renderEntryCard } from '../plugin/card-pipeline';
 import { maskPublicView } from '../wiki/mask';
@@ -656,23 +656,34 @@ export function registerWebUi(
 
   const cleanBase = basePath.replace(/\/+$/, '');
 
-  // 管理面鉴权：令牌未配置时整段 API fail closed（见 src/web/auth.ts）。
+  // 管理面鉴权：长期令牌只留在服务端，浏览器拿短票据（见 src/web/auth.ts）。
   // 测试替身可能没有 config；缺省按「未配置令牌」处理，正好等于 fail closed。
   const apiToken =
     (system.config as { security?: { apiToken?: string } } | undefined)?.security?.apiToken ?? '';
+  const authority = new TokenAuthority(apiToken);
+
   // Koishi Router 类型没有暴露 `use`，但运行时就是 Koa Router（支持路径前缀中间件）。
   const routerWithUse = router as unknown as {
     use?: (path: string, middleware: (kCtx: never, next: () => Promise<unknown>) => Promise<unknown>) => unknown;
   };
-  routerWithUse.use?.(`${cleanBase}/api`, createApiGuard(apiToken));
+  routerWithUse.use?.(`${cleanBase}/api`, createApiGuard(authority));
 
-  // 登录：`POST <base>/login {token}` → HttpOnly Cookie，页面后续请求自动携带。
+  // 登录：`POST <base>/login {token}` → 签发会话（Cookie + JSON 双通道）。
   if (typeof router.post === 'function') {
     router.post(`${cleanBase}/login`, async (kCtx: KoishiKoaContext) => {
       const body: unknown = (kCtx as unknown as { request?: { body?: unknown } }).request?.body;
-      handleLogin(kCtx as unknown as Parameters<typeof handleLogin>[0], apiToken, body);
+      handleLogin(kCtx as unknown as Parameters<typeof handleLogin>[0], authority, body);
+    });
+    // 登出：吊销会话 + 清 Cookie。
+    router.post(`${cleanBase}/logout`, async (kCtx: KoishiKoaContext) => {
+      handleLogout(kCtx as unknown as Parameters<typeof handleLogout>[0], authority);
     });
   }
+
+  // 会话自检：客户端启动第一件事，决定是否弹令牌模态。
+  router.get(`${cleanBase}/session`, (kCtx: KoishiKoaContext) => {
+    handleSession(kCtx as unknown as Parameters<typeof handleSession>[0], authority);
+  });
 
   // 1. 静态主界面 HTML
   router.get(cleanBase, (kCtx: KoishiKoaContext) => {

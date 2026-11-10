@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **0.8.17 令牌体系与前端门禁（2026-11-10）**：①服务端改为**会话制**——`apiToken` 只留服务端，`POST /login` 换 32 字节会话票据（12h、过半滑动续期、上限 64、登出/重启即失效），新增 `GET /session`、`POST /logout`，守卫失败语义由 403 改为 **401**；②前端 `src/web/auth-bootstrap.ts` 页面与 Console 浮窗共用：**打开即弹模态**（无未过期票据时不发业务请求），输入后换会话存 localStorage，401 自动重弹；浏览器不再保存长期令牌；③`AUTH-01..10` 覆盖签发/续期/过期/吊销/上限/守卫。
 - **0.8.15 投递契约收紧（2026-11-10）**：`miyako-delivery` 定为生态基础设施，桥接层删除全部降级路径——无服务一律 `NO_DELIVERY_SERVICE`（不再 bot 直发）、无 `broadcast` 一律 `NO_BROADCAST`（不再逐个退化）；`sendViaBot`/`listBots`/`pickSender`/`parseChannelAddress` 等约 100 行连同 `BotHandle` 类型一并删除。
 - **0.8.14 派生数据不做兼容（2026-11-10）**：按「只有消息记录值得保」的原则，删掉 `CardSequence` 的旧版全局 `{next,map}` 迁移与「空桶认领」分支——结构不符即当空表、每群重新从 1 数；`/api/status` 也不再为测试替身做缺省兜底（替身补齐 `media`）。`CARDSEQ-07` 随之删除。
 - **0.8.13 治理补丁（2026-11-10）**：①投递重试改走 `miyako-delivery.broadcast`（一次 Write-Ahead + 每目标指数退避），仅透传 `retry:{maxAttempts:4,baseDelayMs:3000}`，不自建队列；②**全部管理面 API 加鉴权**（`security.apiToken` 未配置即 403 fail closed；Bearer / x-api-token / `?token` / 登录换 HttpOnly Cookie 四路，页面 `?token=` 引导自动持久化）；③配置合并 `topicDelivery`+`entryDelivery` → `albumDelivery`（词条与主题共用一个相册列表），清掉 `query.enabled/askEnabled/cardImages` 残留键；④素材池遥测进 `/api/status.media`（两侧水位 + `produced/failed/consumed/swept`）。

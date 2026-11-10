@@ -220,9 +220,14 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - 与 HTTP 导出共用 `src/plugin/card-pipeline.ts`（脱敏 + 素材池 + 序号），不存在两条出图路径。
 - **重试与幂等归 `miyako-delivery`**：多目标走它的 `broadcast`（一次 Write-Ahead + 每目标独立指数退避），
   本插件只透传 `retry: { maxAttempts, baseDelayMs }`，不自建队列；服务缺失或未实现 `broadcast` 一律结构化失败。
-- **管理面鉴权**：`security.apiToken` 未配置时 `/patchouli/api/*` **一律 403**（fail closed）。
-  凭据可用 `Authorization: Bearer`、`x-api-token`、`?token=` 或 `POST <base>/login` 换取的 HttpOnly Cookie；
-  页面用 `/patchouli?token=…` 打开一次即持久化到 localStorage 并自动换取 Cookie。
+- **管理面鉴权（会话体系）**：长期令牌 `security.apiToken` 只留在服务端；`POST <base>/login {token}`
+  校验后签发 **32 字节会话票据**（默认 12h、过半滑动续期、最多 64 个、登出即吊销、进程重启全失效），
+  同时写 HttpOnly Cookie 并在响应体返回 `{session, expiresAt}`。守卫覆盖 `/patchouli/api/*`：
+  未认证一律 **401**（`{error:'unauthorized', reason}`），运维直连可用 `Bearer <apiToken>` / `x-api-token` / `?token=`。
+  另有 `GET <base>/session` 自检与 `POST <base>/logout`。
+- **前端门禁**：页面与 Console 浮窗共用 `src/web/auth-bootstrap.ts`——**打开即弹模态**（本地无未过期票据时
+  不发起任何业务请求），输入 `apiToken` 换会话后写入 localStorage；每个 `/api` 请求自动带
+  `Authorization: Bearer <sid>`，401 即清票据并重新弹模态。浏览器**永不保存 apiToken**。
 - **素材池遥测**：`GET /api/status` 的 `media` 字段给出两侧 `pending`/`used` 水位与进程内计数
   `{ produced, failed, consumed, swept }`——`failed` 是上游抖动唯一可见的信号。
 
