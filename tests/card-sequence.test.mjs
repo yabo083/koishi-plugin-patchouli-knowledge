@@ -82,26 +82,6 @@ test('CARDSEQ-06: 未配置文件路径时只做内存计数', async () => {
   assert.equal(await seq.allocate('b', 'g1'), 2);
 });
 
-test('CARDSEQ-07: 旧版全局文件自动迁移，老词条不换号且不撞号', async () => {
-  const file = await freshFile('legacy');
-  await writeFile(file, JSON.stringify({ next: 3, map: { old1: 1, old2: 2 } }), 'utf8');
-  const seq = new CardSequence({ file });
-
-  // 旧版不知道群号：首次以真实群号取号时「认领」进该群桶，号不变。
-  assert.equal(await seq.allocate('old1', 'g9'), 1);
-  assert.equal(await seq.allocate('old2', 'g9'), 2);
-  // 认领后该群的 next 必须越过老号，新词条才不会撞车。
-  assert.equal(await seq.allocate('fresh', 'g9'), 3);
-
-  const raw = JSON.parse(await readFile(file, 'utf8'));
-  assert.equal(raw.version, 2);
-  assert.equal(raw.channels[''], undefined, '旧桶被清空后删除');
-  assert.deepEqual(raw.channels.g9, { next: 4, map: { old1: 1, old2: 2, fresh: 3 } });
-
-  assert.equal(await seq.allocate('old1', 'g9'), 1, '老词条始终不换号');
-  assert.equal(await seq.allocate('fresh2', 'g9'), 4);
-});
-
 test.after(async () => {
   await rm(ROOT, { recursive: true, force: true });
 });

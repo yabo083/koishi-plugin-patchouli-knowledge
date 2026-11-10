@@ -73,6 +73,7 @@ test('API-ENTRY-01: 词条详情接口回传 participants 与反驳方发言人'
     post: (route, handler) => routes.set(`POST ${route}`, handler),
   };
   const system = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: [] },
     localStore: { getEntry: async (id) => (id === entry.id ? record : undefined) },
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
@@ -124,6 +125,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
     post: (route, handler) => routes.set(`POST ${route}`, handler),
   };
   const system = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: ['854365377'] },
     localStore: { listChannels: async () => [] },
     detector: {
@@ -204,6 +206,7 @@ async function createPromptHost() {
   };
   const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
   const system = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: [], dispatcher: dispatcherConfig, topics },
     wikiDir: PROMPT_WIKI_DIR,
     localStore: {},
@@ -467,6 +470,7 @@ test('API-TOPIC-02: 手动主题校准按白名单群扇出、force 透传并返
   const routes = new Map();
   const calls = [];
   const system = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: ['g1', 'g2'] },
     localStore: { listChannels: async () => ['g1', 'g2'] },
     mediaRegistry: { resolve: () => undefined },
@@ -524,6 +528,7 @@ test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tu
   const routes = new Map();
   const saves = [];
   const system = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: ['tune-channel'] },
     detector: {
       getStatus: () => ({ currentRate: 0, baselineRate: 0, phase: 'IDLE', bufferedCount: 0 }),

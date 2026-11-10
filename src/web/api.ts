@@ -1062,10 +1062,9 @@ export function registerWebUi(
     const options = system.detector.getOptions(channelId);
     // 素材池遥测：两侧水位（目录实时数）+ 进程内抓取 / 消费 / 回收计数。
     // 失败数是最容易「静默」掉的指标——上游抖动时只剩它在说明补货不顺。
-    const pool = system.media as { stats?: (kind: 'image' | 'saying') => Promise<{ pending: number; used: number }>; metrics?: unknown } | undefined;
     const [imagePool, sayingPool] = await Promise.all([
-      pool?.stats?.('image') ?? Promise.resolve({ pending: 0, used: 0 }),
-      pool?.stats?.('saying') ?? Promise.resolve({ pending: 0, used: 0 }),
+      system.media.stats('image'),
+      system.media.stats('saying'),
     ]);
 
     kCtx.type = 'application/json';
@@ -1087,7 +1086,7 @@ export function registerWebUi(
       media: {
         image: imagePool,
         saying: sayingPool,
-        counters: pool?.metrics ?? { produced: 0, failed: 0, consumed: 0, swept: 0 },
+        counters: system.media.metrics,
         offline: (system.config as { media?: { offline?: boolean } } | undefined)?.media?.offline === true,
       },
       topics: system.lastTopicRun,

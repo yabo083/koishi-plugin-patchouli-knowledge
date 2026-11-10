@@ -8,7 +8,8 @@
  * ```json
  * { "version": 2, "channels": { "<channelId>": { "next": 3, "map": { "<entryId>": 1 } } } }
  * ```
- * 旧版全局文件（`{ next, map }`）在读取时自动迁到 `channels[""]`，已有词条继续沿用原号。
+ * 序号是**派生数据**：结构不符 / 文件损坏一律当空表重来（每个群重新从 1 数），
+ * 不为历史格式留迁移分支——只有消息记录本身值得保。
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -52,9 +53,9 @@ function readChannel(raw: unknown): ChannelSequence | undefined {
 }
 
 /**
- * 解析序号文件；损坏时从空表开始，绝不抛。
+ * 解析序号文件；结构不符或损坏一律返回空表，绝不抛。
  *
- * 兼容旧版全局结构（`{ next, map }`）：整体迁到 `channels[""]`，保证老词条不换号。
+ * 只认当前结构——序号是派生数据，重新从 1 数没有代价。
  */
 function parseSequence(raw: string): SequenceFile {
   let parsed: unknown;
@@ -64,20 +65,16 @@ function parseSequence(raw: string): SequenceFile {
     return { version: 2, channels: {} };
   }
   if (typeof parsed !== 'object' || parsed === null) return { version: 2, channels: {} };
-
-  const record = parsed as { version?: unknown; channels?: unknown; next?: unknown; map?: unknown };
-  if (record.version === 2 && typeof record.channels === 'object' && record.channels !== null) {
-    const channels: Record<string, ChannelSequence> = {};
-    for (const [channelId, value] of Object.entries(record.channels)) {
-      const channel = readChannel(value);
-      if (channel !== undefined) channels[channelId] = channel;
-    }
-    return { version: 2, channels };
+  const record = parsed as { version?: unknown; channels?: unknown };
+  if (record.version !== 2 || typeof record.channels !== 'object' || record.channels === null) {
+    return { version: 2, channels: {} };
   }
-
-  // 旧版迁移：不知道原群号，统一放进空 key 桶；分配时先查全部桶，老号因此保持不变。
-  const legacy = readChannel(record);
-  return legacy === undefined ? { version: 2, channels: {} } : { version: 2, channels: { '': legacy } };
+  const channels: Record<string, ChannelSequence> = {};
+  for (const [channelId, value] of Object.entries(record.channels)) {
+    const channel = readChannel(value);
+    if (channel !== undefined) channels[channelId] = channel;
+  }
+  return { version: 2, channels };
 }
 
 /** 读取或初始化序号文件。 */
@@ -139,21 +136,10 @@ export class CardSequence {
       const state = await this.load();
       const key = channelId.trim();
 
-      // 已有号：直接沿用。若它还躺在迁移遗留的空 key 桶里，顺手搬回真实群桶，
-      // 否则该群后续新词条会从 1 重新开始、与这个老号撞车。
-      for (const [bucketId, channel] of Object.entries(state.channels)) {
+      // 已有号直接沿用（同群内同一词条恒同号）。
+      for (const channel of Object.values(state.channels)) {
         const existing = channel.map[entryId];
-        if (existing === undefined) continue;
-        if (bucketId === '' && key !== '') {
-          delete channel.map[entryId];
-          if (Object.keys(channel.map).length === 0) delete state.channels[''];
-          const target = state.channels[key] ?? { next: 1, map: {} };
-          target.map[entryId] = existing;
-          target.next = Math.max(target.next, existing + 1);
-          state.channels[key] = target;
-          await writeSequence(this.file, state);
-        }
-        return existing;
+        if (existing !== undefined) return existing;
       }
 
       const channel = state.channels[key] ?? { next: 1, map: {} };

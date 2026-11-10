@@ -63,6 +63,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
   const mockCtx = { router: mockRouter };
 
   const mockSystem = {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     detector: {
       getStatus: () => ({
         currentRate: 3.5,
