@@ -49,7 +49,8 @@ export async function renderEntryCard(
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),
-    host.cardSequence.allocate(masked.id),
+    // 序号按**词条所属群**独立计数：改道投递不改号，同一群内从 1 递增。
+    host.cardSequence.allocate(masked.id, record.channelId),
   ]);
   const image = await renderEntryLongImageJpeg(ctx, masked, {
     masked: false,

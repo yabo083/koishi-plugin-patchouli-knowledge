@@ -1,21 +1,30 @@
 /**
- * 词条卡片的对外序号。
+ * 词条卡片的对外序号（**按群独立计数**）。
  *
- * 与词条 id 无关的独立自然数序列（1, 2, 3…），只在**首次渲染**该词条时分配一次，
- * 之后重复出图沿用同一个号——同一个词条在不同时间发到群里是同一张卡。
+ * 每个群一条独立自然数序列（1, 2, 3…），与词条 id 无关；同一个词条只在**首次渲染**
+ * 时分配一次，之后重复出图沿用同一个号。
  *
- * 落盘一份 `<patchouliDir>/card-seq.json`：`{ next, map }`。进程重启后继续接着数，
- * 不会因为重启把编号重置成 1。读写都串行化，避免并发渲染时互相覆盖。
+ * 落盘 `<patchouliDir>/card-seq.json`：
+ * ```json
+ * { "version": 2, "channels": { "<channelId>": { "next": 3, "map": { "<entryId>": 1 } } } }
+ * ```
+ * 旧版全局文件（`{ next, map }`）在读取时自动迁到 `channels[""]`，已有词条继续沿用原号。
  */
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-interface SequenceFile {
-  /** 下一个可分配的自然数（从 1 开始）。 */
+/** 单个群的序号序列。 */
+interface ChannelSequence {
+  /** 该群下一个可分配的自然数（从 1 开始）。 */
   next: number;
-  /** 词条 id → 已分配序号。 */
+  /** 该群内「词条 id → 序号」。 */
   map: Record<string, number>;
+}
+
+interface SequenceFile {
+  version: 2;
+  channels: Record<string, ChannelSequence>;
 }
 
 export interface CardSequenceOptions {
@@ -23,25 +32,62 @@ export interface CardSequenceOptions {
   file: string;
 }
 
-/** 读取或初始化序号文件；损坏时从 1 重新开始，绝不抛。 */
-async function readSequence(file: string): Promise<SequenceFile> {
-  if (file === '') return { next: 1, map: {} };
-  try {
-    const raw: unknown = JSON.parse(await readFile(file, 'utf8'));
-    if (typeof raw !== 'object' || raw === null) return { next: 1, map: {} };
-    const record = raw as Partial<SequenceFile>;
-    const next = typeof record.next === 'number' && Number.isFinite(record.next) && record.next >= 1
-      ? Math.floor(record.next)
-      : 1;
-    const map: Record<string, number> = {};
-    if (typeof record.map === 'object' && record.map !== null) {
-      for (const [key, value] of Object.entries(record.map)) {
-        if (typeof value === 'number' && Number.isFinite(value) && value >= 1) map[key] = Math.floor(value);
-      }
+const EMPTY_FILE: SequenceFile = { version: 2, channels: {} };
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1;
+}
+
+function readChannel(raw: unknown): ChannelSequence | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const record = raw as { next?: unknown; map?: unknown };
+  const next = isPositiveInteger(record.next) ? Math.floor(record.next) : 1;
+  const map: Record<string, number> = {};
+  if (typeof record.map === 'object' && record.map !== null) {
+    for (const [key, value] of Object.entries(record.map)) {
+      if (isPositiveInteger(value)) map[key] = Math.floor(value);
     }
-    return { next, map };
+  }
+  return { next, map };
+}
+
+/**
+ * 解析序号文件；损坏时从空表开始，绝不抛。
+ *
+ * 兼容旧版全局结构（`{ next, map }`）：整体迁到 `channels[""]`，保证老词条不换号。
+ */
+function parseSequence(raw: string): SequenceFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
   } catch {
-    return { next: 1, map: {} };
+    return { version: 2, channels: {} };
+  }
+  if (typeof parsed !== 'object' || parsed === null) return { version: 2, channels: {} };
+
+  const record = parsed as { version?: unknown; channels?: unknown; next?: unknown; map?: unknown };
+  if (record.version === 2 && typeof record.channels === 'object' && record.channels !== null) {
+    const channels: Record<string, ChannelSequence> = {};
+    for (const [channelId, value] of Object.entries(record.channels)) {
+      const channel = readChannel(value);
+      if (channel !== undefined) channels[channelId] = channel;
+    }
+    return { version: 2, channels };
+  }
+
+  // 旧版迁移：不知道原群号，统一放进空 key 桶；分配时先查全部桶，老号因此保持不变。
+  const legacy = readChannel(record);
+  return legacy === undefined ? { version: 2, channels: {} } : { version: 2, channels: { '': legacy } };
+}
+
+/** 读取或初始化序号文件。 */
+async function readSequence(file: string): Promise<SequenceFile> {
+  if (file === '') return { version: 2, channels: {} };
+  try {
+    const state = parseSequence(await readFile(file, 'utf8'));
+    return state;
+  } catch {
+    return { ...EMPTY_FILE, channels: {} };
   }
 }
 
@@ -68,24 +114,53 @@ export class CardSequence {
     this.file = options.file;
   }
 
-  /** 读取当前映射（不分配）；文件不存在时返回空表。 */
-  public async snapshot(): Promise<Readonly<Record<string, number>>> {
-    return { ...(await this.load()).map };
+  /** 读取当前映射（不分配）；返回「群 → { 词条 → 序号 }」的浅拷贝。 */
+  public async snapshot(): Promise<Readonly<Record<string, Readonly<Record<string, number>>>>> {
+    const state = await this.load();
+    const result: Record<string, Readonly<Record<string, number>>> = {};
+    for (const [channelId, channel] of Object.entries(state.channels)) result[channelId] = { ...channel.map };
+    return result;
+  }
+
+  /** 某群当前的下一个序号（观测用；不存在时返回 1）。 */
+  public async nextOf(channelId: string): Promise<number> {
+    const state = await this.load();
+    return state.channels[channelId]?.next ?? 1;
   }
 
   /**
-   * 取该词条的序号；首次出现时分配下一个自然数并落盘。
+   * 取该词条在**所属群**里的序号；首次出现时分配该群的下一个自然数并落盘。
    *
-   * 同一个 id 并发调用只会拿到同一个号。
+   * 已经分配过的词条（含旧版迁移过来的）无论传入哪个群都返回原号；
+   * 同一 id 并发调用只会拿到同一个号。
    */
-  public async allocate(entryId: string): Promise<number> {
+  public async allocate(entryId: string, channelId: string): Promise<number> {
     const run = async (): Promise<number> => {
       const state = await this.load();
-      const existing = state.map[entryId];
-      if (existing !== undefined) return existing;
-      const assigned = state.next;
-      state.next = assigned + 1;
-      state.map[entryId] = assigned;
+      const key = channelId.trim();
+
+      // 已有号：直接沿用。若它还躺在迁移遗留的空 key 桶里，顺手搬回真实群桶，
+      // 否则该群后续新词条会从 1 重新开始、与这个老号撞车。
+      for (const [bucketId, channel] of Object.entries(state.channels)) {
+        const existing = channel.map[entryId];
+        if (existing === undefined) continue;
+        if (bucketId === '' && key !== '') {
+          delete channel.map[entryId];
+          if (Object.keys(channel.map).length === 0) delete state.channels[''];
+          const target = state.channels[key] ?? { next: 1, map: {} };
+          target.map[entryId] = existing;
+          target.next = Math.max(target.next, existing + 1);
+          state.channels[key] = target;
+          await writeSequence(this.file, state);
+        }
+        return existing;
+      }
+
+      const channel = state.channels[key] ?? { next: 1, map: {} };
+      const assigned = channel.next;
+      channel.next = assigned + 1;
+      channel.map[entryId] = assigned;
+      state.channels[key] = channel;
       await writeSequence(this.file, state);
       return assigned;
     };
