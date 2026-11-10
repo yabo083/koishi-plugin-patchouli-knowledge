@@ -79,8 +79,10 @@ export type TelemetryData = Readonly<Record<string, TelemetryScalar>>;
 /**
  * 单群闸门瞬态向量：某一观测锚点上的「为什么没触发 / 为什么触发」的全部判据。
  *
- * `rate` 与 `threshold` 采用与触发器**同一口径**的有效速率（物理层滤波后的条/分），
- * 否则 NEAR_MISS 判定会与 BURSTING 判定出现系统性偏差。
+ * 判据层随该群的 `triggerMode` 走：`rate` / `shadow` 的相位由速率裁决，`rate` 与
+ * `threshold` 是物理层滤波后的条/分且与触发器**同一口径**；`potential` 的相位由 Q/ρ
+ * 裁决，`threshold` 是该群势能模式的自适应门限 Θ_burst，`rate` 仅作速率层观测保留。
+ * 两套口径不得混用，否则 NEAR_MISS 判定会与相位裁决出现系统性偏差。
  */
 export interface GateStatus {
   phase: CadencePhase;
@@ -88,7 +90,10 @@ export interface GateStatus {
   rate: number;
   /** 动态日常基线（条/分，EWMA）。 */
   baseline: number;
-  /** 突发门限（条/分，含 `minBurstRate × 1.8` 绝对天花板）。 */
+  /**
+   * 触发门限：`rate` / `shadow` 下是速率门限（条/分，含 `minBurstRate × 1.8` 天花板）；
+   * `potential` 下是势能门限 Θ_burst（与状态机同一个 `potentialBurstThreshold` 口径）。
+   */
   threshold: number;
   /** `rate / max(baseline, 0.1)`，反映相对日常的放大倍数。 */
   burstRatio: number;
@@ -102,6 +107,31 @@ export interface GateStatus {
   buffered: number;
   /** 观测锚点（最后一条被观测消息的逻辑时刻，毫秒；无消息为 0）。 */
   lastMessageTime: number;
+  /**
+   * 势能层观测向量（shadow / potential 模式下必填，`rate` 模式整体省略）。
+   *
+   * 五个值与 `CadenceMetrics.potential` 同源同口径（同一个取值函数产出），因此遥测与状态机
+   * 不会出现两套门限（STATE Phase 13 约束）；`rate` 模式省略这些键，保证既有消费者拿到的
+   * 向量逐位不变。
+   *
+   * 本字段：有效讨论势能 Q = E · S_turn（nat）。
+   */
+  quality?: number;
+  /** 信息密度 ρ = E / N（nat/条）。 */
+  density?: number;
+  /** 交互熵归一化后的 S_turn ∈ [0, 1]。 */
+  interaction?: number;
+  /** Q 的逐群日常基线 b_Q。 */
+  baselineQuality?: number;
+  /** 冷却门限 Θ_cool（由触发器导出的同一函数计算，遥测不另立公式）。 */
+  coolThreshold?: number;
+  /**
+   * 势能模式的信息密度下限 ρ_min（`potential` 模式下必填）。
+   *
+   * 只有 `potential` 的相位裁决带 ρ 判据；`shadow` 的相位仍由速率裁决，故与 `rate`
+   * 一样省略本字段——遥测口径必须与状态机一致，不得给 shadow 伪造 Q/ρ 门限。
+   */
+  rhoMin?: number;
 }
 
 /**

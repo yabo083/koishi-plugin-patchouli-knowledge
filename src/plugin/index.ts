@@ -43,9 +43,10 @@ import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } fr
 import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
 import { AskService, type AskOutcome } from './ask';
-import { renderEntryCardPng, renderWeeklyAlbumSummaryPng } from './card';
+import { renderEntryCardPng, renderEntryLongImagePng, renderWeeklyAlbumSummaryPng } from './card';
 import { deliverCardPng, deliverElements } from './delivery';
 import { toPublicView } from '../wiki/public-view';
+import { maskPublicView } from '../wiki/mask';
 import { TopicScheduler } from './topic-scheduler';
 
 /** 投递实测群：允许跨群读取全库，仅用于验证投递链路。 */
@@ -60,7 +61,7 @@ import {
   type RichMessageContext,
 } from './rich-message';
 import type { DispatcherRuntimeOptions } from '../dispatcher/dispatcher';
-import { BurstQuiescenceDetector } from '../trigger/detector';
+import { BurstQuiescenceDetector, MANUAL_SESSION_MIN_MESSAGES, POTENTIAL_SEEDING } from '../trigger/detector';
 import {
   DEFAULT_TUNING_PARAMETERS,
   HIGH_QUALITY_THRESHOLD,
@@ -68,6 +69,7 @@ import {
   TUNING_LIMITS,
   updateParameters,
   type TuningSignal,
+  type TuningTarget,
 } from '../trigger/tuning';
 import { ModelDispatcher } from '../dispatcher/dispatcher';
 import { WikiEngine } from '../wiki/engine';
@@ -76,9 +78,14 @@ import type { WikiEntryRecord } from '../wiki/storage';
 import { DEFAULT_WIKI_SUBDIR, ensureWikiLayout, resolveWikiLayout } from '../wiki/layout';
 import { saveDiscardDump } from '../wiki/discard-dump';
 import type { DiscardVerdict } from '../wiki/discard-dump';
+import { ScribeStore, isScribeAdmin, restoreScribeSessions, scribeScopeRefusal } from './scribe';
 import { registerWebUi, renderTacticalDockComponent } from '../web/api';
+import { registerPublicRoutes } from '../web/public';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
+import { JudgeClient } from '../judge/client';
+import type { JudgeOptions } from '../judge/client';
+import { BoundaryAnnotator, PreDispatchGate, LOW_DENSITY_REASON } from '../judge/gate';
 
 /**
  * 自定义系统提示词的持久化读写（`<wikiDir>/.patchouli/custom-prompt.txt`）：
@@ -218,6 +225,26 @@ function toLangChainMessages(
 export type PluginOptions = PatchouliPluginConfig;
 
 /**
+ * 裁判配置的运行时归一化：`judge` 是本轮新增的顶层键，旧配置 / 未写该项时
+ * 全部字段回落默认值（`enabled: false`，行为与从未引入裁判完全一致）。
+ * 只接受类型正确的字段，其余一律丢弃——非法配置不会把服务拖进半开状态。
+ */
+function readJudgeOptions(config: PatchouliPluginConfig): Partial<JudgeOptions> {
+  const raw = (config as PatchouliPluginConfig & { judge?: unknown }).judge;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const options: Partial<JudgeOptions> = {};
+  if (typeof record.enabled === 'boolean') options.enabled = record.enabled;
+  if (typeof record.baseURL === 'string') options.baseURL = record.baseURL;
+  if (typeof record.apiKey === 'string') options.apiKey = record.apiKey;
+  if (typeof record.model === 'string') options.model = record.model;
+  if (typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs)) {
+    options.timeoutMs = record.timeoutMs;
+  }
+  return options;
+}
+
+/**
  * 非文本 Koishi 元素 → 纯文本占位提示。
  *
  * 预览只服务于监控页只读横条，因此不追求元素语义完整还原：图片 / 语音 / 表情等
@@ -341,18 +368,17 @@ export function registerConsoleEntry(ctx: Context, logger: PluginLogger): void {
 }
 
 /**
- * ChatLuna 分支：继承平台渠道与凭据，模型由 ChatLuna 已配置的资源实时下拉选择，
- * 因此完全不呈现、也不校验 `baseURL` / `apiKey`，也不再挂接任何 ChatLuna 角色预设
- * ——系统提示词固定使用内置最高品质的帕秋莉提示词，需要改动就去悬浮窗设置页
- * （`POST <base>/api/prompt`），控制台配置表单不提供任何提示词项。
- */
-/**
  * 调度器配置（扁平 Schema）。
  *
- * 旧版用 `Schema.intersect` + `Schema.union` 做条件表单：provider 决定渲染 chatluna
- * 还是 standalone 分支。线上实测该结构在配置写回时会丢失 `provider: standalone`
- * （被公共默认值 chatluna 覆盖），重启后静默退回 ChatLuna。因此改为一份扁平声明：
- * 所有字段始终存在、写回稳定；运行时再按 provider 取舍。端点字段只对 standalone 生效。
+ * 旧版用 intersect + union 做条件表单：provider 决定渲染 chatluna 还是 standalone
+ * 分支。线上实测该结构在配置写回时会丢失 `provider: standalone`（被公共默认值
+ * chatluna 覆盖），重启后静默退回 ChatLuna。因此改为一份扁平声明：所有字段始终
+ * 存在、写回稳定；运行时再按 provider 取舍。端点字段只对 standalone 生效：
+ * `protocol` / `responseFormat` 是高级覆盖，始终 `.hidden()`；`baseURL` / `apiKey`
+ * 保持可见（扁平单实例无法按 provider 条件渲染，若一并收起则 standalone 用户
+ * 在控制台无处填写），ChatLuna 通道下它们不被读取。
+ * 系统提示词固定使用内置最高品质的帕秋莉提示词，需要改动就去悬浮窗设置页
+ * （`POST <base>/api/prompt`），控制台配置表单不提供任何提示词项。
  */
 const dispatcherCommonFields = () => ({
   model: Schema.string().default('').description('留空继承 ChatLuna 默认模型'),
@@ -381,38 +407,39 @@ const dispatcherStandaloneFields = (hidden = false) => ({
 });
 
 /**
- * 调度器配置：provider 决定表单分支（Intersect + Union 联动）。
+ * 调度器配置：单份扁平声明，provider 只决定运行时通道，不决定表单结构。
  *
- * ChatLuna 分支只显示模型覆盖与采样参数；standalone / auto 分支才显示
- * protocol / baseURL / apiKey / responseFormat。provider 本身留在公共段，
- * 分支用 `Schema.const(...).required()` 标记，避免分支默认值反向覆盖用户选择。
+ * 所有字段始终存在：控制台保存回读时不会再出现「provider 被分支默认值覆盖」，
+ * 也不会因为缺键而静默退回 ChatLuna。standalone 端点字段在 ChatLuna 通道下用
+ * `.hidden()` 收起，字段本身仍在配置里，切换通道不丢值。
  */
-const dispatcherSchema = Schema.intersect([
-  Schema.object({
-    provider: Schema.union(['auto', 'chatluna', 'standalone'] as const).default('chatluna').description('auto / chatluna / standalone'),
-  }).description('接入基座'),
-  Schema.union([
-    Schema.object({
-      provider: Schema.const('chatluna'),
-      ...dispatcherStandaloneFields(true),
-      ...dispatcherCommonFields(),
-    }).description('ChatLuna 通道'),
-    Schema.object({
-      provider: Schema.const('standalone'),
-      ...dispatcherStandaloneFields(),
-      ...dispatcherCommonFields(),
-    }).description('Standalone 直连'),
-    Schema.object({
-      provider: Schema.const('auto'),
-      ...dispatcherStandaloneFields(),
-      ...dispatcherCommonFields(),
-    }).description('Auto'),
-  ]),
-]).description('大模型调度器').default({ provider: 'chatluna', model: '', temperature: 0.3, maxTokens: 6000, enableAutoTuning: true, protocol: 'responses', baseURL: 'https://api.openai.com/v1', apiKey: '', responseFormat: 'json_object' });
+const dispatcherSchema = Schema.object({
+  provider: Schema.union(['auto', 'chatluna', 'standalone'] as const)
+    .default('chatluna')
+    .description('auto / chatluna / standalone'),
+  ...dispatcherCommonFields(),
+  ...dispatcherStandaloneFields(false),
+})
+  .description('大模型调度器')
+  .default({
+    provider: 'chatluna',
+    model: '',
+    temperature: 0.3,
+    maxTokens: 6000,
+    enableAutoTuning: true,
+    protocol: 'responses',
+    baseURL: 'https://api.openai.com/v1',
+    apiKey: '',
+    responseFormat: 'json_object',
+  });
 
 export const Config: Schema<PluginOptions> = Schema.object({
   enabled: Schema.boolean().default(true).description('启用沉淀监听'),
   channels: Schema.array(Schema.string()).default(['854365377', '966138163']).description('群聊白名单，留空监听全部群'),
+  adminUsers: Schema.array(Schema.string())
+    .default([])
+    .description('主动书记员（patchouli.rec）的管理员白名单；留空表示无人可用')
+    .hidden(),
   notifyOnSummarized: Schema.boolean().default(false).description('【绝对静默原则】沉淀完成后是否在群内轻提示（内部常量 false）').hidden(),
   topics: Schema.object({
     enabled: Schema.boolean().default(true).description('是否启用每日「主题校准」作业（把新词条归入长期主题）'),
@@ -447,8 +474,22 @@ export const Config: Schema<PluginOptions> = Schema.object({
     minDiscussionMessages: Schema.number().default(12).description('单次有效沉淀最低消息条数'),
     maxBufferMessages: Schema.number().default(500).description('最大缓存消息数'),
     baselineEwmaAlpha: Schema.number().default(0.05).description('动态基线 EWMA 平滑系数'),
+    triggerMode: Schema.union(['rate', 'potential', 'shadow'] as const).default('rate').description('触发判据模式（rate=频率现状 / potential=信息势能 / shadow=影子对照只观测不裁决）'),
+    thetaMin: Schema.number().default(POTENTIAL_SEEDING.thetaMin).description('势能突发门限下限 Θ_min（nat 累加）'),
+    rhoMin: Schema.number().default(POTENTIAL_SEEDING.rhoMin).description('信息密度下限 ρ_min（每条平均 nat 增量）'),
   }).description('自适应突发与平息触发器配置（面板按群校准，控制台不展示）').hidden(),
   dispatcher: dispatcherSchema,
+  judge: Schema.object({
+    enabled: Schema.boolean()
+      .default(false)
+      .description('启用本地 System-1 判决服务（默认关闭；关闭时门控直通、边界裁决不触发）'),
+    baseURL: Schema.string().default('http://127.0.0.1:5070').description('jev.service 基础地址'),
+    apiKey: Schema.string().role('secret').default('').description('Bearer 令牌'),
+    model: Schema.string().default('jev-local').hidden(),
+    timeoutMs: Schema.number().default(8000).hidden(),
+  })
+    .description('本地 System-1 裁判（opt-in）')
+    .hidden(),
   storage: Schema.object({
     wikiDir: Schema.string().default(DEFAULT_WIKI_SUBDIR).description('知识库根目录'),
     databasePath: Schema.string().description('索引存储路径'),
@@ -484,7 +525,18 @@ export class PatchouliKnowledgeSystem {
   public readonly wikiDir: string;
   /** `.patchouli/discards/`：被判定不沉淀的轮次留证目录。 */
   private readonly discardsDir: string;
+  /**
+   * `.patchouli/scribe/`：主动书记员的追加式录制存储（§7.2）。
+   * 写入只发生在 `manualRecording` 的群；目录首次写入才创建。
+   */
+  public readonly scribe: ScribeStore;
   public readonly config: PluginOptions;
+  /** 本地 System-1 裁判客户端（构造零 I/O；`judge.enabled` 关闭时所有调用点直接短路）。 */
+  public readonly judgeClient: JudgeClient;
+  /** 平息结算前的门控（§7.3）：低密度直接舍弃，裁判不可用时 fail-open。 */
+  private readonly gate: PreDispatchGate;
+  /** L0 候选 → L2 边界裁决的异步标注器（§4.4）；消息热路径只 `void` 调用。 */
+  private readonly boundaryAnnotator: BoundaryAnnotator;
   /**
    * 启动期异步初始化的完成信号：目录骨架 + 自定义提示词回灌。
    * 构造期间即启动，恒为 resolve（失败已在内部降级），可安全 `await`。
@@ -516,7 +568,12 @@ export class PatchouliKnowledgeSystem {
 
   constructor(
     config: PluginOptions,
-    private readonly logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void },
+    private readonly logger?: {
+      info: (msg: string) => void;
+      warn: (msg: string) => void;
+      error: (msg: string) => void;
+      debug?: (msg: string) => void;
+    },
     private readonly onNotify?: (channelId: string, text: string) => Promise<void>,
     dispatcherRuntime?: DispatcherRuntimeOptions,
     baseDir?: string,
@@ -527,6 +584,12 @@ export class PatchouliKnowledgeSystem {
     this.wikiEngine = new WikiEngine({ wikiDir: this.wikiDir });
     this.localStore = new LocalStore({ ...config.storage, wikiDir: this.wikiDir });
     const loggerRef = this.logger;
+    this.scribe = new ScribeStore({
+      dir: resolveWikiLayout(this.wikiDir).scribeDir,
+      logger: loggerRef
+        ? { info: (message: string) => loggerRef.info(message), warn: (message: string) => loggerRef.warn(message) }
+        : undefined,
+    });
     const dispatcherRuntimeWithLogger: DispatcherRuntimeOptions = { ...dispatcherRuntime };
     if (dispatcherRuntimeWithLogger.logger === undefined && loggerRef !== undefined) {
       dispatcherRuntimeWithLogger.logger = {
@@ -551,6 +614,12 @@ export class PatchouliKnowledgeSystem {
       onQuiescence: async (session: DiscussionSession) => {
         await this.handleQuiescence(session);
       },
+      onManualSessionEnd: (channelId) => {
+        // 会话结束（`rec off` / 2h 熔断）即清档：录制文件只服务于重启恢复，
+        // 留着会让下次启动把已经交付过的会话再恢复、再交付一次。
+        // `ScribeStore.remove` 自带串行队列并吞掉异常，`void` 掉即可。
+        void this.scribe.remove(channelId);
+      },
       onDiscard: (info) => {
         // 缓冲不足丢弃是「什么都没发生」的唯一解释来源：必须留痕，否则无法区分未触发与故障。
         this.logger?.info(
@@ -572,6 +641,15 @@ export class PatchouliKnowledgeSystem {
           { kind: 'FLOOR', minDiscussionMessages: info.minDiscussionMessages },
         );
       },
+    });
+
+    // 本地 System-1 裁判（§7.3）：构造零 I/O；`judge.enabled` 关闭时两个调用点都直接短路，
+    // 因此无条件创建不改变默认行为，也不会发起任何网络请求。
+    this.judgeClient = new JudgeClient(readJudgeOptions(config));
+    this.gate = new PreDispatchGate(this.judgeClient);
+    this.boundaryAnnotator = new BoundaryAnnotator(this.judgeClient, {
+      noteBoundary: (channelId, at, confidence) => this.detector.noteBoundary(channelId, at, confidence),
+      logger: loggerRef ? { info: (message: string) => loggerRef.info(message) } : undefined,
     });
 
     // 可观测性挂载点：所有依赖（detector / dispatcher / config）就绪后才织入，
@@ -820,6 +898,30 @@ export class PatchouliKnowledgeSystem {
     this.recordTraffic(msg.channelId);
     this.recordLatestMessage(msg, textFallbackElements(toMessagePreview(msg.content)));
     this.detector.onMessage(msg);
+    // 主动书记员（§7.2）：录制中的群逐条追加到 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`；
+    // 已不在录制（手动结束 / 2h 熔断结算）但本进程写过文件的群，顺手在此清理残留。
+    // 内部走串行队列并自吞异常，`void` 掉即可，绝不阻塞也不影响消息主流程。
+    // 水位取 `onMessage` **之后**的 `lastSettledTime`：本条消息若触发了软切片，水位已经前进，
+    // 落盘的就是新水位，重启恢复时不会把刚交付的片段再交一次。
+    const recording = this.detector.isManualRecording(msg.channelId);
+    void this.scribe.syncMessage(
+      msg,
+      recording,
+      recording ? (this.detector.getState(msg.channelId)?.lastSettledTime ?? 0) : 0,
+    );
+
+    // 边界标注（§4.4）：热路径上只做纯内存 L0 push；`observe` 内部自吞全部异常，
+    // `void` 掉不会产生未处理的 rejection，也绝不阻塞下面的富消息解析。
+    if (this.judgeClient.options.enabled) {
+      void this.boundaryAnnotator.observe({
+        channelId: msg.channelId,
+        id: msg.id,
+        userId: msg.userId,
+        userName: msg.userName,
+        text: msg.content,
+        at: msg.timestamp,
+      });
+    }
 
     try {
       const elements = await parseRichElements(
@@ -848,10 +950,15 @@ export class PatchouliKnowledgeSystem {
     if (this.config.dispatcher.enableAutoTuning === false) return;
 
     const before = this.detector.getOptions(channelId);
+    // 步进必须落在**真正裁决相位**的门限上：`rate` 与 `shadow` 的相位都由速率判据裁决
+    // （shadow 只额外学习 Q/ρ，不参与决策），故只有 `potential` 才改调不生效的 Θ_min。
+    const target: TuningTarget = before.triggerMode === 'potential' ? 'potential' : 'rate';
     const tuning = updateParameters(
       { ...before, lastUpdated: this.tuningClocks.get(channelId) },
       signal,
       this.config.trigger,
+      Date.now(),
+      { target },
     );
 
     this.detector.updateOptions(channelId, tuning.parameters);
@@ -867,9 +974,10 @@ export class PatchouliKnowledgeSystem {
 
     const step =
       `minBurstRate ${before.minBurstRate}→${tuning.parameters.minBurstRate}, ` +
+      `thetaMin ${before.thetaMin}→${tuning.parameters.thetaMin}, ` +
       `minDiscussionMessages ${before.minDiscussionMessages}→${tuning.parameters.minDiscussionMessages}`;
     this.logger?.info(
-      `[Patchouli] AIMD 调节 (群 ${channelId}): ${tuning.action} | ${step} | 时间衰减 ×${tuning.decayFactor.toFixed(3)}` +
+      `[Patchouli] AIMD 调节 (群 ${channelId}, ${target}): ${tuning.action} | ${step} | 时间衰减 ×${tuning.decayFactor.toFixed(3)}` +
         (tuning.clamped.length > 0 ? ` | 触及物理边界: ${tuning.clamped.join(', ')}` : ''),
     );
   }
@@ -903,6 +1011,34 @@ export class PatchouliKnowledgeSystem {
     );
 
     try {
+      // §7.3 门控：软切片（partial）语义不完整，不参与门控；裁判未启用时整段跳过。
+      // 判为低密度时直接舍弃并把概率交给 AIMD，省下整轮云端大模型调度。
+      if (session.partial !== true && this.judgeClient.options.enabled) {
+        const verdict = await this.gate.evaluate(session);
+        if (verdict.available === false) {
+          // 服务故障绝不能被翻译成「全是水」：只留一条调试告警，照常走云端链路。
+          this.logger?.debug?.(
+            `[Patchouli] 群 ${session.channelId} 本地门控不可用，按原链路调度: ${verdict.reason ?? '未知原因'}`,
+          );
+        } else if (verdict.valuable === false) {
+          this.logger?.info(
+            `[Patchouli] 群 ${session.channelId} 本地门控判定低密度，跳过云端调度` +
+              `（P=${verdict.probability.toFixed(3)}，${verdict.reason ?? LOW_DENSITY_REASON}）`,
+          );
+          await this.recordDiscard(session, {
+            kind: 'MODEL',
+            discardReason: 'LOW_DENSITY',
+            qualityScore: verdict.probability,
+          });
+          await this.applyAimdTuning(session.channelId, {
+            shouldDiscard: true,
+            discardReason: 'LOW_DENSITY',
+            qualityScore: verdict.probability,
+          });
+          return;
+        }
+      }
+
       // 调度器不再接收 / 产出任何参数建议：它只回答「这轮值不值钱、值多少」。
       const result = await this.dispatcher.dispatch(session);
       const quality = `质量分 ${result.qualityScore.toFixed(2)}`;
@@ -982,6 +1118,8 @@ export class PatchouliKnowledgeSystem {
           typeof options.minDiscussionMessages === 'number'
             ? options.minDiscussionMessages
             : DEFAULT_TUNING_PARAMETERS.minDiscussionMessages,
+        thetaMin:
+          typeof options.thetaMin === 'number' ? options.thetaMin : DEFAULT_TUNING_PARAMETERS.thetaMin,
       },
       limits: TUNING_LIMITS,
       decayFactor: TUNING_DECAY_FACTOR,
@@ -1071,6 +1209,7 @@ export class PatchouliKnowledgeSystem {
     this.latestMessages.clear();
     this.mediaRegistry.clear();
     this.tuningClocks.clear();
+    this.boundaryAnnotator.reset();
     this.detector.dispose();
   }
 }
@@ -1237,7 +1376,10 @@ export function apply(ctx: Context, config: PluginOptions): void {
         );
       case 'hit': {
         if (config.query.cardImages) {
-          const png = await renderEntryCardPng(ctx, outcome.view, { maxHeight: config.query.cardMaxHeight });
+          // 出图一律脱敏：`outcome.view` 来自 `toPublicView`，仍含引文署名（真实昵称）。
+          const png = await renderEntryCardPng(ctx, maskPublicView(outcome.view), {
+            maxHeight: config.query.cardMaxHeight,
+          });
           if (png !== null) {
             const channelId = `${session.platform || 'onebot'}:${session.channelId}`;
             const delivered = await deliverCardPng(ctx, { kind: 'channel', channelId }, png);
@@ -1415,6 +1557,13 @@ export function apply(ctx: Context, config: PluginOptions): void {
   const tryRegisterWeb = () => {
     try {
       registerWebUi(ctx, system, '/patchouli');
+      // 公开只读面（`/k`）：词条 JSON、长图导出与阅读页，零枚举入口。
+      registerPublicRoutes(ctx, {
+        localStore: system.localStore,
+        readMarkdown: (id) => system.wikiEngine.readEntry(id),
+        puppeteer: 'puppeteer' in ctx ? ctx.puppeteer : undefined,
+        logger,
+      });
     } catch (err: unknown) {
       logger.warn(`[Patchouli] 挂载 WebUI 路由异常: ${String(err)}`);
     }
@@ -1428,6 +1577,19 @@ export function apply(ctx: Context, config: PluginOptions): void {
     tryRegisterWeb();
     // 生命周期驱动：仅在启动 / 重载时探测一次；后续由新主题词条产生触发。
     void refreshAlbumSchema();
+    // 主动书记员恢复：把上次进程遗留的录制会话交回触发器（不足 2 条的残file 直接清理，
+    // 解析失败的文件保留）。恢复失败只告警，绝不阻断消息监听。
+    //
+    // 顺序是硬约束（Major-4）：消息监听必须等恢复**完成后**才挂载，否则恢复读盘期间到达的
+    // 消息会看到 `manualRecording = false` 而不落盘，随后又被 `restoreManualSession` 整体
+    // 替换缓冲而丢失；期间 `rec off` 也会与恢复交错。
+    void restoreScribeSessions({ dir: system.scribe.directory, detector: system.detector, logger })
+      .catch((error: unknown) => {
+        logger.warn(`[Patchouli] 主动书记员恢复失败: ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .then(() => {
+        registerMessageListener();
+      });
   });
 
   // LLMWiki 阅读器以 Console 下属组件形式就地注入（绝对 node_modules 路径，静态服务放行 200），
@@ -1453,7 +1615,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
     !!session.channelId &&
     (config.channels.length === 0 || config.channels.includes(session.channelId));
 
-  ctx.intersect(channelScope).on('message', async (session: Session) => {
+  // 单条群消息的入站处理。注册时机由 `registerMessageListener` 决定（见 ready 阶段）。
+  const handleIncomingMessage = async (session: Session): Promise<void> => {
     if (!session.channelId) return;
 
     const rawContent = session.content?.trim();
@@ -1478,7 +1641,15 @@ export function apply(ctx: Context, config: PluginOptions): void {
       // Session.content 会把首部 quote 元素剥离到 event.message.quote，必须单独传入
       quote: session.quote,
     });
-  });
+  };
+
+  // 一次性注册标志：ready 阶段（恢复完成后）调用；即便 ready 被重复触发也只挂一次。
+  let messageListenerRegistered = false;
+  const registerMessageListener = (): void => {
+    if (messageListenerRegistered) return;
+    messageListenerRegistered = true;
+    ctx.intersect(channelScope).on('message', handleIncomingMessage);
+  };
 
   // 编号取件：只在该问询者确实持有未过期选择态时消费纯数字消息。
   if (ask !== undefined) {
@@ -1504,7 +1675,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
         `基于群聊频率自适应突发检测的迟智知识沉淀与 llmwiki 词条生成系统。\n\n` +
         `[WEB] 词条阅读端点：/patchouli\n` +
         `可用指令：\n` +
-        `- patchouli.status: 查看当前群实时速率与基线状态\n`
+        `- patchouli.status: 查看当前群实时速率与基线状态\n` +
+        `- patchouli.rec on|off: 主动书记员（管理员限定）\n`
       );
     });
 
@@ -1532,7 +1704,117 @@ export function apply(ctx: Context, config: PluginOptions): void {
       );
     });
 
+  // 主动书记员（§7.2 / §7.5.9）：管理员口令，开启后本群每条消息追加到
+  // `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`，进程重启由 ready 阶段恢复。
+  // 权限只认白名单（`adminUsers`，默认空 = fail closed），不依赖 authority；
+  // 回包只回到指令本身，绝不向群内广播（ADR-005）。
+  const runScribeCommand = async (
+    session: Session | undefined,
+    action: string | undefined,
+    hint: string | undefined,
+  ): Promise<string> => {
+    // 私聊一律拒绝：消息监听只覆盖群聊（`channelScope` 直接过滤 `isDirect`），
+    // 在私聊里开启录制必然空转。
+    if (!session?.channelId) return '请在群聊中使用此指令。';
+    if (session.isDirect) return '主动书记员仅在群聊中可用：请在目标群里发送 patchouli.rec on。';
+    if (!isScribeAdmin(config, session.userId)) {
+      return '馆藏记录权限仅限登记在册的管理者。';
+    }
+    const channelId = session.channelId;
+    const mode = (action ?? '').trim().toLowerCase();
+    const topicHint = hint?.trim() ?? '';
 
+    if (mode === 'on') {
+      // 范围校验先于副作用：插件停用 / 群不在白名单时消息根本到不了本插件，
+      // 开启只会空转——必须明确拒绝并说明原因，而不是回复「已开启」。
+      const refusal = scribeScopeRefusal(config, channelId);
+      if (refusal !== undefined) return refusal;
+      if (system.detector.isManualRecording(channelId)) {
+        return `[PATCHOULI] 主动书记员已在录制中（群 ${channelId}）：当前缓冲 ${system.detector.getStatus(channelId).bufferedCount} 条。`;
+      }
+      // 话题提示随 meta 落盘：重启恢复时原样交回触发器（不落盘等于重启即丢提示）。
+      await system.scribe.noteTopicHint(channelId, topicHint === '' ? undefined : topicHint);
+      const before = system.detector.getStatus(channelId);
+      const metrics = system.detector.startManualSession(channelId, topicHint === '' ? undefined : topicHint);
+      const forced = before.phase === 'BURSTING' ? '' : `，已从 ${before.phase} 强制进入 BURSTING`;
+      return `[PATCHOULI] 主动书记员已开启（群 ${channelId}）：当前缓冲 ${metrics.bufferedCount} 条${forced}。发送 patchouli.rec off 结束并交付。`;
+    }
+
+    if (mode === 'off') {
+      const wasRecording = system.detector.isManualRecording(channelId);
+      const before = system.detector.getStatus(channelId);
+      // `stopManualSession` 经 `onManualSessionEnd('stop')` 回调清档；这里再显式删一次，
+      // 覆盖「未在录制但磁盘上仍有残留」的边角（`remove` 幂等，重复调用无副作用）。
+      system.detector.stopManualSession(channelId);
+      await system.scribe.remove(channelId);
+      if (!wasRecording) return `[PATCHOULI] 主动书记员当前未在录制（群 ${channelId}）。`;
+      if (before.bufferedCount < MANUAL_SESSION_MIN_MESSAGES) {
+        return `[PATCHOULI] 主动书记员已结束（群 ${channelId}）：不足 ${MANUAL_SESSION_MIN_MESSAGES} 条，已丢弃。`;
+      }
+      return `[PATCHOULI] 主动书记员已结束（群 ${channelId}）：已交付 ${before.bufferedCount} 条消息给沉淀流程。`;
+    }
+
+    return '用法：patchouli.rec on [话题提示] / patchouli.rec off';
+  };
+
+  cmd
+    .subcommand('.rec [action:string] [hint:text]', '主动书记员：on 开始录制本群讨论 / off 结束并交付')
+    .usage('on 期间每条消息追加到 <wikiDir>/.patchouli/scribe/，进程重启自动恢复；off 结束并交付沉淀。')
+    .action(async ({ session }, action?: string, hint?: string) => runScribeCommand(session, action, hint));
+
+  // 等价口令：不带 `patchouli.` 前缀，方便群内直接发。
+  ctx
+    .command('自动书记开启 [提示:text]', '主动书记员：开始录制本群讨论（等同 patchouli.rec on）')
+    .action(async ({ session }, hint?: string) => runScribeCommand(session, 'on', hint));
+  ctx
+    .command('自动书记结束', '主动书记员：结束录制并交付（等同 patchouli.rec off）')
+    .action(async ({ session }) => runScribeCommand(session, 'off', undefined));
+
+  // 显式出长图：长图 → 720 短卡 → 文本 + 公开直链，三级降级；绝不发占位图。
+  cmd
+    .subcommand('.card <id:string>', '把一篇词条排成整篇长图')
+    .usage('id 为词条标识（形如 2026-11-10-topic-1234abcd），可在 /patchouli 阅读器中查到。')
+    .action(async ({ session }, id?: string) => {
+      const entryId = (id ?? '').trim();
+      if (entryId === '') {
+        return '用法：patchouli.card <词条 id>，例如 patchouli.card 2026-11-10-topic-1234abcd';
+      }
+      if (!/^[A-Za-z0-9._-]{1,120}$/u.test(entryId)) {
+        return '词条 id 不合法：只允许字母、数字、点、下划线、连字符。';
+      }
+      const record = await system.localStore.getEntry(entryId);
+      if (record === undefined || record.status === 'superseded') {
+        return `馆藏中没有《${entryId}》这篇记载。`;
+      }
+      const view = toPublicView(record, await system.wikiEngine.readEntry(entryId));
+      // 出图前一次性脱敏：长图与短卡都只拿这一份视图，绝不让任何一条降级路径
+      // 把真实昵称 / 号码发进群（长图自带脱敏，这里置 masked:false 以免二次映射）。
+      const masked = maskPublicView(view);
+      const textFallback = `[PATCHOULI] 《${masked.title}》(${masked.date})\n${masked.summary}\n/k/${masked.id}`;
+      if (session?.channelId === undefined) return textFallback;
+      const channelId = `${session.platform || 'onebot'}:${session.channelId}`;
+
+      // 投递层优先，bot 直发兜底；两条路都失败才继续降级。
+      const sendPng = async (png: Buffer): Promise<boolean> => {
+        const outcome = await deliverCardPng(ctx, { kind: 'channel', channelId }, png);
+        if (outcome.ok && outcome.skipped === undefined) return true;
+        try {
+          await session.send(h.image(png, 'image/png'));
+          return true;
+        } catch (err: unknown) {
+          logger.warn(`[Patchouli] 词条图片发送失败 ${entryId}: ${String(err)}`);
+          return false;
+        }
+      };
+
+      const longPng = await renderEntryLongImagePng(ctx, masked, { masked: false });
+      if (longPng !== null && (await sendPng(longPng))) return;
+
+      const cardPng = await renderEntryCardPng(ctx, masked, { maxHeight: config.query.cardMaxHeight });
+      if (cardPng !== null && (await sendPng(cardPng))) return;
+
+      return textFallback;
+    });
 }
 export const schema = Config;
 

@@ -32,7 +32,7 @@
 - [x] WebUI 接口端到端仿真测试
 - [x] 严格遵循 CDC 规范与无 any 契约
 
-## Phase 4: 话题边界优化预案 (Planned · 本轮不实施)
+## Phase 4: 话题边界优化预案 (Done · 2026-11-10 落地：L0 + noteBoundary + sliceAt；L1/L2 见 Phase 7 §7.5.10 opt-in)
 
 > 目标：在**不改动**现有双门限状态机、AIMD 与物理滤波的前提下，为「持续高活跃群」补上话题轴切分能力。
 > 本章仅为设计留档；Phase 1~3 的既有行为是本章的约束边界，而非待改对象。
@@ -350,7 +350,7 @@ export class WikiConsolidator {
 
 ---
 
-## Phase 7: 跨群信息熵势能触发器与主动书记员模式预案 (Information Potential Trigger & Active Scribe Mode · Planned)
+## Phase 7: 跨群信息熵势能触发器与主动书记员模式预案 (Information Potential Trigger & Active Scribe Mode · Done · 2026-11-10 落地，标定见 ADR-016)
 
 > 目标：用一套**零模型、纯确定性、$O(1)$/消息**的数学公式，取代单纯依赖「60 秒滑窗条数频率」的触发假设，使**「高频短句交锋的大群」**与**「低频长文深聊的小群」**在同一套物理定律下准确触发沉淀；同时提供零侵入的「主动书记员模式（`log on / log off`）」与 Phase 4 切片器复用。
 >
@@ -579,7 +579,7 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 
 ---
 
-## Phase 8: 词条卡片长图生成与敏感信息脱敏预案 (Entry Card Long-Image & PII Masking · Planned)
+## Phase 8: 词条卡片长图生成与敏感信息脱敏预案 (Entry Card Long-Image & PII Masking · Done · 2026-11-10 落地)
 
 > 目标：将**任意词条**按统一模板渲染为风格化长图（现代 UI、便于阅读），并在渲染管线中内置敏感信息过滤——用内置角色名集随机替换所有真实用户名后再出图。
 > 与现状的关系：Phase 6 落地的 `src/plugin/card.ts` 已有基于 `ctx.puppeteer` 的 720px 卡片渲染（`renderEntryCardPng`），本阶段在其上扩展为「长图 + 脱敏」的通用能力，而非另起炉灶。
@@ -605,7 +605,7 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 
 ---
 
-## 技术债：dispatcher 配置表单改扁平 Schema (Tech Debt · Planned)
+## 技术债：dispatcher 配置表单改扁平 Schema (Tech Debt · Done · 2026-11-10 落地，CONFIG-07 回归)
 
 **目标文件**：`src/plugin/index.ts` 的 `dispatcherSchema`（当前是 `Schema.intersect([公共段的 provider, Schema.union([chatluna / standalone / auto 三个分支])])`）。
 

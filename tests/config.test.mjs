@@ -3,41 +3,89 @@ import assert from 'node:assert/strict';
 
 import { ALBUM_SCHEMA_KEY, Config, DEFAULT_WEEKLY_CRON } from '../lib/index.js';
 
-test('CONFIG-01: 条件 dispatcher Schema 默认 chatluna，只展示模型与采样参数', () => {
+/** dispatcher 扁平字段全集（provider + 公共段 + standalone 端点段）。 */
+const DISPATCHER_KEYS = [
+  'apiKey',
+  'baseURL',
+  'enableAutoTuning',
+  'maxTokens',
+  'model',
+  'protocol',
+  'provider',
+  'responseFormat',
+  'temperature',
+];
+
+const DISPATCHER_DEFAULTS = {
+  provider: 'chatluna',
+  model: '',
+  temperature: 0.3,
+  maxTokens: 6000,
+  enableAutoTuning: true,
+  protocol: 'responses',
+  baseURL: 'https://api.openai.com/v1',
+  apiKey: '',
+  responseFormat: 'json_object',
+};
+
+test('CONFIG-01: 扁平 dispatcher Schema 默认 chatluna，provider 与端点字段始终存在', () => {
   const resolved = Config({});
 
   assert.equal(resolved.dispatcher.provider, 'chatluna');
-  assert.equal('chatlunaPreset' in resolved.dispatcher, false, 'ChatLuna 角色预设必须彻底移除');
-  assert.equal('systemPromptPreset' in resolved.dispatcher, false, '系统提示词预设配置项必须彻底删除');
-  assert.equal(
-    'customSystemPrompt' in resolved.dispatcher,
-    false,
-    '自定义提示词配置项必须彻底删除：默认即内置最高品质提示词，改动只走悬浮窗设置页',
-  );
   assert.equal(resolved.dispatcher.temperature, 0.3);
   assert.equal(resolved.dispatcher.maxTokens, 6000);
+  assert.equal(resolved.dispatcher.enableAutoTuning, true);
+  assert.equal(resolved.dispatcher.model, '');
   assert.equal(resolved.dispatcher.protocol, 'responses');
   assert.equal(resolved.dispatcher.baseURL, 'https://api.openai.com/v1');
-  assert.equal(resolved.dispatcher.model, '');
+  assert.equal(resolved.dispatcher.apiKey, '', 'apiKey 必须始终存在（扁平表单不删字段），默认空串');
   assert.equal(resolved.dispatcher.responseFormat, 'json_object');
 
-  const dispatcher = Config.dict.dispatcher;
-  assert.equal(dispatcher.type, 'intersect', 'dispatcher 必须是 Intersect + Union 条件表单');
-  assert.equal(dispatcher.list[1].type, 'union', '第二段必须是分支 Union');
+  for (const removed of ['chatlunaPreset', 'systemPromptPreset', 'customSystemPrompt']) {
+    assert.equal(removed in resolved.dispatcher, false, `${removed} 不得出现在 dispatcher 配置里`);
+  }
 
-  const branches = dispatcher.list[1].list;
-  const visibleKeys = (branch) =>
-    Object.keys(branch.dict)
-      .filter((key) => branch.dict[key].meta.hidden !== true)
-      .sort();
-  const chatluna = branches.find((branch) => branch.dict.provider.value === 'chatluna');
-  assert.ok(chatluna, '必须存在 chatluna 分支');
-  assert.deepEqual(visibleKeys(chatluna), ['model', 'provider']);
-  const standalone = branches.find((branch) => branch.dict.provider.value === 'standalone');
-  assert.deepEqual(visibleKeys(standalone), ['apiKey', 'baseURL', 'model', 'provider']);
+  assert.deepEqual(
+    Object.keys(resolved.dispatcher).sort(),
+    DISPATCHER_KEYS,
+    '解析结果必须是扁平全集，而不是某一分支的子集',
+  );
+
+  const dispatcher = Config.dict.dispatcher;
+  assert.equal(dispatcher.type, 'object', 'dispatcher 必须是单个 object 表单，不再是 intersect');
+  assert.deepEqual(Object.keys(dispatcher.dict).sort(), DISPATCHER_KEYS, 'Schema 字段必须平铺、始终存在');
 });
 
-test('CONFIG-02: 条件 Schema 写回稳定，chatluna 模式保留端点字段但不参与解析', () => {
+test('CONFIG-02: dispatcher 是单层 object，provider 与 standalone 四字段同层共存，无分支结构', () => {
+  const dispatcher = Config.dict.dispatcher;
+
+  assert.equal(dispatcher.type, 'object');
+  assert.equal(dispatcher.list, undefined, '不得残留 intersect / union 的分支列表');
+
+  const dict = dispatcher.dict;
+  assert.equal(dict.provider.type, 'union');
+  assert.deepEqual(
+    dict.provider.list.map((item) => item.value),
+    ['auto', 'chatluna', 'standalone'],
+    'provider 三态必须保持',
+  );
+
+  for (const key of ['protocol', 'baseURL', 'apiKey', 'responseFormat']) {
+    assert.ok(dict[key], `扁平表单必须始终包含 ${key}`);
+  }
+  for (const branchKey of ['chatluna', 'standalone', 'auto']) {
+    assert.equal(branchKey in dict, false, `不得残留 ${branchKey} 这类 const 判别分支键`);
+  }
+
+  assert.equal(dict.apiKey.meta.role, 'secret', 'apiKey 仍是 secret 角色');
+  assert.equal(dict.apiKey.meta.required, undefined, '扁平表单不得引入条件必填校验');
+  assert.equal(dict.baseURL.meta.hidden, false, '端点字段必须可在控制台填写：扁平表单无法按 provider 条件隐藏');
+  assert.equal(dict.apiKey.meta.hidden, false);
+  assert.equal(dict.protocol.meta.hidden, true, '协议 / 输出格式是高级覆盖，始终收起');
+  assert.equal(dict.responseFormat.meta.hidden, true);
+
+  assert.deepEqual(dispatcher.meta.default, DISPATCHER_DEFAULTS, '必须保留完整默认对象');
+
   const resolved = Config({
     dispatcher: {
       provider: 'chatluna',
@@ -46,31 +94,27 @@ test('CONFIG-02: 条件 Schema 写回稳定，chatluna 模式保留端点字段�
       apiKey: 'sk-ignored',
     },
   });
-
   assert.equal(resolved.dispatcher.provider, 'chatluna');
   assert.equal(resolved.dispatcher.model, 'openai/gpt-4o');
-  assert.equal('chatlunaPreset' in resolved.dispatcher, false, 'ChatLuna 角色预设不得再参与配置解析');
-  assert.equal(resolved.dispatcher.baseURL, 'https://example.invalid/v1');
+  assert.equal(resolved.dispatcher.baseURL, 'https://example.invalid/v1', '端点字段写回后不得被丢弃');
   assert.equal(resolved.dispatcher.apiKey, 'sk-ignored');
-
-  // 条件表单回归：provider 由公共段持有，分支只用 const 判别，不得反向覆盖用户选择。
-  assert.equal(Config.dict.dispatcher.type, 'intersect');
-  assert.equal(Config.dict.dispatcher.list[1].type, 'union');
-  assert.equal(resolved.dispatcher.provider, 'chatluna', '写回后 provider 必须保持 chatluna');
+  assert.equal('chatlunaPreset' in resolved.dispatcher, false);
 });
 
-test('CONFIG-03: standalone 模式补齐协议与直连默认值，凭据缺失交由运行时明确报错', () => {
-  const resolved = Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test' } });
+test('CONFIG-03: standalone 模式补齐端点默认值，apiKey 允许空串且不再条件必填', () => {
+  const resolved = Config({ dispatcher: { provider: 'standalone', apiKey: '' } });
 
   assert.equal(resolved.dispatcher.provider, 'standalone');
   assert.equal(resolved.dispatcher.protocol, 'responses');
   assert.equal(resolved.dispatcher.baseURL, 'https://api.openai.com/v1');
   assert.equal(resolved.dispatcher.model, '');
   assert.equal(resolved.dispatcher.responseFormat, 'json_object');
-  assert.equal('chatlunaPreset' in resolved.dispatcher, false, 'standalone 模式不呈现 ChatLuna 预设');
+  assert.equal(resolved.dispatcher.apiKey, '', '空串 apiKey 必须能被解析');
 
   const missingKey = Config({ dispatcher: { provider: 'standalone' } });
-  assert.equal(missingKey.dispatcher.apiKey, undefined, '缺失 apiKey 保留为空，由运行时给出可读失败原因');
+  assert.equal(missingKey.dispatcher.provider, 'standalone');
+  assert.equal(missingKey.dispatcher.apiKey, undefined, '扁平 schema 不校验凭据，缺省即缺省，由运行时明确报错');
+  assert.equal(missingKey.dispatcher.baseURL, 'https://api.openai.com/v1');
 });
 
 test('CONFIG-04: 响应协议三态可选，非法值被拒绝', () => {
@@ -83,6 +127,32 @@ test('CONFIG-04: 响应协议三态可选，非法值被拒绝', () => {
     () => Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test', responseFormat: 'yaml' } }),
     /responseFormat|json_object|structured|text/iu,
   );
+});
+
+test('CONFIG-05: 序列化契约保留 provider 三态、端点枚举与角色标记，无预览残留', () => {
+  const serialized = JSON.stringify(Config.toJSON());
+  const dict = Config.dict.dispatcher.dict;
+
+  assert.deepEqual(
+    dict.provider.list.map((item) => item.value),
+    ['auto', 'chatluna', 'standalone'],
+    'provider 序列化后仍是 auto / chatluna / standalone',
+  );
+  assert.equal(dict.model.type, 'string', 'model 覆盖项仍是字符串输入');
+  assert.equal(dict.model.meta.default, '');
+
+  assert.ok(serialized.includes('"auto"'), 'provider 暴露 auto 基座');
+  assert.ok(serialized.includes('"chatluna"') && serialized.includes('"standalone"'));
+  assert.ok(serialized.includes('"responses"') && serialized.includes('"chat-completions"'));
+  assert.ok(serialized.includes('"json_object"') && serialized.includes('"structured"'));
+  assert.ok(serialized.includes('"role":"dynamic"'), '相册候选的 dynamic 角色必须保留（topicDelivery.albums）');
+  assert.ok(serialized.includes('"role":"secret"'), 'apiKey 的 secret 角色必须保留');
+
+  assert.equal(serialized.includes('systemPromptPreset'), false, '系统提示词预设配置项必须彻底删除');
+  assert.equal(serialized.includes('customSystemPrompt'), false, '自定义提示词配置项必须彻底删除');
+  assert.equal(serialized.includes('"role":"textarea"'), false, '配置表单不得再出现提示词多行文本框');
+  assert.equal(serialized.includes('_preview'), false, '不得残留 _preview 字段');
+  assert.equal(serialized.includes('iframe'), false, '不得残留 iframe 字段');
 });
 
 test('CONFIG-06: 知识周报最前方是 cron 表达式输入框，相册候选走动态 schema', () => {
@@ -101,17 +171,18 @@ test('CONFIG-06: 知识周报最前方是 cron 表达式输入框，相册候选
   assert.equal(fields.albums.inner.meta.extra.name, ALBUM_SCHEMA_KEY);
 });
 
-test('CONFIG-05: 序列化 Schema 保留条件分支、协议枚举与自动调参开关', () => {
-  const serialized = JSON.stringify(Config.toJSON());
-  assert.ok(serialized.includes('ChatLuna 通道'), '必须序列化 ChatLuna 分支');
-  assert.ok(serialized.includes('Standalone 直连'), '必须序列化 standalone 分支');
-  assert.ok(serialized.includes('"Auto"'), '必须序列化 auto 分支');
-  assert.equal(serialized.includes('systemPromptPreset'), false, '系统提示词预设配置项必须彻底删除');
-  assert.equal(serialized.includes('customSystemPrompt'), false, '自定义提示词配置项必须彻底删除');
-  assert.equal(serialized.includes('"role":"textarea"'), false, '配置表单不得再出现提示词多行文本框');
-  assert.ok(serialized.includes('"chatluna"') && serialized.includes('"standalone"'));
-  assert.ok(serialized.includes('"auto"'), 'provider 暴露 auto 基座');
-  assert.ok(serialized.includes('"responses"') && serialized.includes('"chat-completions"'));
-  assert.ok(serialized.includes('"json_object"') && serialized.includes('"structured"'));
-  assert.ok(!serialized.includes('_preview'), '不得残留 _preview 字段');
+test('CONFIG-07: provider 持久化回归——standalone 写回后不再被覆盖回 chatluna', () => {
+  const first = Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test' } });
+
+  assert.equal(first.dispatcher.provider, 'standalone', '用户选择的 provider 必须在解析后保留');
+  assert.equal(first.dispatcher.apiKey, 'sk-test');
+  assert.equal(first.dispatcher.baseURL, 'https://api.openai.com/v1', '未显式给出的端点字段回到默认值');
+
+  const second = Config(first);
+  assert.equal(second.dispatcher.provider, 'standalone', '二次解析（写回后再读）仍必须是 standalone');
+  assert.equal(second.dispatcher.apiKey, 'sk-test');
+  assert.equal(second.dispatcher.baseURL, 'https://api.openai.com/v1');
+
+  const third = Config(second);
+  assert.deepEqual(third.dispatcher, second.dispatcher, '反复写回必须幂等');
 });

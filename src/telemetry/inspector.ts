@@ -28,11 +28,11 @@
 
 import { randomUUID } from 'node:crypto';
 
-import type { DiscardReason, DiscussionSession } from '../types';
+import type { DiscardReason, DiscussionSession, TriggerOptions } from '../types';
 import { DISCARD_REASONS } from '../types';
 import type { GroupCadenceState } from '../trigger/detector';
-import { burstThreshold, evaluateWindowEntries } from '../trigger/detector';
-import type { TuningSignal } from '../trigger/tuning';
+import { burstThreshold, evaluateWindowEntries, potentialBurstThreshold } from '../trigger/detector';
+import type { TuningSignal, TuningTarget } from '../trigger/tuning';
 import { updateParameters } from '../trigger/tuning';
 import type { PatchouliKnowledgeSystem } from '../plugin/index';
 import { BaselineLedger, MomentumTracker } from './ledger';
@@ -103,6 +103,31 @@ function readChannelId(value: unknown): string {
 
 function isDiscussionSession(value: unknown): value is DiscussionSession {
   return isRecord(value) && typeof value.channelId === 'string' && typeof value.sessionId === 'string';
+}
+
+/** 遥测向量的势能层五元组（`CadenceMetrics.potential` 的子集，口径完全一致）。 */
+interface PotentialVector {
+  quality: number;
+  density: number;
+  interaction: number;
+  baselineQuality: number;
+  coolThreshold: number;
+}
+
+/** 五个值全部有限才接受该向量；任一缺失即整体放弃，绝不伪造 0。 */
+function readPotentialVector(value: unknown): PotentialVector | null {
+  if (!isRecord(value)) return null;
+  const { quality, density, interaction, baselineQuality, coolThreshold } = value;
+  if (
+    !isFiniteNumber(quality) ||
+    !isFiniteNumber(density) ||
+    !isFiniteNumber(interaction) ||
+    !isFiniteNumber(baselineQuality) ||
+    !isFiniteNumber(coolThreshold)
+  ) {
+    return null;
+  }
+  return { quality, density, interaction, baselineQuality, coolThreshold };
 }
 
 /** 读取实例上的方法（含 TS `private` 方法：`private` 只是编译期约束）。 */
@@ -519,7 +544,10 @@ export class PatchouliInspector {
     }
   }
 
-  /** 擦肩而过：IDLE 下速率逼近突发门限但未触发，带 3 分钟（逻辑时间）频控。 */
+  /**
+   * 擦肩而过：判据层与该群 `triggerMode` 一致——`potential` 比 Q 与 ρ，`rate` / `shadow`
+   * 比有效速率。带 3 分钟（逻辑时间）频控。
+   */
   private observeNearMiss(runtime: ChannelRuntime, gate: GateStatus, processed: boolean): void {
     if (!processed || !gate.nearMiss) {
       return;
@@ -531,21 +559,33 @@ export class PatchouliInspector {
     }
     runtime.nearMissAt = at;
     runtime.counters.nearMiss += 1;
+    const ratioThreshold = this.nearMissRatio * gate.threshold;
+    const potential =
+      gate.rhoMin !== undefined && gate.quality !== undefined && gate.density !== undefined
+        ? { quality: gate.quality, density: gate.density, rhoMin: gate.rhoMin }
+        : null;
+    const headline =
+      potential === null
+        ? `擦肩而过：有效速率 ${gate.rate.toFixed(2)} ≥ ${ratioThreshold.toFixed(2)}` +
+          `（门限 ${gate.threshold.toFixed(2)}），发言人 ${gate.speakers}，未进入 BURSTING`
+        : `擦肩而过：有效势能 Q ${potential.quality.toFixed(2)} ≥ ${ratioThreshold.toFixed(2)}` +
+          `（Θ_burst ${gate.threshold.toFixed(2)}，ρ ${potential.density.toFixed(2)} ≥ ρ_min ${potential.rhoMin}），` +
+          `发言人 ${gate.speakers}，未进入 BURSTING`;
     this.emit(
       runtime,
       'NEAR_MISS',
       at,
-      `擦肩而过：有效速率 ${gate.rate.toFixed(2)} ≥ ${(this.nearMissRatio * gate.threshold).toFixed(2)} ` +
-        `（门限 ${gate.threshold.toFixed(2)}），发言人 ${gate.speakers}，未进入 BURSTING`,
+      headline,
       {
         rate: gate.rate,
         baseline: gate.baseline,
         threshold: gate.threshold,
-        distance: gate.threshold - gate.rate,
+        distance: gate.threshold - (potential === null ? gate.rate : potential.quality),
         speakers: gate.speakers,
         entropy: gate.entropy,
         ratio: this.nearMissRatio,
         cooldownMs: this.nearMissCooldownMs,
+        ...this.potentialTraceData(gate),
       },
       gate,
     );
@@ -683,6 +723,7 @@ export class PatchouliInspector {
         entropy: gate.entropy,
         burstRatio: gate.burstRatio,
         buffered: gate.buffered,
+        ...this.potentialTraceData(gate),
       },
       gate,
       traceId,
@@ -801,7 +842,7 @@ export class PatchouliInspector {
   private recordTuning(
     system: PatchouliKnowledgeSystem,
     channelId: string,
-    before: { minBurstRate: number; minDiscussionMessages: number },
+    before: TriggerOptions,
     lastBefore: number | null,
     rawSignal: unknown,
   ): void {
@@ -812,15 +853,20 @@ export class PatchouliInspector {
       return;
     }
 
+    // 与主流程同一条判据：只有 `potential` 调 Θ_min；`rate` / `shadow` 的相位都由速率裁决，
+    // 步进落在 `minBurstRate` 上（重放必须与 `applyAimdTuning` 逐位一致）。
+    const target: TuningTarget = before.triggerMode === 'potential' ? 'potential' : 'rate';
     const replay = updateParameters(
       {
         minBurstRate: before.minBurstRate,
         minDiscussionMessages: before.minDiscussionMessages,
+        thetaMin: before.thetaMin,
         lastUpdated: lastBefore ?? undefined,
       },
       readTuningSignal(rawSignal),
       system.config.trigger,
       lastAfter,
+      { target },
     );
 
     const runtime = this.channel(channelId);
@@ -829,18 +875,22 @@ export class PatchouliInspector {
       runtime,
       'AIMD_TUNED',
       runtime.gate.lastMessageTime,
-      `AIMD ${replay.action}：minBurstRate ${before.minBurstRate} → ${after.minBurstRate}，` +
+      `AIMD ${replay.action}（${target}）：minBurstRate ${before.minBurstRate} → ${after.minBurstRate}，` +
+        `thetaMin ${before.thetaMin} → ${after.thetaMin}，` +
         `minDiscussionMessages ${before.minDiscussionMessages} → ${after.minDiscussionMessages}` +
         `（衰减 ×${replay.decayFactor.toFixed(3)}` +
         (replay.clamped.length > 0 ? `，触及物理边界: ${replay.clamped.join(', ')}` : '') +
         '）',
       {
         action: replay.action,
+        target,
         decayFactor: replay.decayFactor,
         clamped: replay.clamped.join(','),
         clampedCount: replay.clamped.length,
         beforeMinBurstRate: before.minBurstRate,
         afterMinBurstRate: after.minBurstRate,
+        beforeThetaMin: before.thetaMin,
+        afterThetaMin: after.thetaMin,
         beforeMinDiscussionMessages: before.minDiscussionMessages,
         afterMinDiscussionMessages: after.minDiscussionMessages,
         lastUpdated: lastAfter,
@@ -858,15 +908,19 @@ export class PatchouliInspector {
     const system = this.system;
     const options = state.options;
     const baseline = system === null ? 0 : system.detector.baseline.getRate(state.channelId);
-    const threshold = burstThreshold(options, baseline);
     const anchor = state.lastMessageTime;
     const evaluation = evaluateWindowEntries(state.window, options.windowSizeSeconds, anchor);
     const rate = evaluation.effectiveRate;
-    const nearMiss =
-      state.phase === 'IDLE' &&
-      threshold > 0 &&
-      rate >= this.nearMissRatio * threshold &&
-      evaluation.uniqueSpeakers >= 2;
+    const potential = this.readPotential(state);
+    // 判据层必须与状态机一致：potential 用 Q/ρ，rate 与 shadow 一律用速率口径。
+    const gated = options.triggerMode === 'potential' ? potential : null;
+    const threshold =
+      gated === null ? burstThreshold(options, baseline) : potentialBurstThreshold(options, gated.baselineQuality);
+    const ready =
+      gated === null
+        ? rate >= this.nearMissRatio * threshold && evaluation.uniqueSpeakers >= 2
+        : gated.quality >= this.nearMissRatio * threshold && gated.density >= options.rhoMin;
+    const nearMiss = state.phase === 'IDLE' && threshold > 0 && ready;
 
     return {
       phase: state.phase,
@@ -879,7 +933,40 @@ export class PatchouliInspector {
       nearMiss,
       buffered: state.buffer.length,
       lastMessageTime: anchor,
+      ...(potential ?? {}),
+      ...(gated === null ? {} : { rhoMin: options.rhoMin }),
     };
+  }
+
+  /**
+   * 读取势能层观测向量（纯读，绝不推进状态机）。
+   *
+   * 不走 `detector.getStatus()`：那条路径会 `settleDue` + `rearm`，读一次遥测就等于提前
+   * 结算一轮讨论。这里直接复用它的内部取值函数 `potentialMetricsOf`，与状态机读取的是
+   * **同一次计算**，因此 Θ_burst / Θ_cool 不会出现两套口径（STATE Phase 13 约束）。
+   * `rate` 模式整体省略，保证既有向量逐位不变。
+   */
+  private readPotential(state: GroupCadenceState): PotentialVector | null {
+    const system = this.system;
+    if (system === null || state.options.triggerMode === 'rate') {
+      return null;
+    }
+    try {
+      const read = readMethod(system.detector, 'potentialMetricsOf');
+      return readPotentialVector(
+        read.call(system.detector, state.channelId, state.options, state.lastMessageTime),
+      );
+    } catch {
+      // 触发器内部形状变化不得影响主流程，但也不许静默：计入 errors 供监控发现。
+      this.errorCount += 1;
+      return null;
+    }
+  }
+
+  /** 把势能五元组并入 trace `data`（`rate` 模式下返回空对象，绝不写 undefined 键）。 */
+  private potentialTraceData(gate: GateStatus): TelemetryData {
+    const vector = readPotentialVector(gate);
+    return vector === null ? {} : { ...vector };
   }
 
   /** 读取某群当前闸门（优先实时读取，绝不推进状态机）。 */

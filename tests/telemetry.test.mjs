@@ -16,7 +16,10 @@ import {
   RingBuffer,
   TELEMETRY_TRACE_CAPACITY,
   attachTelemetry,
+  burstThreshold,
   createEmptyTelemetrySnapshot,
+  potentialBurstThreshold,
+  potentialCoolThreshold,
   registerWebUi,
 } from '../lib/index.js';
 
@@ -471,6 +474,8 @@ test('TELEMETRY-05: NEAR_MISS 擦肩而过正常记录并带 3 分钟频控', as
   assert.equal(first.data.speakers, 2);
   assert.ok(first.data.distance > 0);
   assert.equal(first.gate.nearMiss, true);
+  assert.equal('quality' in first.data, false, 'rate 模式的 NEAR_MISS 载荷不得凭空写出势能向量');
+  assert.equal('quality' in first.gate, false, 'rate 模式的闸门向量不得凭空写出势能字段');
 
   // 3 分钟频控内：第 6 条（速率 6 条/分，仍未越门限）只累加压制计数
   await send('near-6', 12_000);
@@ -681,5 +686,180 @@ test('TELEMETRY-08: GET /api/telemetry 契约（已挂载 / 测试替身两种�
   assert.deepEqual(stubCtx.body.traces, []);
   assert.deepEqual(stubCtx.body.channels, []);
 
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('TELEMETRY-09: shadow 模式闸门向量与 NEAR_MISS / PHASE_CHANGE 载荷带势能五元组', async () => {
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
+
+  const config = baseConfig({
+    trigger: {
+      windowSizeSeconds: 60,
+      burstMultiplier: 2.5,
+      minBurstRate: 6,
+      quiescenceSeconds: 300,
+      coolingRatioThreshold: 1.1,
+      minDiscussionMessages: 5,
+      maxBufferMessages: 200,
+      baselineEwmaAlpha: 0.05,
+      triggerMode: 'shadow',
+      thetaMin: 20,
+      rhoMin: 1.2,
+    },
+  });
+  const system = new PatchouliKnowledgeSystem(config, silentLogger(), undefined, { fetch: mockFetch });
+
+  const vectorKeys = ['quality', 'density', 'interaction', 'baselineQuality', 'coolThreshold'];
+  let now = BASE_TIME;
+  let seq = 0;
+  const send = async (id, stepMs) => {
+    seq += 1;
+    now += stepMs;
+    await system.onIncomingMessage({
+      id,
+      channelId: CHANNEL,
+      userId: seq % 2 === 0 ? 'user-2' : 'user-1',
+      userName: seq % 2 === 0 ? '乙' : '甲',
+      content: `影子模式样本 ${id}：围绕分布式一致性协议取舍的长段论述与反例`,
+      timestamp: now,
+    });
+  };
+
+  // 1) 速率判据仍主席裁决：5 条/分低于门限 6 但越过 0.7 倍 → NEAR_MISS
+  for (let i = 1; i <= 5; i += 1) {
+    await send(`shadow-near-${i}`, 12_000);
+  }
+  let { channel } = channelSnapshotOf(system);
+  const nearMiss = channel.traces.find((trace) => trace.kind === 'NEAR_MISS');
+  assert.ok(nearMiss, 'shadow 模式相位仍由速率裁决，擦肩而过照常上报');
+  assert.equal(nearMiss.gate.phase, 'IDLE');
+  assert.equal(nearMiss.gate.threshold, 6, 'shadow 的相位由速率裁决，遥测门限必须仍是速率门限');
+  assert.equal(nearMiss.data.threshold, 6, 'NEAR_MISS 的距离口径同样取速率门限');
+  assert.equal(channel.gate.rhoMin, undefined, 'shadow 不参与 Q/ρ 裁决，闸门不得伪造 ρ_min');
+  for (const key of vectorKeys) {
+    assert.equal(typeof nearMiss.data[key], 'number', `NEAR_MISS.data.${key} 必须是数值`);
+    assert.ok(Number.isFinite(nearMiss.data[key]), `NEAR_MISS.data.${key} 必须有限`);
+    assert.equal(nearMiss.data[key], nearMiss.gate[key], `data.${key} 必须与同一闸门同源`);
+    assert.equal(typeof channel.gate[key], 'number', `闸门向量必须带 ${key}`);
+  }
+  assert.ok(nearMiss.data.quality > 0, '有效讨论势能 Q = E · S_turn 应为正');
+  assert.ok(
+    nearMiss.data.interaction >= 0 && nearMiss.data.interaction <= 1 + 1e-9,
+    `S_turn 必须归一化到 [0,1]，实际 ${nearMiss.data.interaction}`,
+  );
+  assert.equal(
+    nearMiss.data.coolThreshold,
+    potentialCoolThreshold(system.detector.getOptions(CHANNEL), nearMiss.data.baselineQuality),
+    'Θ_cool 必须来自状态机同一个门限函数（不得另立第二套口径）',
+  );
+
+  // 2) 密度上升 → 速率判据进入 BURSTING，PHASE_CHANGE 载荷同样带五元组
+  for (let i = 1; i <= 6; i += 1) {
+    await send(`shadow-burst-${i}`, 3_000);
+  }
+  ({ channel } = channelSnapshotOf(system));
+  const burstTrace = channel.traces.find(
+    (trace) => trace.kind === 'PHASE_CHANGE' && trace.data.to === 'BURSTING',
+  );
+  assert.ok(burstTrace, 'shadow 模式必须记录速率判据的相位迁移');
+  assert.equal(burstTrace.data.from, 'IDLE');
+  for (const key of vectorKeys) {
+    assert.equal(typeof burstTrace.data[key], 'number', `PHASE_CHANGE.data.${key} 必须是数值`);
+    assert.equal(burstTrace.data[key], burstTrace.gate[key], `data.${key} 与闸门同源`);
+  }
+  assert.ok(channel.gate.quality > 0, '快照闸门必须持续带势能观测');
+  assert.equal(typeof channel.gate.speakers, 'number', '速率判据字段不因新增向量而丢失');
+
+  // 3) 平息结算 → AIMD：shadow 的相位仍由速率裁决，步进必须落在真正生效的速率门限上，
+  //    不得去动不参与决策的 Θ_min（§7.5.8「旧状态机照常裁决」）。
+  now += 400_000;
+  await send('shadow-settle-heartbeat', 0);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const afterAimd = system.detector.getOptions(CHANNEL);
+  assert.equal(afterAimd.thetaMin, 20, 'shadow 模式下 AIMD 不得移动不参与决策的 Θ_min');
+  assert.equal(afterAimd.minBurstRate, 5.85, '高质量讨论使速率门限放宽 0.15 (6 -> 5.85)');
+  assert.equal(afterAimd.minDiscussionMessages, 6, '完整度门限照常放宽 0.5 并被硬下界 6 夹紧');
+
+  const tuned = channelSnapshotOf(system).channel.traces.find((trace) => trace.kind === 'AIMD_TUNED');
+  assert.ok(tuned, 'AIMD 调参必须留下 AIMD_TUNED');
+  assert.equal(tuned.data.target, 'rate', 'trace 必须标明步进作用在速率判据层');
+  assert.equal(tuned.data.beforeThetaMin, 20);
+  assert.equal(tuned.data.afterThetaMin, 20);
+  assert.equal(tuned.data.beforeMinBurstRate, 6);
+  assert.equal(tuned.data.afterMinBurstRate, 5.85);
+  assert.equal(system.getTuningSnapshot(CHANNEL).parameters.thetaMin, 20);
+  assert.equal(system.getTuningSnapshot(CHANNEL).parameters.minBurstRate, 5.85);
+
+  system.dispose();
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('TELEMETRY-10: potential 模式闸门读 Θ_burst 与 ρ_min（不退回速率门限）', async () => {
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
+
+  const content = [
+    '把每条消息折算成可以被比较的信息量，再放进同一个衰减核里积分，大小群的差异就被抹平了。',
+    '大群靠频率，小群靠深度，两条路径在势能上收敛到同一量级；真正要小心的只有伪互动。',
+    '一个人在演讲另一个人在附和时，交互熵会明显偏低，即使总势能很高也不该误判成讨论。',
+    '旧触发器只看单位时间内的条数，于是复读群和讨论群在全序关系上完全一样。',
+    '换成漏桶以后，复读群的消息权重接近零，讨论群的消息权重更高，长度再被对数压缩一次。',
+  ];
+  const config = baseConfig({
+    trigger: {
+      windowSizeSeconds: 60,
+      burstMultiplier: 2.5,
+      // 速率门限远高于实际速率：若遥测仍读速率门限，下面的等式必然不成立。
+      minBurstRate: 20,
+      quiescenceSeconds: 300,
+      coolingRatioThreshold: 1.1,
+      minDiscussionMessages: 5,
+      maxBufferMessages: 200,
+      baselineEwmaAlpha: 0.05,
+      triggerMode: 'potential',
+      thetaMin: 12,
+      rhoMin: 1.2,
+    },
+  });
+  const system = new PatchouliKnowledgeSystem(config, silentLogger(), undefined, { fetch: mockFetch });
+
+  let now = BASE_TIME;
+  for (let i = 0; i < content.length; i += 1) {
+    now += 12_000;
+    await system.onIncomingMessage({
+      id: `potential-telemetry-${i}`,
+      channelId: CHANNEL,
+      userId: i % 2 === 0 ? 'user-1' : 'user-2',
+      userName: i % 2 === 0 ? '甲' : '乙',
+      content: content[i],
+      timestamp: now,
+    });
+  }
+
+  const { channel } = channelSnapshotOf(system);
+  const options = system.detector.getOptions(CHANNEL);
+  assert.equal(channel.gate.threshold, potentialBurstThreshold(options, channel.gate.baselineQuality),
+    'potential 模式的 gate.threshold 必须是状态机同一个 Θ_burst 口径');
+  assert.notEqual(channel.gate.threshold, burstThreshold(options, 0),
+    '不得退回速率门限（minBurstRate=20 与 Θ_burst=12 必须可区分）');
+  assert.equal(channel.gate.rhoMin, 1.2, '闸门必须带 ρ_min');
+  assert.equal(typeof channel.gate.density, 'number');
+
+  // 就绪口径同样按 Q/ρ：擦肩而过 = IDLE 且 Q ≥ 0.7·Θ_burst 且 ρ ≥ ρ_min。
+  const expectNearMiss =
+    channel.gate.phase === 'IDLE' &&
+    channel.gate.threshold > 0 &&
+    channel.gate.quality >= 0.7 * channel.gate.threshold &&
+    channel.gate.density >= channel.gate.rhoMin;
+  assert.equal(channel.gate.nearMiss, expectNearMiss, 'NEAR_MISS 判定必须走 Q/ρ 而不是有效速率');
+  const nearMiss = channel.traces.find((trace) => trace.kind === 'NEAR_MISS');
+  if (nearMiss !== undefined) {
+    assert.equal(nearMiss.data.threshold, nearMiss.gate.threshold);
+    assert.match(nearMiss.detail, /Θ_burst/u, '势能模式的擦肩而过文案必须写 Θ_burst');
+  }
+
+  system.dispose();
   await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
 });

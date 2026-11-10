@@ -184,6 +184,7 @@ test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平�
   assert.equal(currentOptions.quiescenceSeconds, 60, '动态平息期在检测器内动态生效，不改写基础配置');
   assert.equal(currentOptions.minBurstRate, 4.85, '高质量讨论使最低突发速率加性放宽 0.15 (5 -> 4.85)');
   assert.equal(currentOptions.minDiscussionMessages, 6, '最低消息数放宽 0.5 并被硬下界 6 夹紧 (5 - 0.5 = 4.5 -> 6)');
+  assert.equal(currentOptions.thetaMin, 20, 'rate 模式下 AIMD 不得移动势能门限 Θ_min');
 
   // 验证快照持久化
   const savedSnapshots = await system.localStore.listCadenceStates();
@@ -191,8 +192,14 @@ test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平�
   assert.ok(snap);
   assert.equal(snap.options.minBurstRate, 4.85);
   assert.equal(snap.options.minDiscussionMessages, 6);
+  assert.equal(snap.options.thetaMin, 20);
   assert.equal(snap.options.burstMultiplier, 2.0);
   assert.equal(snap.options.quiescenceSeconds, 60);
+
+  // `tuning` 只读视图必须同时暴露 Θ_min 与它的硬限幅区间
+  const tuningView = system.getTuningSnapshot(channelId);
+  assert.equal(tuningView.parameters.thetaMin, 20);
+  assert.deepEqual(tuningView.limits.thetaMin, [10, 60]);
   system.dispose();
   await fs.rm(E2E_WIKI_DIR, { recursive: true, force: true });
 });

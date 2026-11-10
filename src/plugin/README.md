@@ -33,15 +33,16 @@ sequenceDiagram
 
 ## 2. 导出指令集
 
+> 以下为**代码中实际注册**的子指令（`src/plugin/index.ts` 的 `apply()`，`grep -n "subcommand"` 可核）。
+> 历史文档里出现过的 `patchouli.ask` / `patchouli.recent` / `patchouli.search` / `patchouli.show` / `patchouli.topics` / `patchouli.tune` 在当前源码中**没有注册**——`AskService`、`TopicScheduler`、`/api/tune` 只以服务与 HTTP 面存在。不要按旧表调用。
+
 | 指令 | 级别 | 参数 | 功能描述 |
 | :--- | :--- | :--- | :--- |
-| `patchouli.ask` | 群友 | `<query:text>` | 向馆藏提问：检索前置、零幻觉；多条给编号选择，命中出卡片或短文本（不输出公开链接） |
-| `patchouli.status` | 群友 | 无 | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率与状态机阶段 |
-| `patchouli.recent` | 群友 | `[limit:number]` | 查看当前群最近写入的 llmwiki 词条清单（附公开直链） |
-| `patchouli.search` | 群友 | `<keyword:text>` | 检索包含指定关键词的词条（标题/摘要/标签/正文） |
-| `patchouli.show` | 群友 | `<id:string>` | 阅读指定词条；有 `ctx.puppeteer` 时直接出卡片图，否则文本 + 直链 |
-| `patchouli.topics` | 管理员 | `[force:boolean]` | 立即执行一次「主题校准」：把未归档词条归入旧主题或新建主题 |
-| `patchouli.tune` | 管理员 | `<key> <value>` | 校准触发器参数并立即持久化到本地状态表 |
+| `patchouli.status` | 群友 | 无 | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率、状态机阶段与 AIMD 三闸门 |
+| `patchouli.card` | 群友 | `<id:string>` | 把词条排成整篇长图（默认脱敏）；长图失败回落 720 短卡，再失败回落文本 + `/k/:id` |
+| `patchouli.rec` | 管理员（`adminUsers` 白名单） | `on [hint:text]` / `off` | 主动书记员模式启停：录制期相位锁定 `BURSTING`、消息落 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`、2h 静默熔断；别名 `自动书记开启` / `自动书记结束` |
+
+`adminUsers` 默认 `[]`（fail closed）；非白名单用户发 `rec` 只得到固定拒绝，不改变任何状态。
 
 ## 2.1 投递与查询的服务边界
 
@@ -73,51 +74,47 @@ sequenceDiagram
 - `PatchouliKnowledgeSystem`: 核心服务聚合类，可脱离 Koishi 独立测试与模拟驱动。知识库编辑 / 删除 / 清空由 `deleteEntry(id): Promise<boolean>` 与 `clearKnowledgeBase(): Promise<void>` 两个门面方法统一编排（词条 md + raw dump + index/log 托管行 + `.patchouli` 元数据），并保留各群 `cadence` 节奏快照。
 - `PatchouliKnowledgeSystem.inspector`: 可观测性 AOP 检查器（`src/telemetry`），构造即通过实例级猴子补丁织入 `detector.onMessage / startBurst / enterCooling / finalize / invokeHandler`、`dispatcher.dispatch`、`applyAimdTuning` 与 `baseline.record / decay`，`dispose()` 逆序 100% 还原（原型方法与 `hasOwnProperty` 全部回到挂载前）。只产出 trace 与 `GET <base>/api/telemetry` 快照，**不参与任何决策**，观测异常只累加 `errors` 计数。
 
-### 3.1 配置 Schema 条件联动（`Schema.intersect` + `Schema.union`）
+### 3.1 配置 Schema：单份扁平声明（禁止回到 intersect + union）
 
-`dispatcher` 由「公共字段 + 条件分支」的 intersect 树构成，`provider` 是唯一判别键：
+`dispatcher` 是**单个 `Schema.object`**，所有字段始终存在、写回稳定；`provider` 只决定运行时通道，不决定表单结构：
 
 ```ts
-Schema.intersect([
-  Schema.object({ provider: Schema.union(['chatluna', 'standalone']).default('chatluna'), temperature, maxTokens, enableAutoTuning }),
-  Schema.union([
-    Schema.object({            // chatluna
-      provider: Schema.const('chatluna'),
-      model: Schema.dynamic('model'),
-    }),
-    Schema.object({            // standalone
-      provider: Schema.const('standalone'),
-      baseURL: Schema.string().default('https://api.openai.com/v1'),
-      apiKey: Schema.string().role('secret').required(),
-      model: Schema.string().default('gpt-4o-mini'),
-      responseFormat: Schema.union(['json_object', 'structured', 'text']).default('json_object'),
-    }),
-  ]),
-])
+Schema.object({
+  provider: Schema.union(['auto', 'chatluna', 'standalone']).default('chatluna'),
+  model, temperature, maxTokens, enableAutoTuning,          // 公共段
+  protocol, baseURL, apiKey, responseFormat,                 // 端点段（只对 standalone 生效）
+}).default({ provider: 'chatluna', /* 9 个键全给 */ })
 ```
+
+为什么不能再回条件表单（线上复现两次）：旧实现用 `Schema.intersect([公共段, Schema.union([三分支])])`，
+控制台写回时 `provider` 会被公共段默认值覆盖回 `chatluna`，重启后静默退回 ChatLuna 通道；
+2026-11-09 恢复事故里实例 `koishi.yml` 的 `dispatcher` 段**完全没有 `provider` 键**，只能靠默认值推定。
 
 约束与实测行为：
 
-- **chatluna 分支不声明 `baseURL` / `apiKey` / `responseFormat`**：控制台不渲染、Schema 不校验；
-  即使配置里残留旧值也不会进入该分支的解析结果。
-- `Schema.dynamic('model')` 由 ChatLuna 的实时资源提供下拉选项；模型留空即继承
-  `chatluna.config.defaultModel`。ChatLuna 的角色预设（如 `sydney`）与本插件专属的帕秋莉
-  提示词严重违和，因此**彻底移除**，不再作为调用参数透传。
+- **`baseURL` / `apiKey` 保持可见**：扁平单实例无法按 provider 条件渲染，若一并 `.hidden()`，
+  standalone 用户在控制台无处填写（`CONFIG-02` 直接断言 `meta.hidden === false`）；
+  `protocol` / `responseFormat` 仍是高级覆盖，`.hidden()`。
+- **`apiKey` 不再条件必填**：扁平表单不做分支校验，缺省为空串；`role('secret')` 保留。
+- `model` 是普通 `Schema.string()`（留空继承 ChatLuna 默认模型），**不是** `Schema.dynamic`；
+  相册候选才是 `Schema.dynamic(ALBUM_SCHEMA_KEY)`（见 §2.2）。
+- 回归测试：`CONFIG-07` 断言 `Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test' } })`
+  解析后 `provider === 'standalone'`，且二次 / 三次写回幂等。
 - **配置表单不含任何提示词项**：`systemPromptPreset` 与 `customSystemPrompt` 已彻底删除，
-  公共字段只剩 provider / model / temperature / maxTokens / enableAutoTuning；
   全新安装默认使用内置最高品质帕秋莉提示词（`PATCHOULI_SYSTEM_PROMPT`）。
 - 自定义提示词只由悬浮窗设置页写内存 + 落盘（`POST <base>/api/prompt` →
   `<wikiDir>/.patchouli/custom-prompt.txt`，原子写入），`PatchouliKnowledgeSystem`
   构造即 `void` 启动 `ready` 并在骨架建好后回灌该文件；「恢复默认」清空内存并删除文件。
   公共面：`saveCustomPrompt(prompt)` / `restoreCustomPrompt()` / `ready`，以及
   `persistCustomPrompt` / `readCustomPromptFile` / `writeCustomPromptFile` / `resolveCustomPromptPath`。
-- **standalone 分支的 `apiKey` 为必填**：缺失时 `Config({ dispatcher: { provider: 'standalone' } })`
-  直接抛 `ValidationError`；`baseURL` / `model` / `responseFormat` 均带默认值。
-- chatluna 分支的 `provider: Schema.const('chatluna')` **刻意不加 `.required()`**：
-  schemastery 的 `intersect` 会把原始 `{}` 直接传给 union，若首分支拒绝空数据，
-  全新安装（配置为空）会整体校验失败。依赖顶层 `provider` 默认值完成收敛。
-- `provider` 不再暴露旧的 `auto`：`DispatcherConfig` 仍保留该值以兼容历史配置，
-  `ModelDispatcher.provider` 缺省即退化为 `auto` 语义。
+- `provider` 保留 `auto` 仅用于兼容历史配置；`ModelDispatcher.provider` 缺省即退化为 `auto` 语义。
+
+### 3.1.1 新增的两处运行时配置（均 opt-in / fail closed）
+
+| 配置 | 默认 | 语义 |
+| :--- | :--- | :--- |
+| `judge`（`enabled` / `baseURL` / `apiKey` / `model` / `timeoutMs`） | `enabled: false` | 本地 System-1 裁判（`POST {baseURL}/v1/systemone`）。关闭时预览门恒放行、边界裁决不触发；启用后超时 / 非 2xx / 不可解析一律 fail-open |
+| `adminUsers`（`string[]`） | `[]` | `patchouli.rec` 的管理员白名单。空 = fail closed（任何人都不能开录制） |
 
 ### 3.2 存储根目录解析与 llmwiki 骨架
 
@@ -176,6 +173,28 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **缓冲不足未沉淀**：`DetectorConfig.onDiscard` 已接到 `logger.info`，文案形如
   `[Patchouli] 群 <id> 讨论不足未沉淀：缓冲 N 条 < 下限 M 条（峰值 R/m）`；
   这是「本轮什么都没发生」的唯一解释来源，与插件故障严格可区分。
+
+### 3.5 公开只读面 `/k`（`src/web/public.ts`）
+
+零枚举、零写操作、零脚本。注册顺序固定为 `api/entries` → `card` → 裸 `/:id`（`api` / `card` 段命中时不回落查库）：
+
+| 路由 | 语义 |
+| :--- | :--- |
+| `GET <base>/k/api/entries/:id` | `PublicWikiView` JSON；非法 id 400、缺失 / `superseded` 404 |
+| `GET <base>/k/card/:id` | 整篇词条长图 PNG，**默认脱敏**（`?masked=false` 仅排障用）；无 `ctx.puppeteer` 时 503 + 纯文本，绝不出占位图 |
+| `GET <base>/k/:id` | 自包含阅读页（零 `<script>`、零外链、`noindex`），页脚带「导出长图」链接 |
+
+`PublicWikiView` 不含 `channelId` / `userId` / `participants` / `metadata` / 原始聊天；`superseded` 对外不存在。
+脱敏边界：**出图**一律过 `src/wiki/mask.ts`；HTML 阅读页保留发言人昵称（沿用 `PublicWikiView` 契约，
+群内自阅不构成对外披露）。
+
+### 3.6 主动书记员存储（`src/plugin/scribe.ts`）
+
+- 路径 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`，**只追加**，每行 `{id, channelId, userId, userName, content, timestamp}`（无 `raw`，`content` 按码点截到 2000）。
+- 写入点：`onIncomingMessage` 在 `detector.onMessage` **之后**，仅当 `detector.isManualRecording(channelId)`；串行写队列，IO 异常只告警。
+- 启动恢复：扫描目录 → `≥2` 条 `detector.restoreManualSession(...)`；不足 2 条的脏文件删除；解析失败的文件**保留**且不恢复（绝不丢数据）。恢复完成后才注册消息监听。
+- 删除：`rec off`、2h 熔断（`onManualSessionEnd` 回调）后删除文件与水位元数据。
+- 权限：`adminUsers` 白名单，空 = fail closed；非白名单 / 私聊 / 未开启监听 / 不在群白名单一律拒绝开启。
 
 ---
 

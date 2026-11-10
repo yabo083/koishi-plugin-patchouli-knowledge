@@ -128,9 +128,13 @@
 | **AIMD-05** | 高价值讨论放宽 | 未舍弃且 `qualityScore >= 0.8` | `minBurstRate -0.15`、`minDiscussionMessages -0.5`，`action='HIGH_QUALITY'` | 同上 |
 | **AIMD-06** | 硬限幅与未知输入 | 连续同向反馈把参数推出边界 / 锚点越界 / 评分越界或非有限 / `current === undefined` | 输出恒在 `minBurstRate ∈ [3,8]`、`minDiscussionMessages ∈ [6,16]`（两个门限均为**连续值**，统一保留 3 位小数；例如 12 经 `HIGH_QUALITY` 得 11.5、经 `FRAGMENTED` 得 14、经 `LOW_DENSITY` 得 13）；越界键进入 `clamped`；非有限评分按「无信号」处理；缺失 `current` 以锚点为起点 | 边界枚举断言 |
 | **AIMD-07** | 运行时失败不抬门限 | `{ shouldDiscard: false, qualityScore: 0 }` 或 `null` | `action='NEUTRAL'`，两闸门不增（至多时间衰减）——网络故障绝不能把「本轮没沉淀成功」翻译成「门限太松」 | 纯函数 + SYSTEM-E2E 断言 |
+| **AIMD-08** | 势能层目标（`target:'potential'`） | `LOW_DENSITY` / `FRAGMENTED` / `HIGH_QUALITY` / `NOISE_SPAM` 四类信号 | `thetaMin` 步进 `+1.5` / `−1.0` / `−1.0` / `0`，同期 `minBurstRate` **零步进**（只受时间衰减）；输出恒在 `thetaMin ∈ [10,60]`，越界进 `clamped`；`minDiscussionMessages` 步进与 `rate` 层完全一致 | 纯函数定点断言 |
+| **TELEMETRY-09** | shadow 势能向量 | `triggerMode='shadow'` 下常态与密集两段 | `GateStatus` 与 `NEAR_MISS` / `PHASE_CHANGE` 的 `data` 同时带 `quality/density/interaction/baselineQuality/coolThreshold`，且与 `gate` 同源；`coolThreshold` 用导出的 `potentialCoolThreshold` 可复算（无第二套公式）；结算后 AIMD 只动 `thetaMin`，`AIMD_TUNED.data.target='potential'`；`rate` 模式不带这些键 | 真实系统 + 遥测快照 |
+| **AIMD / TUNE-API / SYSTEM-AIMD 的 rate 回归** | `thetaMin` 引入后 rate 模式逐位不变 | `triggerMode='rate'`（缺省） | `minBurstRate` / `minDiscussionMessages` 步进与夹紧结果与改前一致，`thetaMin` 恒为锚点 20；`/api/status` 的 `tuning` 恒含三键 | `tuning.test.mjs` / `system-e2e.test.mjs` |
 | **SYSTEM-AIMD-01** | 主流程闭环接线与持久化 | 真实 `PatchouliKnowledgeSystem` 跑一轮平息结算（成功 / 主动舍弃 / 网络失败三类），另一轮设置 `enableAutoTuning=false` | 三轮都写入 `detector` 新门限并 `saveCadenceState`（`updatedAt === tuning.lastUpdated`，重启回灌为时间基准）；关闭开关时完全不调参；成功 / 舍弃 / 失败分别按 `qualityScore` / `discardReason` / `failureReason` 记录日志，绝不混淆 | 假调度器 + 真实 detector / LocalStore |
 | **TUNE-API-01** | `/api/status` 的 `tuning` 契约 | 任意群（含无历史快照的群） | 回传 `tuning.parameters`（AIMD 写入后恒在硬限幅内，从未校准的群等于配置值）、`limits`、`decayFactor`、`highQualityThreshold`、`lastUpdated`（无快照为 `null`）；`options` 仍保留完整 `TriggerOptions`，旧字段不缺失 | 路由处理器断言 |
 | **TUNE-API-02** | `/api/tune` 夹紧与时间基准 | 提交越界 `minBurstRate` / 小数 `minDiscussionMessages` / 非闸门键 | 两个闸门均夹进 `[3,8]` / `[6,16]` 并保留 3 位小数（`minDiscussionMessages` 是连续值，`11.5` 原样下发、`5.9999` 夹到 `6`），越界键列入响应 `clamped`；非闸门键原样透传；快照 `updatedAt` 同步为该群 AIMD 时间基准，响应回传新的 `tuning` | 路由处理器 + 系统时钟断言 |
+| **TUNE-API-03** | `/api/tune` 的 `thetaMin` 夹紧 | 提交 `99.1234` / `1` / `21.234` / `21.23456` | 夹进 `[10,60]` 并保留 3 位小数（`60` / `10` / `21.234` / `21.235`），越界进 `clamped`；`tuning.limits.thetaMin` 与 `/api/status` 同步回传 | 路由处理器断言 |
 | **DISCARD-01** | 缓冲不足不再静默（诊断口） | 平息观察期满时缓冲条数 `< minDiscussionMessages`（如 15 < 25） | `onDiscard` 恰好调用 1 次且 `channelId` / `messageCount`（等于实际缓冲条数）/ `minDiscussionMessages` / `peakRate`（等于本轮峰值）/ `triggerReason`（含「触发门限」口径）全部正确；沉淀回调零调用；相位回到 `IDLE` | 真实 detector + 隐式时钟推进 |
 | **DISCARD-02** | 完备会话标记 | 缓冲条数 `≥ minDiscussionMessages` 的正常平息结算 | 交付的 `DiscussionSession.partial === false` | `finalize` 交付对象断言 |
 | **DISCARD-03** | 软切片标记 | 缓冲达 `BUFFER_SOFT_SLICE_MESSAGES`（120 条）触发强制交付 | 交付的 `DiscussionSession.partial === true`、`messages.length ≥ 120`、`triggerReason` 含「软切片」，相位仍非 `IDLE` | `flushSlice` 交付对象断言 |
@@ -189,6 +193,59 @@
 | **WEEKLY-01..05** | 知识周报排程 | 空表达式回落默认并按 `Asia/Shanghai` 注册；配置表达式收敛空白后使用；段数不足 / 宿主解析抛错 / 缺 `scheduleCron` 一律不注册且留可读告警 | `registerWeeklyCron` |
 
 ---
+
+### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **POTENTIAL-01** | 单条信息量三因子正交 | 与上一条完全相同的文本 `I=0`；20×「啊」`I<0.2`（`h=1/19`）；10 字正常短句落在固定区间；150 字全新论述 `I>3.8` 且单条 `N_equiv=3.0` | `messageInformation` + `effectiveMessageCount` 定点断言 |
+| **POTENTIAL-02** | 漏桶闭式衰减 | 无清理期间相邻两次 push 与 `E_k·2^(-Δt/τ)` 精度 1e-9 一致；跨 τ 衰减到约 0.5 倍 | `PotentialTracker.push` 轨迹断言 |
+| **POTENTIAL-03** | 消息计数与信息密度 | `N(t)` 同核衰减；恒定 I、固定间隔长跑后 `ρ` 收敛到 `Ī` | 同核衰减 + 稳态收敛 |
+| **POTENTIAL-04** | 交互熵 `S_turn` | 三人信息均分 = 1.0；单人独白 = 0；一长文 + 一 4 字短句 ≈ 0.38（±0.03） | `interaction` 断言 |
+| **POTENTIAL-05** | `E := ΣE_u` 不变量 | 连喂 30 条后 `\|ΣE_u − energy\| < 1e-9`；故意触发一次清理后仍成立；清理后发言人 Map 不再无界增长 | 裁决口径（E 由求和给出） |
+| **POTENTIAL-06** | URL / 代码块归一化 | 同 host 多 URL 只计一个记号，ν 不虚高；80 行代码块 `L=80`、`I/同长度自然语言 < 0.82` | `normalizePotentialText` + `I` 断言 |
+| **POTENTIAL-07** | 等效消息数 | `clamp(I/1.5, 0.5, 3.0)` 上下界生效；`I=0` 记 0；`[4.5×4] → 12` | `effectiveMessageCount` |
+| **POTENTIAL-08** | 冷却闭式解 | `E=40, Θ=10, τ=240` → `at+480000`（±1ms）；`E ≤ Θ` → `null` | `potentialCrossingAt` |
+| **POTENTIAL-09** | `recentTexts` 人类可读 | 返回文本不含私用区码点，URL 显示为 `[链接:<host>]`、代码块显示为 `[代码 N 行]`；条数受 `limit` 与 `recentK` 双重约束 | L2 tail 契约 |
+| **BOUNDARY-01** | 同话题不切 | 15 条共享词干消息 → 零候选 | Dice 落差判据 |
+| **BOUNDARY-02** | 明显话题切换 | 前 10 条讲采光、后 10 条讲网络插件 → 恰好 1 个候选，`at` 为第 11 条时间戳 | 局部极小 + 落差阈值 |
+| **BOUNDARY-03** | 首尾与下界 | 候选不出现在首尾；`minMessages` 未满足时零候选 | 索引约束 |
+| **BOUNDARY-04** | 确定性可重放 | 同输入连跑两次候选数组 `deepEqual` | 纯函数 |
+| **BOUNDARY-05** | 流式 == 批量 | 逐条 `push` 收集结果与 `detectBoundaries` 完全一致 | 终局化游标语义 |
+| **BOUNDARY-06** | 复杂度有界 | 2000 条交替话题 push 总耗时 < 500ms（实测约 54ms），`size === 2000`，且流式与批量一致 | 增量 2-gram + 有界窗口 |
+| **JUDGE-01** | TypeSafe `noul` 门控 | `answers.valuable.noul` → `gate().probability`；URL 以 `/v1/systemone` 结尾、`Authorization: Bearer`、`questions.valuable.type='noul'` | 注入假 fetch |
+| **JUDGE-02** | `choice` 边界裁决 | 选中最可能项；`choice='none'` → `index=null` 且 `available=true` | 同上 |
+| **JUDGE-03** | 非 2xx | 500 / 401 → `available=false`、`reason` 含状态码、不抛 | fail-open |
+| **JUDGE-04** | 超时 | `timeoutMs: 20` 且 fetch 只在 abort 时 reject → `available=false`，定时器已清理（进程不挂起） | `AbortController` + `clearTimeout` |
+| **JUDGE-05** | 响应不可解析 | 畸形 JSON / `answers` 缺失 / 概率越界 → `available=false` | 防御式解析 |
+| **JUDGE-06** | opt-in 默认关 | `enabled:false` → 假 fetch 调用次数 0 | §7.5.10 opt-in |
+| **JUDGE-07** | 候选准则生成 | `boundary('…', [3,7])` 默认 criteria 含 `3` / `7` / `none` 三键 | 契约字段 |
+| **MASK-01** | 昵称稳定映射 | 同 masker 内同一真实名多次映射恒定；空串原样返回 | `createMasker` FNV-1a + 线性探测 |
+| **MASK-02** | 洗牌 | 不同 seed 产生不同别名，全部取自幻想乡角色池且互不重复 | 同上 |
+| **MASK-03** | 视图脱敏一致性 | `participants` / `quotes.speaker` / `proponents` / `opponents` 全部脱敏且同一人前后一致 | `maskPublicView` |
+| **MASK-04** | 提及与号码 | `@昵称` 与 5~12 位号码（含群号）被替换；伪号 ≠ 任何真实号；同号同伪号 | 先登记后替换 |
+| **MASK-05** | 不改入参 | 深比较原对象不变；短名 / 空串 / 无提及不崩 | 纯函数投影 |
+| **LONGIMAGE-01** | 长图结构 | 含标题、`/k/<id>` 直链；`<script` 计数 0；外链资源计数 0 | 自包含契约 |
+| **LONGIMAGE-02** | 默认脱敏 | 含真实昵称与 QQ 号的视图出图后，HTML 中不出现原昵称与原号码，同一人别名一致 | `masked` 默认 true |
+| **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
+| **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |
+| **LONGIMAGE-05** | 截图路径 | `fullPage` 优先；超 `maxHeight` 走视口 + `clip`；宿主不支持 `fullPage` 时回退；任何路径 `page.close()` 恰好一次 | 截图调用序列断言 |
+| **CONFIG-07** | provider 持久化回归 | `Config({dispatcher:{provider:'standalone',apiKey:'sk-test'}})` 解析后 `provider==='standalone'`；二次/三次写回幂等；端点字段不再被分支默认值覆盖 | 扁平 Schema 直接回归线上事故 |
+| **SCRIBE-01** | 主动书记员启停 | `startManualSession` 即入 `BURSTING`；随后 4 条消息间隔 10 分钟**不**自动平息、不交付、不丢弃；`stopManualSession` 立即交付全部 4 条（`partial:false`）并进入 `SUMMARIZING`，`completeSummarizing` 回 `IDLE` | 真实探测器 + 注入时钟/调度器 |
+| **SCRIBE-02** | 录制期软切片与 2h 熔断 | 125 条时第 120 条触发一次软切片（`partial:true`、120 条、相位仍 `BURSTING`、`manualRecording` 保持）；随后静默 2h1m 由录制期专用定时器熔断，交付剩余 5 条并复位 | `MAX_MANUAL_IDLE_MS` 熔断路径 |
+| **SCRIBE-03** | 进程重启恢复 | 落盘 10 条 → 销毁实例 → `restoreScribeSessions` 恢复 `manualRecording` 与 10 条缓冲 → 续写 5 条 → `rec off` 一次交付 15 条 | `ScribeStore` + `detector.restoreManualSession` 端到端 |
+| **ENTROPY-01** | 单条信息量三因子正交 | 完全同文 `I=0`；`'啊'×20` `I≈0.0182 < 0.2`；10 字短句 `I∈[2.0,2.15]`；158 字新论述 `I≈4.80 > 3.8` 且 `N_equiv=3.0` | `messageInformation` / `effectiveMessageCount` 定点断言 |
+| **ENTROPY-02** | 小群慢速深聊 + 回溯建仓 + 等效消息数 | `tests/fixtures/slow-debate.json`（3 人 × 5 条 76–80 字、90s 间隔）；注入 `thetaMin=8 / rhoMin=2.2`：前 2 条 `IDLE`，第 3 条 `Q=9.58` 进 `BURSTING`，缓冲含全部 5 条（回溯 60s 窗外的第 1 条长文），`N_equiv≥12`，平息后交付 5 条 `partial:false` 且零 `onDiscard` | 真实探测器 + 固定 fixture |
+| **ENTROPY-03** | 单人独白与伪双人 | ① 单人 10 条长文：`S_turn=0 ⇒ Q=0`，恒 `IDLE`；② A 5 条长文 + B「确实如此」：`S_turn<0.9`、`Q<20` 不误触（roadmap 的 0.40 需 A 能量达 B 的 12 倍，受 `C=ln(1+|G|)` 对数上限约束不可达，故断言「严格小于 1」） | `PotentialTracker` 快照 |
+| **ENTROPY-04** | 花式接梗 | 12 条 15 字烂梗（前 32 字互不相同，1 分钟）：旧判据 `entropyRatio=1.0`、`effectiveRate=12` 会触发；新判据全程 `IDLE`（`Q≈5.9<20`、`ρ≈0.53<1.2`） | 旧判据对照 + 真实探测器 |
+| **ENTROPY-05** | 稳态闲聊不触发 | 6 条/分、5~8 字互不重复、30 分钟：相位恒 `IDLE`、零交付零丢弃；`b_Q` 学到日常量级（≈44，非 0）并在后 10 分钟收敛（变化 <5）、始终 `< thetaMin` | 预热闸门 + Q 基线上行参照 |
+| **ENTROPY-06** | 活跃群可冷却 | 同一底噪后叠加 3 分钟密集争论（20 条 6 段轮换长文 / 9s）：进入 `BURSTING`；争论停止、底噪继续时在 `quiescenceSeconds×2.2 + 240s` 内完成一次 `partial:false` 结算（实测约 6.3 分钟），不得只靠 120 条软切片 | 闭式冷却 + 定时器推进 |
+| **MASK-06** | 伪号不撞后续真实号 | 先扫全视图号码再投影：引文里的 A 映射成 P、标题里写着真实 P 时，输出既不含 A 也不含 P，且重复调用稳定 | `reserveRealNumbers` + 整词替换 |
+| **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
+| **SCRIBE-04** | 熔断后宿主删档 | 熔断触发 `onManualSessionEnd('fuse')` → 宿主删除 jsonl 与水位元数据 → 目录清空 → 重启 `restored=[]` | 端到端 |
+| **SCRIBE-05** | 结束回调异常隔离 | 宿主回调抛错只进 `onError`，会话照常结束 | `notifyManualSessionEnd` try/catch |
+| **SCRIBE-STORE-07..10** | 水位 / 范围 / 往返 | `triggerOptions` 三键磁盘往返不丢（非法 `triggerMode` 与非数值 `rhoMin` 丢弃、不抛）；meta 单调水位与「无提示不写」；125 条 + 水位点 → 只装载 5 条且 `lastSettledTime` 回填；`enabled=false` / 非白名单 / 私聊三种拒绝文案 | `LocalStore` / `ScribeStore` |
+| **SCRIBE-STORE-01..06** | 录制存储契约 | 追加写字段完整且无 `raw`；2000 码点截断（代理对安全）；10 并发不丢行保序；不足 2 条的脏文件被删；解析失败的文件保留不恢复且告警；删除幂等；白名单为空时 fail closed；`scribe/` 不被 `ensureWikiLayout` 预建 | `src/plugin/scribe.ts` 单元测试 |
 
 ## 定性验收期望检查清单 (Acceptance Checklist)
 

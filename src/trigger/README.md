@@ -254,6 +254,45 @@ $$
 
 **`partial` 标记**：软切片交付的会话恒带 `partial: true`，平息结算（`finalize`）交付的会话恒带 `partial: false`。软切片是进行中讨论的中间段，语义上不完整，下游（插件 AIMD 控制器）**不得**用它作为门限调节依据——否则模型必判 `FRAGMENTED`，触发 `minDiscussionMessages +2` 的自激抬升：切片越碎 → 门限越高 → 后续越难触发。
 
+### 4.6 话题边界切分与主动书记员（Phase 4 / §7.2）
+
+**边界切分**（`noteBoundary` → `sliceAt`）：语义层给出 `{ at, confidence }`，状态机只做执行。
+
+- 丢弃：`confidence < MIN_BOUNDARY_CONFIDENCE(0.5)`、相位不是 `BURSTING`/`COOLING`、`at <= lastSettledTime`、`at <= lastBoundaryAt`（单调水位）、`at` 不落在 `[buffer[0].timestamp, buffer[len-1].timestamp]` 内、主动录制期缓冲 `< 25` 条。
+- 交付：`timestamp < at` 的消息作为独立 `DiscussionSession`（`partial: true`，`endTime = max(该段最后一条, sessionStartTime)`，`triggerReason` 追加 `；话题边界切分（t=<at>）`），其余留在缓冲；`sessionStartTime` 推进到 `at`、`peakRate` 归零、`completedSessions += 1`、`lastSettledTime` 取最大值。
+- **相位不变**：不进入 `SUMMARIZING`、不重算 $t_{\text{cool}}$、不重置平息定时器。
+
+**主动书记员**：`startManualSession` 置 `manualRecording = true` 并强制 `BURSTING`（不清空缓冲、冻结基线学习）；录制期**跳过全部自动相位迁移**（`BURSTING → COOLING` 与自动结算都不触发），缓冲只受三道保护：
+
+| 保护 | 触发条件 | 结算下限 |
+| :--- | :--- | :--- |
+| 边界切分 | 语义层边界且缓冲 $\ge 25$ 条 | 无（半截片段，`partial: true`） |
+| 软切片 | 缓冲 $\ge 120$ 条 | 无（半截片段，`partial: true`） |
+| 静默熔断 | `at - sessionLastMessageTime > MAX_MANUAL_IDLE_MS`（2 小时） | $\ge 2$ 条 |
+
+`stopManualSession` 解除录制并立即以 $\ge 2$ 条为下限结算；不足 2 条只复位并走 `onDiscard`（`minDiscussionMessages` 报实际生效下限 2）。`restoreManualSession` 用于进程重启后恢复进行中的会话：不结算、不软切片、不推进 `lastSettledTime`。
+
+### 4.7 势能判据（`triggerMode = 'potential' | 'shadow'`）
+
+`rate` 模式（默认）完全不受影响；`potential` 用信息势能裁决相位，`shadow` 用旧判据照常裁决、只把观测写进 `metrics.potential`。
+
+$$
+\Theta_{\text{burst}} = \max\bigl(\Theta_{\min},\; b_Q \cdot \text{burstMultiplier}\bigr), \qquad
+\Theta_{\text{cool}} = \text{coolingRatioThreshold} \cdot \max\Bigl(\tfrac{\Theta_{\min}}{\text{burstMultiplier}},\; b_Q\Bigr)
+$$
+
+- 突发就绪：$Q > \Theta_{\text{burst}}$ **且** $\rho \ge \rho_{\min}$（$Q$ = 有效讨论势能，$\rho$ = 信息密度，见 `potential.ts`）。
+- 冷却起点：$Q$ 触到 $\Theta_{\text{cool}}$ 的时刻。$S_{\text{turn}}$ 在无新消息时恒定，故
+  $$t_{\text{cool}} = t_k + \tau \log_2\!\left(\frac{E(t_k)}{\Theta_{\text{cool}} / S_{\text{turn}}}\right)$$
+  其中 $t_k$、$E(t_k)$ 取**最后一次入环的消息快照**；$S_{\text{turn}} = 0$（单人独白）或 $Q$ 已越界时取 $t_k$。
+- 冷却门限的种子基线 $\Theta_{\min}/\text{burstMultiplier}$ 只在 $b_Q$ 尚未学到正常值时生效（冷启动 $b_Q = 0$ 时若直接取 $b_Q \cdot \text{coolingRatioThreshold} = 0$，$Q > 0$ 恒不冷却，群会常驻 `BURSTING`）；$b_Q$ 一旦大于种子即退化为原式。
+- $b_Q$ 是与速率基线**完全独立**的 `BaselineEstimator`（冷启动 `initialRate = 0`）。学习闸门：`IDLE` 才学、突发期冻结、静默衰减按 `BASELINE_DECAY_HALF_LIFE_MS`（底噪下限 0），并通过两段冷启动兜底，否则逐群自适应在数学上无法启动：
+  1. **预热**：前 `POTENTIAL_BASELINE_WARMUP = 20` 个 `IDLE` 样本无条件入库——`b_Q` 从 0 起步时上行滞回退化为 $Q \le 0.5$，而稳态闲聊的 $Q$ 在数十量级，一个样本也学不到；
+  2. **冷启动上行参照**：预热后上行滞回的参照取 $\max(b_Q, \Theta_{\min})$，即 $Q \le \max(b_Q,\Theta_{\min}) \cdot 1.3 + 0.5$ 且 $Q < \Theta_{\min} \times 0.85$。$Q$ 从 ~1 爬到数十，若始终用 $b_Q \cdot 1.3$，基线只能按 30% 步进、永远追不上本群日常量级；$b_Q \ge \Theta_{\min}$ 后退化为 §4.3 的原式。
+- 注意（标定项）：$Q < \Theta_{\min} \times 0.85$ 这道冻结意味着**日常 $Q$ 高于 $0.85\Theta_{\min}$ 的群学不到基线**，$\Theta_{\text{cool}} = 1.1 \cdot \max(\Theta_{\min}/\text{burstMultiplier}, b_Q)$ 可能只比该群的日常 $Q$ 高一点点，于是「$Q$ 衰减到 $\Theta_{\text{cool}}$」的 $\tau$ 项会主导结算耗时（实测：日常 $Q = 54.0$、$\Theta_{\text{cool}} = 55.0$ 时冷却需 ~20 分钟）。这不是状态机缺陷，是门限间距的标定问题。
+- 建仓回溯：突发成立时从最近消息环取 `timestamp > lastSettledTime` 的全部消息（保留 `POTENTIAL_PREROLL_MS = 10min`，容量 `RECENT_MESSAGE_CAPACITY = 400`），因此慢聊里已滑出 60 秒速率窗口的开场长文也会进入本轮缓冲。
+- 结算下限：$\max\bigl(|\text{buffer}|, \lfloor N_{\text{equiv}}\rfloor\bigr) \ge \text{minDiscussionMessages}$ **且** $|\text{buffer}| \ge 4$；$N_{\text{equiv}}$ 只在 `finalize` 时用临时跟踪器顺序折算一次。
+
 ---
 
 ## 5. 对外接口契约

@@ -6,7 +6,8 @@
  *  - `wiki/`       编译产物：`wiki/debates/<entryId>.md` 词条正文；
  *  - 根下          `index.md`（导航层，单行索引）/ `log.md`（时间流水，追加式）；
  *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）、
- *                  `discards/`（被判定不沉淀的轮次留证，可开关、有界轮转、懒创建）。
+ *                  `discards/`（被判定不沉淀的轮次留证，可开关、有界轮转、懒创建）、
+ *                  `scribe/`（主动书记员的追加式录制，懒创建，会话结束即删除）。
  *
  * 本模块只负责路径推导与目录创建，不读写任何具体文件内容。
  */
@@ -28,6 +29,8 @@ export const WIKI_DEBATES_SUBDIR = 'wiki/debates';
 export const PATCHOULI_DIR_NAME = '.patchouli';
 /** 丢弃轮次留证子目录名（相对 `.patchouli/`）。 */
 export const DISCARDS_DIR_NAME = 'discards';
+/** 主动书记员追加式录制子目录名（相对 `.patchouli/`）。 */
+export const SCRIBE_DIR_NAME = 'scribe';
 export const INDEX_FILE_NAME = 'index.md';
 export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
@@ -51,6 +54,8 @@ export interface WikiLayout {
   patchouliDir: string;
   /** `.patchouli/discards/`：被判定不沉淀的轮次留证（有界保留）。 */
   discardsDir: string;
+  /** `.patchouli/scribe/`：主动书记员的追加式录制（`<channelId>.jsonl`，懒创建）。 */
+  scribeDir: string;
   indexPath: string;
   logPath: string;
   storePath: string;
@@ -74,6 +79,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     entryDir: nodePath.join(root, WIKI_DEBATES_SUBDIR),
     patchouliDir,
     discardsDir: nodePath.join(patchouliDir, DISCARDS_DIR_NAME),
+    scribeDir: nodePath.join(patchouliDir, SCRIBE_DIR_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),
@@ -86,8 +92,8 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
  * 创建 llmwiki 完整骨架：`raw/sessions/`、`wiki/debates/`、`.patchouli/`。
  * `mkdir -p` 语义，幂等；已存在的目录不会被清理或改写。
  *
- * `.patchouli/discards/` **不在这里创建**：丢弃留证是可关闭的排障能力，
- * 由 `saveDiscardDump` 在真正写第一份时懒创建，关闭开关的实例不留空目录。
+ * `.patchouli/discards/` 与 `.patchouli/scribe/` **不在这里创建**：前者是可关闭的排障能力，
+ * 后者只在真正录制时才有内容；都由各自的写入方懒创建，关闭 / 未使用的实例不留空目录。
  */
 export async function ensureWikiLayout(rootDir: string): Promise<WikiLayout> {
   const layout = resolveWikiLayout(rootDir);

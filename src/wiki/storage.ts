@@ -102,6 +102,13 @@ const DEFAULT_RECENT_LIMIT = 20;
 const DEFAULT_DATABASE_DIR = '.patchouli';
 const DEFAULT_DATABASE_FILE = 'store.json';
 
+/**
+ * 参与持久化的**数值**触发参数（`triggerMode` 是字符串枚举，由 `isTriggerMode` 单独校验）。
+ *
+ * 这里的白名单是磁盘往返的唯一阀门：`saveCadenceState` 写出整份 `options`，
+ * 但重建 `LocalStore` 后只有本表列出的键会被读回，漏一个键就等于「重启即失效」。
+ * 因此它必须与 `TriggerOptions` 的数值字段保持一一对应。
+ */
 const TRIGGER_OPTION_KEYS = [
   'windowSizeSeconds',
   'burstMultiplier',
@@ -111,6 +118,8 @@ const TRIGGER_OPTION_KEYS = [
   'minDiscussionMessages',
   'maxBufferMessages',
   'baselineEwmaAlpha',
+  'thetaMin',
+  'rhoMin',
 ] as const;
 
 /**
@@ -683,7 +692,15 @@ function readTriggerOptions(value: unknown): Partial<TriggerOptions> {
     const numeric = readNumber(value, key);
     if (numeric !== undefined) options[key] = numeric;
   }
+  // `triggerMode` 是字符串枚举，不在数值白名单里：非法值（含未知字符串 / 非字符串）
+  // 一律丢弃而非抛错——落盘文档可能来自更旧或更未来的版本，读库不能因此整体失败。
+  const mode = readString(value, 'triggerMode');
+  if (isTriggerMode(mode)) options.triggerMode = mode;
   return options;
+}
+
+function isTriggerMode(value: string | undefined): value is TriggerOptions['triggerMode'] {
+  return value === 'rate' || value === 'potential' || value === 'shadow';
 }
 
 function isEntryStatus(value: string | undefined): value is EntryStatus {

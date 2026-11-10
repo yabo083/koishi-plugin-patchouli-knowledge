@@ -168,6 +168,38 @@ export const MEDIA_FETCH_TIMEOUT_MS = 15000;
 /** 同源媒体代理允许跟随的最大重定向跳数（每跳都重新做安全校验）。 */
 export const MEDIA_MAX_REDIRECTS = 5;
 
+/** 触发判据的三态模式：频率（现状）/ 势能 / 影子（旧判据裁决、新判据只观测）。 */
+export type TriggerMode = 'rate' | 'potential' | 'shadow';
+
+/**
+ * 势能层（Phase 7）的观测快照：只描述「当前这一群有多值得沉淀」，不含任何相位裁决结果。
+ *
+ * 只有 `triggerMode` 为 `potential` / `shadow` 时才会填进 `CadenceMetrics.potential`；
+ * `rate` 模式（默认）完全省略该字段，保证既有消费者的响应结构逐位不变。
+ */
+export interface PotentialMetrics {
+  /** 漏桶势能 E（nat，按 τ=240s 同核衰减）。 */
+  energy: number;
+  /** 同核衰减的消息计数 N。 */
+  count: number;
+  /** 信息密度 ρ = E / N（近期单条平均信息量）。 */
+  density: number;
+  /** 交互熵归一化后的 S_turn ∈ [0, 1]。 */
+  interaction: number;
+  /** 有效讨论势能 Q = E · S_turn。 */
+  quality: number;
+  /** Q 的逐群日常基线 b_Q（独立于速率基线）。 */
+  baselineQuality: number;
+  /** 突发门限 Θ_burst = max(thetaMin, b_Q × burstMultiplier)。 */
+  burstThreshold: number;
+  /**
+   * 冷却门限 Θ_cool = coolingRatioThreshold × max(thetaMin / burstMultiplier, b_Q)。
+   *
+   * 冷启动 `b_Q = 0` 时用种子基线保证迟滞带成立（否则 Q > 0 恒不冷却 → 常驻 BURSTING）。
+   */
+  coolThreshold: number;
+}
+
 export interface CadenceMetrics {
   currentRate: number;      // 消息/分钟 (近期滑动窗口速率)
   baselineRate: number;     // 动态日常基准速率 (EWMA)
@@ -176,6 +208,15 @@ export interface CadenceMetrics {
   lastMessageTime: number;  // 毫秒时间戳
   phase: CadencePhase;
   bufferedCount: number;    // 当前处于本轮讨论缓冲区的消息数
+  /** 势能层观测（rate 模式省略；potential / shadow 模式必填）。 */
+  potential?: PotentialMetrics;
+  /**
+   * 主动书记员模式是否录制中。
+   *
+   * `rate` 模式的常规路径不填（缺省视同 `false`，保证既有响应结构不变）；
+   * `potential` / `shadow` 模式恒为布尔值，书记员入口（开启 / 恢复 / 结束）也一定带出。
+   */
+  manualRecording?: boolean;
 }
 
 export interface TriggerOptions {
@@ -187,6 +228,9 @@ export interface TriggerOptions {
   minDiscussionMessages: number;   // 一轮有效沉淀所需的最低消息数 (默认 12 条)
   maxBufferMessages: number;       // 最大缓存消息条数 (默认 500 条，防 OOM)
   baselineEwmaAlpha: number;       // 基准速率更新的平滑系数 (默认 0.05)
+  triggerMode: TriggerMode;        // 判据模式 (默认 'rate'，即 Phase 7 之前的频率判据)
+  thetaMin: number;                // 势能突发门限下限（自然数 nat 累加，默认 20）
+  rhoMin: number;                  // 信息密度下限（Δnat/条，默认 1.2）
 }
 
 export interface DiscussionSession {
@@ -515,23 +559,26 @@ export interface CadenceStateSnapshot {
 /**
  * 单群 AIMD 门限的只读视图（`GET /api/status` 的 `tuning` 字段）。
  *
- * AIMD 只接管两个**物理闸门**：`minBurstRate` 与 `minDiscussionMessages`。
+ * AIMD 接管三个**物理闸门**：`minBurstRate`（rate 判据）、`thetaMin`（potential / shadow
+ * 判据的 Θ_min）与 `minDiscussionMessages`（两种判据共用）。
  * 其余节奏参数（窗口、平息期、缓存上限、EWMA α）仍由配置直接决定，
  * 不参与自动校准，避免「调参把触发系统调死」的旧问题。
  */
 export interface TuningSnapshot {
   /**
-   * 当前生效的两个门限。AIMD 写入后恒落在 `limits` 内；
+   * 当前生效的三个门限。AIMD 写入后恒落在 `limits` 内；
    * 从未校准过的群等于配置值（配置本身是运维逃生舱，不受硬限幅约束）。
    */
   parameters: {
     minBurstRate: number;
     minDiscussionMessages: number;
+    thetaMin: number;
   };
   /** 物理硬限幅区间（含端点），越界一律夹回。 */
   limits: {
     readonly minBurstRate: readonly [number, number];
     readonly minDiscussionMessages: readonly [number, number];
+    readonly thetaMin: readonly [number, number];
   };
   /** 时间向心力底数：每小时向配置锚点回落的保留比例。 */
   decayFactor: number;

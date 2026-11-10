@@ -341,7 +341,7 @@ function readTuningSnapshot(
   if (typeof system.getTuningSnapshot === 'function') {
     return system.getTuningSnapshot(channelId);
   }
-  const { minBurstRate, minDiscussionMessages } = options;
+  const { minBurstRate, minDiscussionMessages, thetaMin } = options;
   return {
     parameters: {
       minBurstRate: typeof minBurstRate === 'number' && Number.isFinite(minBurstRate)
@@ -350,6 +350,9 @@ function readTuningSnapshot(
       minDiscussionMessages: typeof minDiscussionMessages === 'number' && Number.isFinite(minDiscussionMessages)
         ? minDiscussionMessages
         : DEFAULT_TUNING_PARAMETERS.minDiscussionMessages,
+      thetaMin: typeof thetaMin === 'number' && Number.isFinite(thetaMin)
+        ? thetaMin
+        : DEFAULT_TUNING_PARAMETERS.thetaMin,
     },
     limits: TUNING_LIMITS,
     decayFactor: TUNING_DECAY_FACTOR,
@@ -361,9 +364,9 @@ function readTuningSnapshot(
 /**
  * 管理员手调参数的下发前处理。
  *
- * AIMD 接管的两个物理闸门必须落在 `TUNING_LIMITS` 内（否则下一轮控制器会立刻夹回，
- * 面板看起来「改了没生效」）；两个门限都是**连续值**（`minDiscussionMessages` 也允许
- * 小数，AIMD 的 +1 / +2 / -0.5 步进与时间衰减都不取整），统一保留 3 位小数。
+ * AIMD 接管的三个物理闸门必须落在 `TUNING_LIMITS` 内（否则下一轮控制器会立刻夹回，
+ * 面板看起来「改了没生效」）；三个门限都是**连续值**（`minDiscussionMessages` / `thetaMin`
+ * 也允许小数，AIMD 的 +1 / +2 / -0.5 / +1.5 / -1.0 步进与时间衰减都不取整），统一保留 3 位小数。
  * 其余节奏参数是运维逃生舱，原样透传。
  */
 function clampManualTuning(options: Partial<TriggerOptions>): {
@@ -372,7 +375,7 @@ function clampManualTuning(options: Partial<TriggerOptions>): {
 } {
   const next: Partial<TriggerOptions> = { ...options };
   const clamped: Array<keyof TriggerOptions> = [];
-  for (const key of ['minBurstRate', 'minDiscussionMessages'] as const) {
+  for (const key of ['minBurstRate', 'minDiscussionMessages', 'thetaMin'] as const) {
     const raw = next[key];
     if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
     const [low, high] = TUNING_LIMITS[key];
@@ -1010,7 +1013,7 @@ export function registerWebUi(
       sampleMs: TRAFFIC_SAMPLE_MS,
       serverTime: Date.now(),
       options,
-      // AIMD 维度：当前生效的两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻。
+      // AIMD 维度：当前生效的三个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻。
       tuning: readTuningSnapshot(system, channelId, options),
       // 只读部署状态：provider / protocol / model 由 Console 管，面板只展示。
       dispatcher: {

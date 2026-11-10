@@ -506,3 +506,92 @@ test('API-TOPIC-02: 手动主题校准按白名单群扇出、force 透传并返
   await handler(single);
   assert.deepEqual(calls, [{ channelId: 'g2', options: { force: false } }]);
 });
+
+test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tuning 中回传', async () => {
+  const options = {
+    windowSizeSeconds: 60,
+    burstMultiplier: 2.5,
+    minBurstRate: 6,
+    quiescenceSeconds: 300,
+    coolingRatioThreshold: 1.1,
+    minDiscussionMessages: 12,
+    maxBufferMessages: 200,
+    baselineEwmaAlpha: 0.05,
+    triggerMode: 'shadow',
+    thetaMin: 20,
+    rhoMin: 1.2,
+  };
+  const routes = new Map();
+  const saves = [];
+  const system = {
+    config: { channels: ['tune-channel'] },
+    detector: {
+      getStatus: () => ({ currentRate: 0, baselineRate: 0, phase: 'IDLE', bufferedCount: 0 }),
+      getOptions: () => ({ ...options }),
+      updateOptions: (channelId, patch) => {
+        Object.assign(options, patch);
+      },
+    },
+    localStore: {
+      listChannels: async () => ['tune-channel'],
+      saveCadenceState: async (snapshot) => {
+        saves.push(snapshot);
+        return snapshot;
+      },
+    },
+    getTraffic: () => [],
+    getLatestMessage: () => null,
+    dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+  };
+  registerWebUi(
+    {
+      router: {
+        get: (route, handler) => routes.set(`GET ${route}`, handler),
+        post: (route, handler) => routes.set(`POST ${route}`, handler),
+      },
+    },
+    system,
+    '/patchouli',
+  );
+
+  const tune = routes.get('POST /patchouli/api/tune');
+  assert.equal(typeof tune, 'function', '/api/tune 必须注册');
+  const submit = async (payload) => {
+    const ctx = { params: {}, query: {}, request: { body: payload }, status: 200, body: null, set: () => {} };
+    await tune(ctx);
+    return ctx;
+  };
+
+  // 上界：99.1234 → 60，越界键进 clamped，响应同时回传新视图
+  const over = await submit({ channelId: 'tune-channel', options: { thetaMin: 99.1234 } });
+  assert.equal(over.status, 200);
+  assert.equal(over.body.ok, true);
+  assert.equal(over.body.options.thetaMin, 60, '上界必须夹到 60');
+  assert.ok(over.body.clamped.includes('thetaMin'), `越界键必须回传，实际 ${over.body.clamped.join(',')}`);
+  assert.equal(over.body.tuning.parameters.thetaMin, 60, 'tuning 视图必须反映夹紧后的值');
+  assert.deepEqual(over.body.tuning.limits.thetaMin, [10, 60], 'tuning.limits 必须带 thetaMin 区间');
+  assert.equal(over.body.options.triggerMode, 'shadow', '非法夹紧不影响其余参数');
+
+  // 下界：1 → 10
+  const under = await submit({ channelId: 'tune-channel', options: { thetaMin: 1 } });
+  assert.equal(under.body.options.thetaMin, 10);
+  assert.ok(under.body.clamped.includes('thetaMin'));
+
+  // 区间内 3 位小数原样下发：不进 clamped
+  const precise = await submit({ channelId: 'tune-channel', options: { thetaMin: 21.234 } });
+  assert.equal(precise.body.options.thetaMin, 21.234);
+  assert.deepEqual(precise.body.clamped, []);
+
+  // 超过 3 位小数：按既有连续值口径四舍五入后下发
+  const rounded = await submit({ channelId: 'tune-channel', options: { thetaMin: 21.23456 } });
+  assert.equal(rounded.body.options.thetaMin, 21.235, '保留 3 位小数');
+  assert.ok(rounded.body.clamped.includes('thetaMin'), '被改写的值必须如实回传');
+  assert.equal(saves.length, 4, '每次下发都要落盘节奏快照');
+  assert.equal(saves[3].options.thetaMin, 21.235);
+
+  // /api/status 的 tuning 结构同样带 thetaMin（含从未校准过的群）
+  const statusCtx = { params: {}, query: { channelId: 'tune-channel' }, request: {}, status: 200, body: null, set: () => {} };
+  await routes.get('GET /patchouli/api/status')(statusCtx);
+  assert.equal(statusCtx.body.tuning.parameters.thetaMin, 21.235);
+  assert.deepEqual(statusCtx.body.tuning.limits.thetaMin, [10, 60]);
+});

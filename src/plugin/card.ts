@@ -10,7 +10,8 @@
  *  - puppeteer 服务缺失、页面创建失败或截图失败时返回 `null`，**绝不抛**。
  */
 
-import { escapeHtml, type PublicWikiView } from '../wiki/public-view';
+import { escapeHtml, type PublicDebatePoint, type PublicWikiView } from '../wiki/public-view';
+import { createMasker, maskPublicView, type Masker } from '../wiki/mask';
 
 const DEFAULT_CARD_WIDTH = 720;
 const MIN_CARD_WIDTH = 320;
@@ -20,6 +21,8 @@ const MIN_MAX_HEIGHT = 320;
 const MAX_MAX_HEIGHT = 20_000;
 const CARD_CONSENSUS_LIMIT = 3;
 const CARD_TAG_LIMIT = 6;
+const DEFAULT_LONG_IMAGE_MAX_HEIGHT = 20_000;
+const MAX_LONG_IMAGE_MAX_HEIGHT = 40_000;
 
 const STATUS_LABELS: Record<string, string> = {
   verified: '已确证',
@@ -303,6 +306,193 @@ export async function renderWeeklyAlbumSummaryPng(
       await page?.close?.();
     } catch {
       // 页面已关闭或宿主回收，忽略
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 长图（Phase 8）：整篇词条一图排完，出图前内置脱敏
+ * ------------------------------------------------------------------ */
+
+/**
+ * 渲染整篇词条的长图 HTML（暗色学术基调，零脚本、零外链资源）。
+ *
+ * 分节用发丝线而非卡片堆叠：标题区 → 摘要 → 主题综述 → 共识 → 分歧 →
+ * 观点碰撞矩阵 → 原句引证 → 页脚品牌与 `/k/:id` 直链。
+ *
+ * @param options.width  CSS 宽度，默认 720
+ * @param options.masked 默认 `true`：出图前先脱敏；`false` 仅供内部排障
+ * @param options.masker 复用同一份昵称映射；缺省按默认 seed 新建
+ */
+export function renderEntryLongImageHtml(
+  view: PublicWikiView,
+  options: { width?: number; masked?: boolean; masker?: Masker } = {},
+): string {
+  const width = clampInt(options.width, DEFAULT_CARD_WIDTH, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
+  const source = options.masked === false ? view : maskPublicView(view, options.masker ?? createMasker());
+
+  const tags = source.tags
+    .filter((tag) => tag.trim() !== '')
+    .map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`)
+    .join('');
+  const narrative = typeof source.narrative === 'string' ? source.narrative.trim() : '';
+  const section = (title: string, body: string): string =>
+    body === '' ? '' : `<section class="sec"><h2>${title}</h2>${body}</section>`;
+  const list = (items: readonly string[]): string =>
+    items.length === 0 ? '' : `<ul class="list">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
+  const argsCell = (items: readonly string[]): string =>
+    items.length === 0
+      ? '<span class="dash">—</span>'
+      : `<ul class="args">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
+
+  const matrixView = source as PublicWikiView & { debateMatrix?: PublicDebatePoint[] };
+  const points =
+    Array.isArray(matrixView.debateMatrix) && matrixView.debateMatrix.length > 0
+      ? matrixView.debateMatrix
+      : (source.debate ?? []);
+  const debateRows = points
+    .map(
+      (point) => `<tr>
+<td class="viewpoint">${escapeHtml(point.viewpoint)}</td>
+<td>${point.proponents.length === 0 ? '<span class="dash">—</span>' : escapeHtml(point.proponents.join('、'))}</td>
+<td>${point.opponents.length === 0 ? '<span class="dash">—</span>' : escapeHtml(point.opponents.join('、'))}</td>
+<td>${argsCell(point.arguments)}</td>
+<td>${argsCell(point.counterArguments)}</td>
+</tr>`,
+    )
+    .join('');
+  const matrix =
+    debateRows === ''
+      ? ''
+      : `<table class="matrix">
+<colgroup><col style="width:23%"><col style="width:15%"><col style="width:15%"><col style="width:24%"><col style="width:23%"></colgroup>
+<thead><tr><th>立场</th><th>支持</th><th>质疑</th><th>论据</th><th>反驳</th></tr></thead>
+<tbody>${debateRows}</tbody>
+</table>`;
+
+  const quotes = source.quotes
+    .map(
+      (quote) =>
+        `<figure class="quote"><blockquote>${escapeHtml(quote.text)}</blockquote><figcaption>${escapeHtml(quote.speaker)}</figcaption></figure>`,
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>${escapeHtml(source.title)}</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html{background:#0a120f}
+body{background:#0a120f;color:#dbe6df;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif;line-height:1.65}
+.card{width:${width}px;background:#0e1714;border-top:2px solid #0fa36b;padding:44px 48px 34px}
+.eyebrow{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:9px;letter-spacing:.34em;text-transform:uppercase;color:#0fa36b}
+h1{font-size:29px;line-height:1.34;font-weight:650;letter-spacing:.01em;margin:14px 0 16px;color:#f0f6f2}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding-bottom:15px;border-bottom:1px solid #1e2d26;font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;letter-spacing:.08em;color:#7e968b}
+.badge{border:1px solid #0fa36b;border-radius:2px;padding:2px 8px;font-size:9px;letter-spacing:.16em;color:#3ddc9a}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:15px}
+.tag{border:1px solid #24352d;border-radius:2px;padding:2px 8px;font-size:10px;letter-spacing:.06em;color:#8fa79b}
+.sec{margin-top:24px;padding-top:24px;border-top:1px solid #1b2922}
+.sec>h2{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:9px;font-weight:500;letter-spacing:.28em;text-transform:uppercase;color:#0fa36b;margin-bottom:12px}
+.sec>p{font-size:13px;line-height:1.85;color:#cad8d0;white-space:pre-line}
+.list{list-style:none}
+.list li{position:relative;padding-left:16px;margin-bottom:8px;font-size:12.5px;line-height:1.75;color:#cad8d0}
+.list li:before{content:"";position:absolute;left:0;top:.62em;width:6px;height:1px;background:#0fa36b}
+.matrix{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px}
+.matrix th{padding:0 10px 8px;border-bottom:1px solid #26382f;font-family:ui-monospace,monospace;font-size:9px;font-weight:500;letter-spacing:.16em;text-align:left;color:#7e968b}
+.matrix td{padding:12px 10px;border-bottom:1px solid #182620;vertical-align:top;line-height:1.68;color:#cad8d0}
+.matrix td.viewpoint{font-weight:600;color:#f0f6f2}
+.dash{color:#4d6157}
+.args{list-style:none}
+.args li{position:relative;padding-left:12px;margin-bottom:5px}
+.args li:before{content:"";position:absolute;left:0;top:.6em;width:4px;height:1px;background:#3a4d43}
+.quote{margin-bottom:10px;padding:13px 16px;border-left:1px solid #b9a1d8;border-radius:2px;background:#111d18}
+.quote blockquote{font-size:12.5px;line-height:1.8;color:#d7e2db}
+.quote figcaption{margin-top:8px;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.14em;color:#b9a1d8}
+.quote figcaption:before{content:"— "}
+.foot{display:flex;justify-content:space-between;gap:16px;margin-top:30px;padding-top:14px;border-top:1px solid #1e2d26;font-family:ui-monospace,monospace;font-size:9px;letter-spacing:.2em;color:#63796e}
+</style>
+</head>
+<body>
+<main class="card">
+<header>
+<p class="eyebrow">不动的大图书馆 · 词条长图</p>
+<h1>${escapeHtml(source.title)}</h1>
+<div class="meta"><span class="badge">${escapeHtml(statusLabel(source.status))}</span><span>${escapeHtml(source.date)}</span></div>
+${tags === '' ? '' : `<div class="tags">${tags}</div>`}
+</header>
+${section('摘要', `<p>${escapeHtml(source.summary)}</p>`)}
+${section('主题综述', narrative === '' ? '' : `<p>${escapeHtml(narrative)}</p>`)}
+${section('共识', list(source.consensus))}
+${section('分歧', list(source.divergence))}
+${section('观点碰撞矩阵', matrix)}
+${section('原句引证', quotes)}
+<footer class="foot"><span>patchouli-knowledge</span><span>/k/${escapeHtml(source.id)}</span></footer>
+</main>
+</body>
+</html>`;
+}
+
+/**
+ * 把整篇词条截成长图 PNG。
+ *
+ * 优先 `fullPage: true` 整页截；宿主不支持时按实测高度设视口并用 `clip` 截；
+ * 结果超过 `maxHeight` 时按 `maxHeight` 裁剪。无 puppeteer / 截图失败一律返回 `null`。
+ */
+export async function renderEntryLongImagePng(
+  ctx: unknown,
+  view: PublicWikiView,
+  options: { width?: number; maxHeight?: number; masked?: boolean; masker?: Masker } = {},
+): Promise<Buffer | null> {
+  const puppeteer = getPuppeteer(ctx);
+  if (puppeteer === undefined) return null;
+
+  const width = clampInt(options.width, DEFAULT_CARD_WIDTH, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
+  const maxHeight = clampInt(
+    options.maxHeight,
+    DEFAULT_LONG_IMAGE_MAX_HEIGHT,
+    MIN_MAX_HEIGHT,
+    MAX_LONG_IMAGE_MAX_HEIGHT,
+  );
+  const html = renderEntryLongImageHtml(view, { width, masked: options.masked, masker: options.masker });
+
+  let page: ReadyPage | undefined;
+  try {
+    page = toPage(await puppeteer.page());
+    if (page === undefined) return null;
+
+    // puppeteer-core 要求 height 必填；长图先给一个中性视口，整页截图不受它限制。
+    await page.setViewport?.({ width, height: 900, deviceScaleFactor: 2 });
+    await page.setContent(html, { waitUntil: 'load' });
+
+    const measured = Math.max(1, Math.round((await measureHeight(page)) ?? 900));
+    if (measured <= maxHeight) {
+      try {
+        const whole = toBuffer(
+          await page.screenshot({ type: 'png', fullPage: true, captureBeyondViewport: true } as ScreenshotOptions),
+        );
+        if (whole !== undefined) return whole;
+      } catch {
+        // 宿主不支持 `fullPage`：落到下面的视口 + clip 路径。
+      }
+    }
+
+    const height = Math.min(maxHeight, measured);
+    await page.setViewport?.({ width, height, deviceScaleFactor: 2 });
+    const shot = await page.screenshot({
+      type: 'png',
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width, height },
+    } as ScreenshotOptions);
+    return toBuffer(shot) ?? null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      await page?.close?.();
+    } catch {
+      // 页面已被宿主回收，忽略。
     }
   }
 }

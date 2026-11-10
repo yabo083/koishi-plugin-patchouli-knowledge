@@ -23,6 +23,8 @@ import type {
   CadencePhase,
   ChatMessage,
   DiscussionSession,
+  PotentialMetrics,
+  TriggerMode,
   TriggerOptions,
 } from '../types';
 import {
@@ -40,6 +42,12 @@ import {
   stripMessageMarkup,
 } from './filter';
 import type { WindowEvaluation } from './filter';
+import {
+  effectiveMessageCount,
+  potentialCrossingAt,
+  PotentialTracker,
+} from './potential';
+import type { PotentialSnapshot } from './potential';
 
 /**
  * 物理层工具与判据常数统一从 detector 再导出，
@@ -58,6 +66,22 @@ export {
 } from './filter';
 export type { WindowEvaluation, WindowMessage } from './filter';
 
+/**
+ * 势能模式的种子门限（Step 1 真实语料标定，2026-11-10）。
+ *
+ * 依据：正样本 A（88 场真实讨论）的 `maxρ` p10/p50/p90 = 1.272 / 1.535 / 1.729，
+ * 真实结构性噪声（`kind=FLOOR`）`maxρ` ≤ 1.52；`rhoMin = 1.8` 会把 A 的召回打到 48%，
+ * `1.2` 时为 98.9%，FLOOR 误触仍为 0。
+ *
+ * 已知盲区（**不要**在此处自行修补）：合成「5 条 120 字、90s 间隔」的慢速深聊 `maxQ ≈ 10.9 < thetaMin`，
+ * 冷启动慢群因此不触发 —— 这是 §7.5.1「AND 双判据 + 逐群 Θ」在本标定下的直接后果，
+ * 待「小体量高密度」分支或下调 `thetaMin` 的独立决策，本实现按 roadmap 原文只走单一路径。
+ */
+export const POTENTIAL_SEEDING: Readonly<{ thetaMin: number; rhoMin: number }> = Object.freeze({
+  thetaMin: 20,
+  rhoMin: 1.2,
+});
+
 /** TriggerOptions 的默认值（与 `src/types.ts` 注释中的默认口径一致）。 */
 export const DEFAULT_TRIGGER_OPTIONS: Readonly<TriggerOptions> = Object.freeze({
   windowSizeSeconds: 60,
@@ -68,7 +92,41 @@ export const DEFAULT_TRIGGER_OPTIONS: Readonly<TriggerOptions> = Object.freeze({
   minDiscussionMessages: 12,
   maxBufferMessages: 500,
   baselineEwmaAlpha: DEFAULT_BASELINE_ALPHA,
+  triggerMode: 'rate',
+  thetaMin: POTENTIAL_SEEDING.thetaMin,
+  rhoMin: POTENTIAL_SEEDING.rhoMin,
 });
+
+/** 边界标注的最低置信度：低于该值的语义层上报一律丢弃（L0 打分不足即不切）。 */
+export const MIN_BOUNDARY_CONFIDENCE = 0.5;
+
+/** 主动书记员的安全熔断 TTL：连续静默超过该时长自动结算并关闭录制。 */
+export const MAX_MANUAL_IDLE_MS = 2 * 3600_000;
+
+/** 主动书记员期间触发「缓冲 ≥ N 条才按边界切分」的门槛（§7.2，只在录制期生效）。 */
+export const MANUAL_BOUNDARY_SLICE_MIN_MESSAGES = 25;
+
+/** 主动书记员结算的下限：结束指令 / 熔断时只要 ≥ 2 条即交付（§7.2 明文）。 */
+export const MANUAL_SESSION_MIN_MESSAGES = 2;
+
+/** 建仓回溯窗口：突发成立时把最近该时长内的消息补进缓冲（含开场长文）。 */
+export const POTENTIAL_PREROLL_MS = 10 * 60_000;
+
+/** 回溯环的硬容量上限（防 OOM；典型情况下时间窗先生效）。 */
+export const RECENT_MESSAGE_CAPACITY = 400;
+
+/** 势能模式结算的物理条数保底（§7.1：`|buffer| ≥ 4`，与 `minDiscussionMessages` 无关）。 */
+const POTENTIAL_MIN_SETTLEMENT_MESSAGES = 4;
+
+/**
+ * Q 基线的冷启动预热样本数：前 N 个 IDLE 样本**无条件**入库。
+ *
+ * 为什么必需：`b_Q` 冷启动为 0（Q 的量纲是 nat 累加，不能沿用速率先验 2），而上行学习闸门
+ * 是 `Q <= b_Q × 1.3 + 0.5` —— `b_Q = 0` 时退化成 `Q <= 0.5`，稳态闲聊的 Q 在数十量级，
+ * 于是基线一个样本都学不到：`Θ_burst` 永远等于 `thetaMin`，逐群自适应整条路径失效。
+ * 预热期无条件入库只为把基线抬到本群的日常量级，之后立即交还给三层闸门。
+ */
+export const POTENTIAL_BASELINE_WARMUP = 20;
 
 /**
  * 缓冲区软切片阈值：本轮缓冲达到该条数时立即交付一个切片并清空缓冲，
@@ -111,6 +169,12 @@ export type TriggerScheduler = (callback: () => void, delayMs: number) => Cancel
 
 /** 平息结算回调：交出一轮完整讨论。 */
 export type QuiescenceHandler = (session: DiscussionSession) => void | Promise<void>;
+
+/**
+ * 主动书记员会话的结束方式：`stop` = `rec off`（宿主主动结束），
+ * `fuse` = 2h 无消息的静默熔断（`MAX_MANUAL_IDLE_MS`）。
+ */
+export type ManualSessionEndReason = 'fuse' | 'stop';
 
 /** 滑窗条目：原始消息 + 归一化后的逻辑时间（毫秒）。 */
 export interface WindowEntry {
@@ -158,6 +222,10 @@ export interface GroupCadenceState {
   totalMessages: number;
   /** 上次基线更新/静默结算的逻辑时刻（毫秒，0 表示未初始化）。 */
   lastBaselineUpdateTs: number;
+  /** 主动书记员模式：录制期间屏蔽自然冷却（BURSTING → COOLING / 自动结算）。 */
+  manualRecording: boolean;
+  /** 边界单调水位：同一缓冲内已按边界切分到的时刻，杜绝乱序标注回切同一段。 */
+  lastBoundaryAt: number;
 }
 
 /**
@@ -202,6 +270,14 @@ export interface DetectorConfig {
    * 只用于可观测性：不参与状态机决策，回调抛出的异常会被转交 `onError`，绝不影响相位迁移。
    */
   onDiscard?: (info: DetectorDiscardInfo) => void;
+  /**
+   * 主动书记员会话结束通知（可选）：`reason` 区分手动 `stop` 与 2h 静默 `fuse`。
+   *
+   * 只用于宿主清档：录制文件（`scribe/<channelId>.jsonl`）服务于「进程重启后的恢复」，
+   * 会话一旦结束就该删除，否则重启时已结束的会话会被再次恢复、再次交付。
+   * 回调抛出的异常转交 `onError`，绝不影响相位迁移。
+   */
+  onManualSessionEnd?: (channelId: string, reason: ManualSessionEndReason) => void;
   /** 回调/定时器异常处理（默认 console.error）。 */
   onError?: (error: unknown) => void;
   /** 注入共享的基线估算器（默认内部新建）。 */
@@ -218,7 +294,10 @@ interface OptionRule {
   integer?: boolean;
 }
 
-const OPTION_RULES: Record<keyof TriggerOptions, OptionRule> = {
+/** 参与数值域校验的键（`triggerMode` 是字符串枚举，单独校验）。 */
+type NumericTriggerOptionKey = Exclude<keyof TriggerOptions, 'triggerMode'>;
+
+const OPTION_RULES: Record<NumericTriggerOptionKey, OptionRule> = {
   windowSizeSeconds: { min: 1, max: 86_400 },
   burstMultiplier: { min: 1, max: 1_000 },
   minBurstRate: { min: 0, max: 100_000 },
@@ -229,9 +308,15 @@ const OPTION_RULES: Record<keyof TriggerOptions, OptionRule> = {
   minDiscussionMessages: { min: 0, max: 100_000 },
   maxBufferMessages: { min: 1, max: 100_000, integer: true },
   baselineEwmaAlpha: { min: 1e-4, max: 1 },
+  // 势能门限的量纲是 nat 累加（数十量级），上限只做「明显写错」的兜底。
+  thetaMin: { min: 0, max: 1e6 },
+  rhoMin: { min: 0, max: 1e6 },
 };
 
-const OPTION_KEYS = Object.keys(OPTION_RULES) as Array<keyof TriggerOptions>;
+const OPTION_KEYS = Object.keys(OPTION_RULES) as NumericTriggerOptionKey[];
+
+/** `triggerMode` 的合法取值（顺序即报错文案顺序）。 */
+const TRIGGER_MODES: readonly TriggerMode[] = ['rate', 'potential', 'shadow'];
 
 /**
  * 合并并严格校验触发参数。
@@ -242,6 +327,16 @@ export function normalizeTriggerOptions(
   base: TriggerOptions = DEFAULT_TRIGGER_OPTIONS,
 ): TriggerOptions {
   const merged: TriggerOptions = { ...base };
+
+  const mode = partial.triggerMode;
+  if (mode !== undefined) {
+    if (!TRIGGER_MODES.includes(mode)) {
+      throw new RangeError(
+        `[patchouli/trigger] triggerMode 必须是 ${TRIGGER_MODES.join(' | ')}，收到 ${String(mode)}`,
+      );
+    }
+    merged.triggerMode = mode;
+  }
 
   for (const key of OPTION_KEYS) {
     const provided = partial[key];
@@ -283,6 +378,35 @@ export function burstThreshold(options: TriggerOptions, baselineRate: number): n
   const dynamic = Math.max(options.minBurstRate, baselineRate * options.burstMultiplier);
   const ceiling = options.minBurstRate * DEFAULT_MAX_BURST_CEILING_RATIO;
   return Math.min(ceiling, dynamic);
+}
+
+/**
+ * 势能模式的突发门限：逐群自适应的 `Θ_burst = max(thetaMin, b_Q × burstMultiplier)`。
+ *
+ * 与 `burstThreshold` 一样是**状态机与遥测共用的唯一口径**：任何调用方都不得另立公式，
+ * 否则 NEAR_MISS 与相位迁移会用到两套门限（Phase 13 约束）。
+ */
+export function potentialBurstThreshold(options: TriggerOptions, baselineQuality: number): number {
+  return Math.max(options.thetaMin, baselineQuality * options.burstMultiplier);
+}
+
+/**
+ * 势能模式的冷却门限：`Θ_cool = coolingRatioThreshold × max(thetaMin / burstMultiplier, b_Q)`。
+ *
+ * 为什么不是裸的 `b_Q × coolingRatioThreshold`：Q 基线冷启动为 0（见 `qualityBaseline`），
+ * 而 Q > 0 恒成立（残余势能按指数衰减、永不精确归零），于是 `Θ_cool = 0` 会让**任何**
+ * 一次突发都无法冷却 —— 群常驻 BURSTING、`rearm` 也解不出回落时刻（`potentialCrossingAt`
+ * 对非正阈值返回 `null`），只剩 120 条软切片。这正是 §7.5.1 阻断项（常驻 BURSTING）的变体。
+ *
+ * 取「种子基线」`thetaMin / burstMultiplier`（即「突发门限恰好等于 thetaMin 时的 Q 基线」），
+ * 两条门限随同一个基线缩放，迟滞带恒成立：
+ *   Θ_burst = burstMultiplier × max(seed, b_Q) ≡ max(thetaMin, b_Q × burstMultiplier)
+ *   Θ_cool  = coolingRatioThreshold × max(seed, b_Q)  <  Θ_burst
+ * `b_Q` 一旦学到正常值（> seed）就退化为契约原式 `b_Q × coolingRatioThreshold`。
+ */
+export function potentialCoolThreshold(options: TriggerOptions, baselineQuality: number): number {
+  const seedBaseline = options.thetaMin / options.burstMultiplier;
+  return Math.max(seedBaseline, baselineQuality) * options.coolingRatioThreshold;
 }
 
 /** 平息判定门限：Rate ≤ baselineRate × coolingRatioThreshold。 */
@@ -411,6 +535,38 @@ function describeBurst(
   );
 }
 
+/** 势能模式下触发一轮突发所需的对账信息（用于 `triggerReason` 文案）。 */
+interface PotentialBurstInfo {
+  /** 触发时刻的有效讨论势能 Q。 */
+  quality: number;
+  /** 触发时刻的信息密度 ρ。 */
+  density: number;
+  /** 触发门限 Θ_burst。 */
+  threshold: number;
+  /** 触发时刻的 Q 基线 b_Q（已含学习闸门，用于解释门限来源）。 */
+  baselineQuality: number;
+}
+
+/** 突发建仓的一次性种子快照：开场消息 + 本轮起点 + 因上限丢弃的条数。 */
+interface BurstSeed {
+  messages: ChatMessage[];
+  startTime: number;
+  dropped: number;
+}
+
+function describePotentialBurst(info: PotentialBurstInfo, options: TriggerOptions): string {
+  return (
+    `有效势能 Q ${info.quality.toFixed(2)} > 触发门限 ${info.threshold.toFixed(2)}` +
+    `（Q 基线 ${info.baselineQuality.toFixed(2)} × ${options.burstMultiplier}，下限 ${options.thetaMin}）` +
+    `｜信息密度 ρ ${info.density.toFixed(2)} ≥ ${options.rhoMin}`
+  );
+}
+
+/** 书记员入口的触发依据文案（hint 为空时不追加冒号分隔）。 */
+function manualReason(prefix: string, topicHint?: string): string {
+  return topicHint !== undefined && topicHint.length > 0 ? `${prefix}：${topicHint}` : prefix;
+}
+
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
     typeof value === 'object' &&
@@ -446,12 +602,41 @@ export class BurstQuiescenceDetector {
   private readonly timers = new Map<string, CancelTimer>();
   private readonly handler: QuiescenceHandler;
   private readonly onDiscard: ((info: DetectorDiscardInfo) => void) | undefined;
+  private readonly onManualSessionEnd:
+    | ((channelId: string, reason: ManualSessionEndReason) => void)
+    | undefined;
   private readonly onError: ((error: unknown) => void) | undefined;
   private readonly clock: () => number;
   private readonly scheduler: TriggerScheduler;
 
   /** 内部（或外部注入）的日常基线估算器。 */
   readonly baseline: BaselineEstimator;
+
+  /** 势能跟踪器（potential / shadow 模式）：逐群一个，rate 模式下不建。 */
+  private readonly trackers = new Map<string, PotentialTracker>();
+
+  /** 建仓回溯环（potential / shadow）：按逻辑时间保留最近 `POTENTIAL_PREROLL_MS` 的消息。 */
+  private readonly recentMessages = new Map<string, ChatMessage[]>();
+
+  /**
+   * 最近一次入环的势能快照，作为冷却时刻闭式解的基准 `t_k`
+   * （`S_turn` 在无新消息时恒定，故回落时刻可由 E(t_k) 一次解出）。
+   */
+  private readonly lastPotential = new Map<string, PotentialSnapshot>();
+
+  /**
+   * Q 的日常基线：与速率基线**完全独立**的实例。
+   *
+   * 冷启动初始速率必须为 0：Q 的量纲是 nat 累加（数十），若沿用速率的口径（2），
+   * 首个样本一到就会把「日常」抬到样本量级，`max(thetaMin, ·)` 的下限兜底立刻失效。
+   */
+  private readonly qualityBaseline: BaselineEstimator;
+
+  /**
+   * Q 基线的冷启动预热计数（逐群）：达到 `POTENTIAL_BASELINE_WARMUP` 后走三层学习闸门。
+   * 与 `qualityBaseline` 同生命周期：`reset()` / `dispose()` / 切回 rate 模式时一并清空。
+   */
+  private readonly qualitySamples = new Map<string, number>();
 
   constructor(config: DetectorConfig) {
     if (typeof config.onQuiescence !== 'function') {
@@ -464,6 +649,11 @@ export class BurstQuiescenceDetector {
       throw new TypeError('[patchouli/trigger] onDiscard 必须是函数');
     }
     this.onDiscard = onDiscard;
+    const onManualSessionEnd = config.onManualSessionEnd;
+    if (onManualSessionEnd !== undefined && typeof onManualSessionEnd !== 'function') {
+      throw new TypeError('[patchouli/trigger] onManualSessionEnd 必须是函数');
+    }
+    this.onManualSessionEnd = onManualSessionEnd;
     this.onError = config.onError;
     this.clock = config.now ?? ((): number => Date.now());
     this.scheduler = config.scheduler ?? defaultScheduler;
@@ -474,6 +664,12 @@ export class BurstQuiescenceDetector {
         initialRate: DEFAULT_INITIAL_RATE,
         sampleWindowSeconds: this.defaults.windowSizeSeconds,
       });
+    this.qualityBaseline = new BaselineEstimator({
+      alpha: this.defaults.baselineEwmaAlpha,
+      // Q 的冷启动基线必须为 0（见 `qualityBaseline` 字段注释）。
+      initialRate: 0,
+      sampleWindowSeconds: this.defaults.windowSizeSeconds,
+    });
   }
 
   /** 已跟踪的群聊数量。 */
@@ -528,6 +724,10 @@ export class BurstQuiescenceDetector {
       if (silentMs > 0) {
         const decay = Math.exp(-silentMs / BASELINE_DECAY_HALF_LIFE_MS);
         this.baseline.decay(channelId, MIN_BASELINE_FLOOR, decay);
+        if (state.options.triggerMode !== 'rate') {
+          // Q 的底噪下限是 0：用 1.0 会让 Q 基线永远回不到 0，冷启动兜底失效。
+          this.qualityBaseline.decay(channelId, 0, decay);
+        }
       }
     }
     state.lastBaselineUpdateTs = at;
@@ -538,6 +738,14 @@ export class BurstQuiescenceDetector {
     state.lastObservedWallClock = this.clock();
     state.totalMessages += 1;
     this.pruneWindow(state, at);
+
+    // 4.0) 势能层（potential / shadow）：每条被接受的消息都喂给跟踪器与建仓回溯环。
+    //      势能层的任何异常都在内部转交 onError，绝不允许污染消息主循环。
+    let potentialSnapshot: PotentialSnapshot | null = null;
+    if (state.options.triggerMode !== 'rate') {
+      this.recordRecentMessage(state, message, at);
+      potentialSnapshot = this.pushPotential(state, message, at);
+    }
 
     const rate = this.currentRate(state, at);
     const baselineRate = this.baseline.getRate(channelId);
@@ -550,6 +758,24 @@ export class BurstQuiescenceDetector {
       evaluation.effectiveRate > threshold &&
       evaluation.uniqueSpeakers >= MIN_UNIQUE_SPEAKERS &&
       evaluation.entropyRatio >= MIN_ENTROPY_RATIO;
+
+    // 势能判据：potential 模式用 Q/ρ 双判据裁决相位；shadow 模式只算不用（相位仍由速率判据裁决）。
+    const mode = options.triggerMode;
+    const baselineQuality = mode === 'rate' ? 0 : this.qualityBaseline.getRate(channelId);
+    const potentialThreshold = potentialBurstThreshold(options, baselineQuality);
+    const potentialBurstInfo: PotentialBurstInfo | null =
+      mode === 'potential' && potentialSnapshot !== null
+        ? {
+            quality: potentialSnapshot.quality,
+            density: potentialSnapshot.density,
+            threshold: potentialThreshold,
+            baselineQuality,
+          }
+        : null;
+    const potentialReady =
+      potentialBurstInfo !== null &&
+      potentialBurstInfo.quality > potentialThreshold &&
+      potentialBurstInfo.density >= options.rhoMin;
 
     // 4) 基线学习（三层加固双向学习闸门）：
     //    只在 IDLE 且本条样本不构成突发时更新。
@@ -571,6 +797,43 @@ export class BurstQuiescenceDetector {
       }
     }
 
+    // 4.5) Q 基线学习：闸门与速率基线**同构**（IDLE 才学 / 突发期冻结 / 下行无条件 / 上行滞回）。
+    //      上行滞回的第二道闸门由 `minBurstRate * 0.85` 换成 `thetaMin * 0.85`；
+    //      shadow 模式下 `potentialReady` 恒 false，学习只看速率相位（与旧判据裁决一致）。
+    if (mode !== 'rate' && potentialSnapshot !== null && state.phase === 'IDLE' && !potentialReady) {
+      const quality = potentialSnapshot.quality;
+      // 冷启动预热：`b_Q` 从 0 起步时上行滞回退化为 `Q <= 0.5`，而稳态闲聊的 Q 在数十量级，
+      // 数学上永远学不到第一个样本；前 `POTENTIAL_BASELINE_WARMUP` 个 IDLE 样本无条件入库，
+      // 把基线抬到本群的日常量级，之后才交还给三层闸门。
+      const samples = this.qualitySamples.get(channelId) ?? 0;
+      if (samples < POTENTIAL_BASELINE_WARMUP) {
+        this.qualitySamples.set(channelId, samples + 1);
+        this.qualityBaseline.record(channelId, at, { sampleRate: quality, learn: true });
+      } else {
+        const isDownside = quality <= baselineQuality + RATE_EPSILON;
+        // 冷启动期上行滞回以 `thetaMin` 为参照：`Q` 从 ~1 爬到数十，若仍用 `b_Q × 1.3 + 0.5`
+        // （b_Q 还在个位数）则数学上永远追不上本群日常量级，自适应整条路径失效。
+        // `b_Q` 一旦达到 `thetaMin`（活跃群已学到高位）就退化为契约原式 `b_Q × 1.3 + 0.5`。
+        const upsideReference = Math.max(baselineQuality, options.thetaMin);
+        const isUpsideAllowed =
+          quality <= upsideReference * 1.3 + 0.5 + RATE_EPSILON &&
+          quality < options.thetaMin * 0.85;
+
+        if (isDownside || isUpsideAllowed) {
+          let alphaScale = 1.0;
+          if (!isDownside) {
+            const dtMs = prevMessageTime > 0 ? Math.max(0, at - prevMessageTime) : 15_000;
+            alphaScale = Math.min(1.0, dtMs / 15_000);
+          }
+          this.qualityBaseline.record(channelId, at, {
+            sampleRate: quality,
+            learn: true,
+            alphaScale,
+          });
+        }
+      }
+    }
+
     // 5) 讨论进行中：继续缓存。
     if (state.phase === 'BURSTING' || state.phase === 'COOLING') {
       this.appendToBuffer(state, message, at);
@@ -578,18 +841,47 @@ export class BurstQuiescenceDetector {
     }
 
     // 6) 状态迁移。
-    if (state.phase === 'IDLE') {
-      if (burstReady) {
-        this.startBurst(state, rate, at, threshold, baselineRate, evaluation);
-      }
-    } else if (state.phase === 'BURSTING') {
-      if (rate <= coolingRate(options, baselineRate) + RATE_EPSILON) {
-        this.enterCooling(state, this.coolingCrossing(state, at));
-      }
-    } else if (state.phase === 'COOLING') {
-      if (burstReady) {
-        // 次级突发：争论未结束，回弹到 BURSTING 并重置平息计时。
-        this.resumeBurst(state, rate, threshold, baselineRate, evaluation);
+    //    主动书记员期间一律跳过：相位锁定 BURSTING，屏蔽自然冷却
+    //    （缓冲仍由软切片 / 边界切分 / 2h 熔断保护）。
+    if (!state.manualRecording) {
+      if (state.phase === 'IDLE') {
+        if (mode === 'potential') {
+          if (potentialBurstInfo !== null && potentialReady) {
+            this.startBurst(
+              state,
+              rate,
+              at,
+              potentialThreshold,
+              baselineQuality,
+              evaluation,
+              potentialBurstInfo,
+            );
+          }
+        } else if (burstReady) {
+          this.startBurst(state, rate, at, threshold, baselineRate, evaluation);
+        }
+      } else if (state.phase === 'BURSTING') {
+        if (mode === 'potential') {
+          const coolingAt = this.potentialCoolingAt(state, at);
+          if (coolingAt !== null) {
+            this.enterCooling(state, coolingAt);
+          }
+        } else if (rate <= coolingRate(options, baselineRate) + RATE_EPSILON) {
+          this.enterCooling(state, this.coolingCrossing(state, at));
+        }
+      } else if (state.phase === 'COOLING') {
+        if (mode === 'potential') {
+          if (potentialBurstInfo !== null && potentialReady) {
+            // 次级突发：争论未结束，回弹到 BURSTING 并重置平息计时。
+            this.resumeBurst(state, rate, describePotentialBurst(potentialBurstInfo, options));
+          }
+        } else if (burstReady) {
+          this.resumeBurst(
+            state,
+            rate,
+            describeBurst(threshold, baselineRate, options.burstMultiplier, evaluation),
+          );
+        }
       }
     }
 
@@ -607,7 +899,7 @@ export class BurstQuiescenceDetector {
     const state = this.states.get(channelId);
     if (!state) {
       const baselineRate = this.baseline.getRate(channelId);
-      return {
+      const metrics: CadenceMetrics = {
         currentRate: 0,
         baselineRate,
         baselineDeviation: this.baseline.getDeviation(channelId),
@@ -616,6 +908,11 @@ export class BurstQuiescenceDetector {
         phase: 'IDLE',
         bufferedCount: 0,
       };
+      if (this.defaults.triggerMode === 'rate') {
+        return metrics;
+      }
+      // 尚未跟踪的群同样要给出势能观测（全零 + 当前门限口径），否则消费者要写两套分支。
+      return { ...metrics, potential: this.potentialMetricsOf(channelId, this.defaults, this.clock()) };
     }
 
     const now =
@@ -634,11 +931,28 @@ export class BurstQuiescenceDetector {
    */
   updateOptions(channelId: string, options: Partial<TriggerOptions>): CadenceMetrics {
     const state = this.ensureState(channelId);
+    const previousMode = state.options.triggerMode;
     state.options = normalizeTriggerOptions(options, state.options);
     this.baseline.configure(channelId, {
       alpha: state.options.baselineEwmaAlpha,
       sampleWindowSeconds: state.options.windowSizeSeconds,
     });
+
+    if (state.options.triggerMode !== 'rate') {
+      // rate → 其它：惰性建 tracker；已在 potential / shadow 时同步 α 与采样窗口。
+      this.ensureTracker(channelId, state.options);
+      this.qualityBaseline.configure(channelId, {
+        alpha: state.options.baselineEwmaAlpha,
+        sampleWindowSeconds: state.options.windowSizeSeconds,
+      });
+    } else if (previousMode !== 'rate') {
+      // 其它 → rate：清空势能残留，避免之后切回时拿到过期能量与回溯环。
+      this.trackers.delete(channelId);
+      this.recentMessages.delete(channelId);
+      this.lastPotential.delete(channelId);
+      this.qualitySamples.delete(channelId);
+      this.qualityBaseline.reset(channelId);
+    }
 
     const now = this.logicalNow(state);
     this.pruneWindow(state, now);
@@ -692,6 +1006,151 @@ export class BurstQuiescenceDetector {
     this.clearTimer(channelId);
   }
 
+  // ---------------------------------------------------------------------------
+  // 主动书记员（§7.2）与话题边界入口（Phase 4）
+  // ---------------------------------------------------------------------------
+
+  /** 某群是否正在主动录制。 */
+  isManualRecording(channelId: string): boolean {
+    return this.states.get(channelId)?.manualRecording === true;
+  }
+
+  /**
+   * 开启主动书记员模式（`rec on [hint]`）。
+   *
+   * 幂等：已开启时只重算度量，绝不重复清空缓冲或重置起点。
+   * 相位强制 `BURSTING` 但**不清空**已累积缓冲；基线学习冻结、定时器清空、`lastSettledTime` 不动。
+   */
+  startManualSession(channelId: string, topicHint?: string): CadenceMetrics {
+    const state = this.ensureState(channelId);
+    const now = this.logicalNow(state);
+    if (!state.manualRecording) {
+      state.manualRecording = true;
+      state.phase = 'BURSTING';
+      if (state.buffer.length === 0) {
+        // 空缓冲时以「此刻」为本轮起点：此时并不存在「本轮最后一条消息」，
+        // 若沿用上一条历史消息的时间戳，2h 熔断会在开启瞬间立即命中。
+        state.sessionStartTime = Math.max(state.lastMessageTime, now);
+        state.sessionLastMessageTime = state.sessionStartTime;
+      }
+      state.triggerReason = manualReason('主动书记员模式开启', topicHint);
+      this.baseline.setLearning(channelId, false);
+      this.clearTimer(channelId);
+    }
+    this.pruneWindow(state, now);
+    this.rearm(state);
+    return this.metrics(state, now);
+  }
+
+  /**
+   * 从持久化记录（`<wikiDir>/.patchouli/scribe/<channelId>.jsonl`）恢复一场进行中的录制。
+   *
+   * 恢复不是交付：不触发软切片、不结算、也不推进 `lastSettledTime`
+   *（恢复进来的消息本就属于这场会话，不能在下一次结算时被当成「新消息」再缴一次）。
+   *
+   * `messages` 应只包含**尚未交付**的部分（宿主按 `<channelId>.meta.json` 的水位过滤）；
+   * `deliveredUpTo > 0` 时把水位写回 `state.lastSettledTime`，保证恢复后的软切片 / 边界切分
+   * 与结算都从「已交付到哪里」继续，而不会把旧片段再缴一次。
+   */
+  restoreManualSession(
+    channelId: string,
+    messages: readonly ChatMessage[],
+    topicHint?: string,
+    deliveredUpTo?: number,
+  ): CadenceMetrics {
+    if (messages.length === 0) {
+      return this.startManualSession(channelId, topicHint);
+    }
+    const state = this.ensureState(channelId);
+    const now = this.logicalNow(state);
+    const first = messages[0];
+    const last = messages[messages.length - 1];
+
+    state.manualRecording = true;
+    state.phase = 'BURSTING';
+    state.buffer = messages.slice();
+    if (typeof deliveredUpTo === 'number' && Number.isFinite(deliveredUpTo) && deliveredUpTo > 0) {
+      // 单调：水位只允许前进，绝不因为一次恢复把已结算边界回退。
+      state.lastSettledTime = Math.max(state.lastSettledTime, deliveredUpTo);
+    }
+    state.sessionStartTime = first.timestamp;
+    // 熔断计时的基准必须是**本场最后一条真实消息**的时刻，而非恢复时刻。
+    state.sessionLastMessageTime = last.timestamp;
+    state.peakRate = 0;
+    state.burstCount = 1;
+    state.coolingSince = null;
+    state.quiescenceDeadline = null;
+    state.quiescenceFactor = 1;
+    state.triggerReason = manualReason('主动书记员模式恢复', topicHint);
+    this.baseline.setLearning(channelId, false);
+    this.clearTimer(channelId);
+
+    this.pruneWindow(state, now);
+    this.rearm(state);
+    return this.metrics(state, now);
+  }
+
+  /**
+   * 结束主动书记员模式（`rec off`）：立即以 2 条为下限结算当前缓冲。
+   *
+   * `buffer.length < 2` 时只复位并走 `onDiscard` 诊断（绝不产出空词条）；
+   * 结算成功则进入 `SUMMARIZING`，由宿主 `completeSummarizing` 收回 IDLE。
+   */
+  stopManualSession(channelId: string): CadenceMetrics {
+    const state = this.ensureState(channelId);
+    const now = this.logicalNow(state);
+    if (state.manualRecording) {
+      state.manualRecording = false;
+      this.finalize(state, { minimumMessages: MANUAL_SESSION_MIN_MESSAGES });
+      // 会话已结束：通知宿主清档，避免重启后把这一场再恢复、再交付一次。
+      this.notifyManualSessionEnd(channelId, 'stop');
+    }
+    this.pruneWindow(state, now);
+    this.rearm(state);
+    return this.metrics(state, now);
+  }
+
+  /**
+   * 接收语义层的边界标注（`at` 时刻前后不是同一个话题），并在缓冲内按切点交付前一段。
+   *
+   * 同步、无 await、无模型：语义层拿到结果后再调用，裁决延迟不进消息主循环。
+   * 丢弃条件（任一命中即返回）：置信度不足 / 非有限数、相位不是 BURSTING|COOLING、
+   * 切点陈旧（`<= lastSettledTime`）或未推进单调水位、切点不在当前缓冲区间内、
+   * 主动录制期缓冲不足 `MANUAL_BOUNDARY_SLICE_MIN_MESSAGES` 条。
+   */
+  noteBoundary(channelId: string, at: number, confidence: number): void {
+    if (typeof confidence !== 'number' || !Number.isFinite(confidence)) {
+      return;
+    }
+    if (confidence < MIN_BOUNDARY_CONFIDENCE || typeof at !== 'number' || !Number.isFinite(at)) {
+      return;
+    }
+    const state = this.states.get(channelId);
+    if (!state) {
+      return;
+    }
+    if (state.phase !== 'BURSTING' && state.phase !== 'COOLING') {
+      return;
+    }
+    const length = state.buffer.length;
+    if (length === 0) {
+      return;
+    }
+    // 陈旧与单调水位：同一缓冲内只按最早的切点交付，剩余部分留给下一次标注。
+    if (at <= state.lastSettledTime || at <= state.lastBoundaryAt) {
+      return;
+    }
+    // 必须落在当前缓冲区间内（端点语义：切点之前交付，切点及之后留下）。
+    if (at <= state.buffer[0].timestamp || at > state.buffer[length - 1].timestamp) {
+      return;
+    }
+    // §7.2 的「≥25 条才切」门槛只在主动书记员期间生效；自动模式按语义层判决直接切。
+    if (state.manualRecording && length < MANUAL_BOUNDARY_SLICE_MIN_MESSAGES) {
+      return;
+    }
+    this.sliceAt(state, at);
+  }
+
   /** 读取某群状态的防御性快照（数组均复制，外部修改不影响内部）。 */
   getState(channelId: string): GroupCadenceState | undefined {
     const state = this.states.get(channelId);
@@ -720,11 +1179,21 @@ export class BurstQuiescenceDetector {
       this.timers.clear();
       this.states.clear();
       this.baseline.reset();
+      this.trackers.clear();
+      this.recentMessages.clear();
+      this.lastPotential.clear();
+      this.qualitySamples.clear();
+      this.qualityBaseline.reset();
       return;
     }
     this.clearTimer(channelId);
     this.states.delete(channelId);
     this.baseline.reset(channelId);
+    this.trackers.delete(channelId);
+    this.recentMessages.delete(channelId);
+    this.lastPotential.delete(channelId);
+    this.qualitySamples.delete(channelId);
+    this.qualityBaseline.reset(channelId);
   }
 
   /** 停止所有定时器并清空状态（插件卸载时调用）。 */
@@ -763,13 +1232,162 @@ export class BurstQuiescenceDetector {
       completedSessions: 0,
       totalMessages: 0,
       lastBaselineUpdateTs: this.baseline.getLastTimestamp(channelId),
+      manualRecording: false,
+      lastBoundaryAt: 0,
     };
     this.states.set(channelId, state);
     this.baseline.configure(channelId, {
       alpha: state.options.baselineEwmaAlpha,
       sampleWindowSeconds: state.options.windowSizeSeconds,
     });
+    if (state.options.triggerMode !== 'rate') {
+      this.ensureTracker(channelId, state.options);
+    }
     return state;
+  }
+
+  // ---- 势能层（potential / shadow） -----------------------------------------
+
+  /**
+   * 惰性建立某群的势能跟踪器与 Q 基线。
+   *
+   * Q 基线的初始速率固定为 0（见 `qualityBaseline` 字段注释）：冷启动期完全由
+   * `max(thetaMin, ·)` 的下限兜底，绝不继承速率基线的先验。
+   */
+  private ensureTracker(channelId: string, options: TriggerOptions): PotentialTracker {
+    const existing = this.trackers.get(channelId);
+    if (existing) {
+      return existing;
+    }
+    const tracker = new PotentialTracker();
+    this.trackers.set(channelId, tracker);
+    this.qualityBaseline.configure(channelId, {
+      alpha: options.baselineEwmaAlpha,
+      sampleWindowSeconds: options.windowSizeSeconds,
+    });
+    this.qualityBaseline.setInitialRate(channelId, 0, { resetSamples: false });
+    return tracker;
+  }
+
+  /** 把消息推进建仓回溯环：时间窗 `POTENTIAL_PREROLL_MS` 与容量上限双约束。 */
+  private recordRecentMessage(state: GroupCadenceState, message: ChatMessage, at: number): void {
+    const ring = this.recentMessages.get(state.channelId) ?? [];
+    ring.push(message);
+    const cutoff = at - POTENTIAL_PREROLL_MS;
+    let drop = 0;
+    while (drop < ring.length && ring[drop].timestamp <= cutoff) {
+      drop += 1;
+    }
+    if (drop > 0) {
+      ring.splice(0, drop);
+    }
+    const overflow = ring.length - RECENT_MESSAGE_CAPACITY;
+    if (overflow > 0) {
+      ring.splice(0, overflow);
+    }
+    this.recentMessages.set(state.channelId, ring);
+  }
+
+  /** 记录一条消息到势能跟踪器；异常只转交 `onError`，绝不外溢到消息主循环。 */
+  private pushPotential(
+    state: GroupCadenceState,
+    message: ChatMessage,
+    at: number,
+  ): PotentialSnapshot | null {
+    const tracker = this.ensureTracker(state.channelId, state.options);
+    try {
+      const snapshot = tracker.push({ userId: message.userId, text: message.content, at });
+      this.lastPotential.set(state.channelId, snapshot);
+      return snapshot;
+    } catch (error) {
+      this.reportError(error);
+      return null;
+    }
+  }
+
+  /** 组装对外导出的势能观测（`rate` 模式的调用点根本不会走到这里）。 */
+  private potentialMetricsOf(
+    channelId: string,
+    options: TriggerOptions,
+    at: number,
+  ): PotentialMetrics {
+    const tracker = this.trackers.get(channelId);
+    const snapshot = tracker === undefined ? null : tracker.peek(at);
+    const baselineQuality = this.qualityBaseline.getRate(channelId);
+    return {
+      energy: snapshot?.energy ?? 0,
+      count: snapshot?.count ?? 0,
+      density: snapshot?.density ?? 0,
+      interaction: snapshot?.interaction ?? 0,
+      quality: snapshot?.quality ?? 0,
+      baselineQuality,
+      burstThreshold: potentialBurstThreshold(options, baselineQuality),
+      coolThreshold: potentialCoolThreshold(options, baselineQuality),
+    };
+  }
+
+  /**
+   * `BURSTING → COOLING` 的精确回落时刻（闭式解）。
+   *
+   * `S_turn` 在无新消息时恒定，故 `Q(t) = E(t)·S_turn` 触到 `Θ_cool` 等价于
+   * `E(t)` 回落到 `Θ_cool / S_turn`：`t_cool = t_k + τ·log2(E(t_k) / (Θ_cool/S_turn))`。
+   * 基准取**最后一次入环的快照**（`t_k`）而不是观测时刻的衰减值：否则每次求值都会把
+   * 起点向后推，冷却永远等不到（这正是速率判据里 `coolingCrossing` 的同款陷阱）。
+   * `S_turn = 0`（单人独白）或 Q 已越界时直接返回 `t_k`。
+   */
+  private potentialCoolingCrossing(state: GroupCadenceState): number | null {
+    const snapshot = this.lastPotential.get(state.channelId);
+    if (snapshot === undefined) {
+      return null;
+    }
+    const coolThreshold = potentialCoolThreshold(
+      state.options,
+      this.qualityBaseline.getRate(state.channelId),
+    );
+    if (snapshot.interaction <= 0 || snapshot.quality <= coolThreshold) {
+      return snapshot.at;
+    }
+    return potentialCrossingAt(
+      snapshot.energy,
+      coolThreshold / Math.max(snapshot.interaction, 1e-6),
+      snapshot.at,
+    );
+  }
+
+  /** 冷却已到点则返回精确起点（≤ `at`），未回落返回 `null`。 */
+  private potentialCoolingAt(state: GroupCadenceState, at: number): number | null {
+    const crossing = this.potentialCoolingCrossing(state);
+    if (crossing === null || crossing > at) {
+      return null;
+    }
+    return Math.max(crossing, state.sessionStartTime);
+  }
+
+  /**
+   * 一轮会话的等效消息数 N_equiv（§7.1）。
+   *
+   * 用临时 `PotentialTracker` 顺序喂入缓冲（内部按 `normalizePotentialText` 归一化）求每条
+   * 信息量，再由 `effectiveMessageCount` 折算；只在 `finalize` 时算一次。
+   */
+  private effectiveSessionCount(messages: readonly ChatMessage[]): number {
+    const tracker = new PotentialTracker();
+    const infos: number[] = [];
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      // 空 userId 会让 push 抛 TypeError：结算侧用占位发言人，保证这条消息仍被计入。
+      const userId = message.userId.length > 0 ? message.userId : `anonymous:${index}`;
+      // 时间戳用递增的 index（1ms 间隔）：信息量只与词面新颖度有关，与间隔无关。
+      infos.push(tracker.push({ userId, text: message.content, at: index }).lastInfo);
+    }
+    return effectiveMessageCount(infos);
+  }
+
+  /** 势能模式的结算下限：`max(|buffer|, ⌊N_equiv⌋) ≥ minDiscussionMessages` 且 `|buffer| ≥ 4`。 */
+  private potentialQualifies(messages: readonly ChatMessage[], minimumMessages: number): boolean {
+    if (messages.length < POTENTIAL_MIN_SETTLEMENT_MESSAGES) {
+      return false;
+    }
+    return Math.max(messages.length, Math.floor(this.effectiveSessionCount(messages))) >= minimumMessages;
   }
 
   /**
@@ -868,50 +1486,76 @@ export class BurstQuiescenceDetector {
     threshold: number,
     baselineRate: number,
     evaluation: WindowEvaluation,
+    potential?: PotentialBurstInfo,
   ): void {
     const options = state.options;
-    // 把「触发本次突发的滑窗消息」一并纳入讨论缓存，避免丢掉开场论点。
-    const seed = state.window.filter((entry) => entry.at > state.lastSettledTime);
-    const overflow = Math.max(0, seed.length - options.maxBufferMessages);
-    const kept = overflow > 0 ? seed.slice(overflow) : seed;
+    const seed =
+      potential === undefined ? this.windowSeed(state, at) : this.potentialSeed(state, at);
 
     state.phase = 'BURSTING';
-    state.buffer = kept.map((entry) => entry.message);
-    state.droppedMessages += overflow;
-    state.sessionStartTime = kept.length > 0 ? kept[0].at : at;
+    state.buffer = seed.messages;
+    state.droppedMessages += seed.dropped;
+    state.sessionStartTime = seed.startTime;
     state.sessionLastMessageTime = at;
     state.peakRate = rate;
     state.burstCount = 1;
     state.coolingSince = null;
     state.quiescenceDeadline = null;
     state.quiescenceFactor = 1;
-    state.triggerReason = describeBurst(threshold, baselineRate, options.burstMultiplier, evaluation);
+    state.triggerReason =
+      potential === undefined
+        ? describeBurst(threshold, baselineRate, options.burstMultiplier, evaluation)
+        : describePotentialBurst(potential, options);
     // 突发期基线绝对冻结：脱离 IDLE 后不再接受任何 EWMA 样本。
     this.baseline.setLearning(state.channelId, false);
     this.clearTimer(state.channelId);
 
-    // 开场滑窗本身可能已经达到软切片阈值（超长预热窗口）。
+    // 开场缓冲本身可能已经达到软切片阈值（超长预热窗口 / 回溯环整批补入）。
     if (state.buffer.length >= BUFFER_SOFT_SLICE_MESSAGES) {
       this.flushSlice(state, at);
     }
   }
 
-  private resumeBurst(
-    state: GroupCadenceState,
-    rate: number,
-    threshold: number,
-    baselineRate: number,
-    evaluation: WindowEvaluation,
-  ): void {
+  /** rate / shadow 模式：把「触发本次突发的滑窗消息」一并纳入讨论缓存，避免丢掉开场论点。 */
+  private windowSeed(state: GroupCadenceState, at: number): BurstSeed {
+    const seed = state.window.filter((entry) => entry.at > state.lastSettledTime);
+    const max = state.options.maxBufferMessages;
+    const dropped = Math.max(0, seed.length - max);
+    const kept = dropped > 0 ? seed.slice(dropped) : seed;
+    return {
+      messages: kept.map((entry) => entry.message),
+      startTime: kept.length > 0 ? kept[0].at : at,
+      dropped,
+    };
+  }
+
+  /**
+   * potential 模式：从回溯环取种子。
+   *
+   * 环里 `timestamp > lastSettledTime` 的消息全部纳入 —— 速率滑窗只有 60 秒，
+   * 慢聊的开场 1~2 条百字长文必然已经滑出窗口，只有回溯环能把它们带进本轮缓冲。
+   */
+  private potentialSeed(state: GroupCadenceState, at: number): BurstSeed {
+    const ring = this.recentMessages.get(state.channelId) ?? [];
+    const seed = ring.filter((message) => message.timestamp > state.lastSettledTime);
+    const max = state.options.maxBufferMessages;
+    const dropped = Math.max(0, seed.length - max);
+    const kept = dropped > 0 ? seed.slice(dropped) : seed;
+    return {
+      messages: kept,
+      startTime: kept.length > 0 ? kept[0].timestamp : at,
+      dropped,
+    };
+  }
+
+  private resumeBurst(state: GroupCadenceState, rate: number, reason: string): void {
     state.phase = 'BURSTING';
     state.burstCount += 1;
     state.peakRate = Math.max(state.peakRate, rate);
     state.coolingSince = null;
     state.quiescenceDeadline = null;
     state.quiescenceFactor = 1;
-    state.triggerReason =
-      `次级突发（第 ${state.burstCount} 波）：` +
-      describeBurst(threshold, baselineRate, state.options.burstMultiplier, evaluation);
+    state.triggerReason = `次级突发（第 ${state.burstCount} 波）：${reason}`;
     this.baseline.setLearning(state.channelId, false);
     this.clearTimer(state.channelId);
   }
@@ -979,6 +1623,45 @@ export class BurstQuiescenceDetector {
     this.invokeHandler(session);
   }
 
+  /**
+   * 按话题边界切分缓冲：`timestamp < at` 的消息立即作为独立片段交付，其余留待下一段。
+   *
+   * 与 `flushSlice` 的区别：切点来自语义层（不是条数）；与 `finalize` 的区别：
+   * **相位不变**（BURSTING 仍是 BURSTING、COOLING 仍是 COOLING），不进入 SUMMARIZING、
+   * 不重算 `t_cool`、不重置平息定时器、不动 `coolingSince` / `quiescenceDeadline`。
+   */
+  private sliceAt(state: GroupCadenceState, at: number): void {
+    const delivered = state.buffer.filter((message) => message.timestamp < at);
+    if (delivered.length === 0) {
+      return;
+    }
+    const kept = state.buffer.filter((message) => message.timestamp >= at);
+    const lastDelivered = delivered[delivered.length - 1];
+    const endTime = Math.max(lastDelivered.timestamp, state.sessionStartTime);
+
+    const session: DiscussionSession = {
+      sessionId: randomUUID(),
+      channelId: state.channelId,
+      startTime: state.sessionStartTime,
+      endTime,
+      messages: delivered,
+      peakRate: state.peakRate,
+      triggerReason: `${state.triggerReason}；话题边界切分（t=${at}）`,
+      // 边界切分交付的是「话题已转移」的半截会话：语义不完整，禁止作为 AIMD 依据。
+      partial: true,
+    };
+
+    state.buffer = kept;
+    state.sessionStartTime = at;
+    state.sessionLastMessageTime = kept.length > 0 ? kept[kept.length - 1].timestamp : at;
+    state.peakRate = 0;
+    state.lastSettledTime = Math.max(state.lastSettledTime, endTime);
+    // 单调水位只在真正交付后推进：空片段不改变任何记账。
+    state.lastBoundaryAt = at;
+    state.completedSessions += 1;
+    this.invokeHandler(session);
+  }
+
   private trimBuffer(state: GroupCadenceState): void {
     const max = state.options.maxBufferMessages;
     if (state.buffer.length <= max) {
@@ -995,6 +1678,19 @@ export class BurstQuiescenceDetector {
    *  - COOLING 且越过 quiescenceDeadline → 交接给回调，进入 SUMMARIZING（或判定不足而丢弃）。
    */
   private settleDue(state: GroupCadenceState, at: number): void {
+    // 主动书记员：屏蔽一切自动冷却，只保留 2h 静默熔断（§7.2 安全 TTL）。
+    if (state.manualRecording) {
+      if (at - state.sessionLastMessageTime > MAX_MANUAL_IDLE_MS) {
+        state.manualRecording = false;
+        this.finalize(state, { minimumMessages: MANUAL_SESSION_MIN_MESSAGES });
+        // 熔断同样是「会话结束」：不通知宿主，群继续静默并重启时已结束的记录会被再次交付。
+        this.notifyManualSessionEnd(state.channelId, 'fuse');
+        return;
+      }
+      this.pruneWindow(state, at);
+      return;
+    }
+
     if (state.phase === 'IDLE' || state.phase === 'SUMMARIZING') {
       this.pruneWindow(state, at);
       return;
@@ -1004,11 +1700,20 @@ export class BurstQuiescenceDetector {
     const baselineRate = this.baseline.getRate(state.channelId);
 
     if (state.phase === 'BURSTING') {
-      const rate = this.currentRate(state, at);
-      if (rate > coolingRate(state.options, baselineRate) + RATE_EPSILON) {
-        return;
+      if (state.options.triggerMode === 'potential') {
+        // 势能判据：Q 回落到 Θ_cool 的精确时刻由闭式解给出（起点不是「发现时刻」）。
+        const coolingAt = this.potentialCoolingAt(state, at);
+        if (coolingAt === null) {
+          return;
+        }
+        this.enterCooling(state, coolingAt);
+      } else {
+        const rate = this.currentRate(state, at);
+        if (rate > coolingRate(state.options, baselineRate) + RATE_EPSILON) {
+          return;
+        }
+        this.enterCooling(state, this.coolingCrossing(state, at));
       }
-      this.enterCooling(state, this.coolingCrossing(state, at));
     }
 
     if (state.phase === 'COOLING') {
@@ -1021,15 +1726,22 @@ export class BurstQuiescenceDetector {
 
   /**
    * 结算一轮讨论：
-   *  - 消息数不足 minDiscussionMessages → 判定丢弃（`onDiscard` 诊断）并回到 IDLE（L-01 冷群/短对话保护）；
+   *  - 消息数不足下限 → 判定丢弃（`onDiscard` 诊断）并回到 IDLE（L-01 冷群/短对话保护）；
    *  - 否则移交缓冲区、进入 SUMMARIZING 并调用 onQuiescence（迟智交付点）。
+   *
+   * `overrides.minimumMessages` 只给主动书记员用（§7.2 放宽到 2 条），默认取
+   * `state.options.minDiscussionMessages`；势能模式额外叠加 §7.1 的等效消息数折算。
    */
-  private finalize(state: GroupCadenceState): void {
+  private finalize(
+    state: GroupCadenceState,
+    overrides: { minimumMessages?: number } = {},
+  ): void {
     const options = state.options;
     const messages = state.buffer.slice();
     const startTime = state.sessionStartTime;
     const endTime = Math.max(state.sessionStartTime, state.sessionLastMessageTime);
     const peakRate = state.peakRate;
+    const minimumMessages = overrides.minimumMessages ?? options.minDiscussionMessages;
     const reason =
       state.burstCount > 1
         ? `${state.triggerReason}；本轮共 ${state.burstCount} 波突发`
@@ -1045,12 +1757,19 @@ export class BurstQuiescenceDetector {
     this.baseline.setLearning(state.channelId, true);
     this.resetSessionTracking(state);
 
-    if (messages.length < options.minDiscussionMessages) {
+    const sufficient =
+      overrides.minimumMessages !== undefined
+        ? messages.length >= minimumMessages
+        : options.triggerMode === 'potential'
+          ? this.potentialQualifies(messages, minimumMessages)
+          : messages.length >= minimumMessages;
+
+    if (!sufficient) {
       // 诊断先于相位迁移：即使回调抛错，也必须照常回到 IDLE（错误只转交 onError）。
       this.reportDiscard({
         channelId: state.channelId,
         messageCount: messages.length,
-        minDiscussionMessages: options.minDiscussionMessages,
+        minDiscussionMessages: minimumMessages,
         peakRate,
         triggerReason: reason,
         startTime,
@@ -1093,6 +1812,21 @@ export class BurstQuiescenceDetector {
     }
   }
 
+  /**
+   * 主动书记员会话结束的通知口：宿主据此删除录制文件。
+   * 与 `reportDiscard` 同口径——回调是纯观测口，异常只转交 `reportError`。
+   */
+  private notifyManualSessionEnd(channelId: string, reason: ManualSessionEndReason): void {
+    if (this.onManualSessionEnd === undefined) {
+      return;
+    }
+    try {
+      this.onManualSessionEnd(channelId, reason);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
   private resetSessionTracking(state: GroupCadenceState): void {
     state.sessionStartTime = 0;
     state.sessionLastMessageTime = 0;
@@ -1129,7 +1863,7 @@ export class BurstQuiescenceDetector {
   private metrics(state: GroupCadenceState, at: number): CadenceMetrics {
     const currentRate = this.currentRate(state, at);
     const baselineRate = this.baseline.getRate(state.channelId);
-    return {
+    const base: CadenceMetrics = {
       currentRate,
       baselineRate,
       baselineDeviation: this.baseline.getDeviation(state.channelId),
@@ -1138,27 +1872,48 @@ export class BurstQuiescenceDetector {
       phase: state.phase,
       bufferedCount: state.buffer.length,
     };
+    // rate 模式的分支逐位不变：既不填 `potential`，也不填 `manualRecording`。
+    if (state.options.triggerMode !== 'rate') {
+      base.potential = this.potentialMetricsOf(state.channelId, state.options, at);
+      base.manualRecording = state.manualRecording;
+    } else if (state.manualRecording) {
+      base.manualRecording = true;
+    }
+    return base;
   }
 
   /** 依据当前相位安排下一次「必须重新求值」的时刻。 */
   private rearm(state: GroupCadenceState): void {
     this.clearTimer(state.channelId);
+
+    if (state.manualRecording) {
+      // 主动书记员：相位锁定 BURSTING，唯一需要自动求值的是 2h 静默熔断。
+      this.armAt(state, state.sessionLastMessageTime + MAX_MANUAL_IDLE_MS);
+      return;
+    }
+
     if (state.phase !== 'BURSTING' && state.phase !== 'COOLING') {
       return;
     }
 
-    const now = this.logicalNow(state);
     let target: number | null;
     if (state.phase === 'COOLING') {
       target = state.quiescenceDeadline;
+    } else if (state.options.triggerMode === 'potential') {
+      // 势能模式：按 Q 的精确回落时刻预约，速率窗口的观察点在这里没有意义。
+      target = this.potentialCoolingCrossing(state);
     } else {
       target = this.rateWatchTime(state);
     }
     if (target === null || !Number.isFinite(target)) {
       return;
     }
+    this.armAt(state, target);
+  }
 
-    const delay = Math.max(1, Math.min(target - now, MAX_TIMER_DELAY_MS));
+  /** 在 `target`（逻辑时间）预约一次 `settleDue` 求值。 */
+  private armAt(state: GroupCadenceState, target: number): void {
+    const delay = Math.max(1, Math.min(target - this.logicalNow(state), MAX_TIMER_DELAY_MS));
     const channelId = state.channelId;
     const cancel = this.scheduler(() => {
       this.timers.delete(channelId);
