@@ -185,6 +185,8 @@
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
 | **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
+| **AUTH-01..05** | 管理面鉴权 | 令牌四来源（Bearer / x-api-token / query / Cookie）；空令牌 fail closed；错误令牌拒绝且长度不等不崩；中间件 403 短路；登录正确令牌写 HttpOnly Cookie、错误令牌不写 | `src/web/auth.ts` |
+| **DELIVERY-BATCH-01..04** | 批量投递 | 有 `broadcast` 时单次提交并透传 retry；只有 `deliver` 时退化为逐个；无服务时相册目标结构化失败；空目标表直接成功 | `deliverCardToTargets` |
 | **ENTRY-DELIVER-01..05** | 词条投递目标 | 未改道时按相册表逐个投递；配置 `redirectChannelId` 后只发该群聊天（相册被忽略）；改道目标允许带平台前缀；非法 / 重复相册串丢弃；两者皆空返回空表供调用方告警 | `planEntryTargets` |
 | **MEDIA-01..08** | 卡片素材池 | 目录为空即禁用（零 I/O）；低于水位补到 `batch` 条、达水位不重复请求；在线消费即删并返回 `data:` URI；文件名 FIFO；一言去重并截断 120 字；离线模式不触网、消费转入 `used/`、冷却后回到队列（环形）；非图片响应不落盘；配置 `apiKey` 时附加 `key` 参数且保留既有查询串、未配置则匿名 | `MediaPool` + 桩 fetch |
 | **CARDSEQ-01..07** | 卡片序号（按群独立） | 每群各自从 1 递增；同一词条恒同号且与传入群无关；跨实例延续（文件 `{version:2,channels:{群:{next,map}}}`）；同 id 并发同号、异 id 不重号；文件损坏从 1 重来；空路径只内存计数；旧版全局 `{next,map}` 自动迁移且老词条不换号 | `CardSequence` |

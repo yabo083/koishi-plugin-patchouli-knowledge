@@ -155,13 +155,15 @@ test('CONFIG-05: 序列化契约保留 provider 三态、端点枚举与角色�
   assert.equal(serialized.includes('iframe'), false, '不得残留 iframe 字段');
 });
 
-test('CONFIG-06: 知识周报最前方是 cron 表达式输入框，相册候选走动态 schema', () => {
+test('CONFIG-06: 词条与主题共用一个相册列表，cron 与动态相册候选仍在', () => {
   const resolved = Config({});
-  assert.equal(resolved.topicDelivery.cron, DEFAULT_WEEKLY_CRON, '默认每周一 04:30');
-  assert.deepEqual(resolved.topicDelivery.albums, []);
+  assert.equal(resolved.albumDelivery.cron, DEFAULT_WEEKLY_CRON, '默认每周一 04:30');
+  assert.deepEqual(resolved.albumDelivery.albums, []);
+  assert.equal(resolved.albumDelivery.entryEnabled, true, '讨论后立即投词条默认开启');
+  assert.equal(resolved.albumDelivery.entryRedirectChannelId, '', '默认不带宽改道');
 
-  const fields = Config.dict.topicDelivery.dict;
-  assert.equal(Object.keys(fields)[0], 'cron', 'cron 必须排在知识周报最前方');
+  const fields = Config.dict.albumDelivery.dict;
+  assert.deepEqual(Object.keys(fields), ['entryEnabled', 'entryRedirectChannelId', 'cron', 'albums']);
   assert.equal(fields.cron.type, 'string');
   assert.equal(JSON.stringify(fields.cron.meta).includes('miyako-delivery'), true, '说明文字点明调度服务来源');
 

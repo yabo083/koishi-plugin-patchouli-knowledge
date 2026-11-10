@@ -213,11 +213,18 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 产品决策（2026-11-10）：**知识周报只保留主题**（按周定时），词条改为**每轮讨论沉淀后立即**出图投递。
 
-- `entryDelivery.enabled`（默认开）：沉淀成功后渲染该词条长图并投递；失败只告警，不影响沉淀与结算。
-- 目标：复用 `topicDelivery.albums`（`<group>/<album>` 列表，逐个投递、去重）。
-- `entryDelivery.redirectChannelId`：灰度改道。填群号（`836510950`）后**所有词条卡片改发该群聊天、不进相册**；
+- `albumDelivery.entryEnabled`（默认开）：沉淀成功后渲染该词条长图并投递；失败只告警，不影响沉淀与结算。
+- 目标：`albumDelivery.albums`（`<group>/<album>` 列表，词条与主题**共用**）。
+- `albumDelivery.entryRedirectChannelId`：灰度改道。填群号（`836510950`）后**所有词条卡片改发该群聊天、不进相册**；
   留空恢复相册投递。主题周报不受影响。
 - 与 HTTP 导出共用 `src/plugin/card-pipeline.ts`（脱敏 + 素材池 + 序号），不存在两条出图路径。
+- **重试与幂等归 `miyako-delivery`**：多目标走它的 `broadcast`（一次 Write-Ahead + 每目标独立指数退避），
+  本插件只透传 `retry: { maxAttempts, baseDelayMs }`，不自建队列；服务缺失时才退化为 bot 直发（单次）。
+- **管理面鉴权**：`security.apiToken` 未配置时 `/patchouli/api/*` **一律 403**（fail closed）。
+  凭据可用 `Authorization: Bearer`、`x-api-token`、`?token=` 或 `POST <base>/login` 换取的 HttpOnly Cookie；
+  页面用 `/patchouli?token=…` 打开一次即持久化到 localStorage 并自动换取 Cookie。
+- **素材池遥测**：`GET /api/status` 的 `media` 字段给出两侧 `pending`/`used` 水位与进程内计数
+  `{ produced, failed, consumed, swept }`——`failed` 是上游抖动唯一可见的信号。
 
 - **页眉与页脚**：页眉左侧是**按群独立的自然数序号**（每个群各自 `#1`、`#2`…，与词条 id 无关；
   首次渲染时按词条所属群分配，同一词条恒同号、改道投递也不改号，落盘

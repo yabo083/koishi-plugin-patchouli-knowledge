@@ -94,6 +94,14 @@ async function fetchWithTimeout(url: string): Promise<Response | undefined> {
 
 export class MediaPool {
   private readonly config: MediaPoolConfig;
+  /**
+   * 运行期计数器（只增不减，进程内）。
+   *
+   * `failed` 是**抓取失败次数**：上游抖动会被静默跳过，没有这个数字就只能靠 `ls` 数文件；
+   * `swept` 是离线模式环形回收的次数。两项都不落盘——它们回答「今天顺不顺」，
+   * 而不是「账对不对」，需要精确账目时看目录本身。
+   */
+  private readonly counters = { produced: 0, failed: 0, consumed: 0, swept: 0 };
   /** 正在补货的种类：同一时刻只允许一个填充任务。 */
   private readonly filling = new Set<MediaKind>();
 
@@ -147,6 +155,11 @@ export class MediaPool {
     }
   }
 
+  /** 运行期计数器快照（只读）。 */
+  public get metrics(): Readonly<typeof this.counters> {
+    return { ...this.counters };
+  }
+
   /** 两侧用量（`/api/media` 与测试使用）。 */
   public async stats(kind: MediaKind): Promise<MediaPoolStats> {
     return { pending: (await this.list(kind, 'pending')).length, used: (await this.list(kind, 'used')).length };
@@ -172,6 +185,7 @@ export class MediaPool {
         const ext = name.slice(name.lastIndexOf('.'));
         await rename(from, join(pendingDir, `${stamp()}-${nonce()}${ext}`));
         restored += 1;
+        this.counters.swept += 1;
       } catch {
         // 文件被并发消费或已消失，忽略。
       }
@@ -226,6 +240,7 @@ export class MediaPool {
       // 出队失败不影响本次返回。
     }
 
+    if (payload !== undefined && payload !== '') this.counters.consumed += 1;
     void this.ensureFilled(kind);
     return payload === '' ? undefined : payload;
   }
@@ -254,7 +269,12 @@ export class MediaPool {
         const ok = kind === 'image'
           ? await this.produceImage(pendingDir)
           : await this.produceSaying(pendingDir, existing);
-        if (ok) added += 1;
+        if (ok) {
+          added += 1;
+          this.counters.produced += 1;
+        } else {
+          this.counters.failed += 1;
+        }
       }
       return added;
     } finally {

@@ -24,6 +24,7 @@ import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-mes
 import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
+import { createApiGuard, handleLogin } from './auth';
 import { renderTacticalDockComponent } from './tactical-dock';
 import { renderEntryCard } from '../plugin/card-pipeline';
 import { maskPublicView } from '../wiki/mask';
@@ -655,6 +656,24 @@ export function registerWebUi(
 
   const cleanBase = basePath.replace(/\/+$/, '');
 
+  // 管理面鉴权：令牌未配置时整段 API fail closed（见 src/web/auth.ts）。
+  // 测试替身可能没有 config；缺省按「未配置令牌」处理，正好等于 fail closed。
+  const apiToken =
+    (system.config as { security?: { apiToken?: string } } | undefined)?.security?.apiToken ?? '';
+  // Koishi Router 类型没有暴露 `use`，但运行时就是 Koa Router（支持路径前缀中间件）。
+  const routerWithUse = router as unknown as {
+    use?: (path: string, middleware: (kCtx: never, next: () => Promise<unknown>) => Promise<unknown>) => unknown;
+  };
+  routerWithUse.use?.(`${cleanBase}/api`, createApiGuard(apiToken));
+
+  // 登录：`POST <base>/login {token}` → HttpOnly Cookie，页面后续请求自动携带。
+  if (typeof router.post === 'function') {
+    router.post(`${cleanBase}/login`, async (kCtx: KoishiKoaContext) => {
+      const body: unknown = (kCtx as unknown as { request?: { body?: unknown } }).request?.body;
+      handleLogin(kCtx as unknown as Parameters<typeof handleLogin>[0], apiToken, body);
+    });
+  }
+
   // 1. 静态主界面 HTML
   router.get(cleanBase, (kCtx: KoishiKoaContext) => {
     kCtx.type = 'text/html; charset=utf-8';
@@ -1037,10 +1056,17 @@ export function registerWebUi(
   router.post(`${cleanBase}/api/topics`, runTopicCalibration);
 
   // 4. API: 监控指标（含 5 秒粒度真实流量桶，供面板按真实时间轴绘制曲线）
-  router.get(`${cleanBase}/api/status`, (kCtx: KoishiKoaContext) => {
+  router.get(`${cleanBase}/api/status`, async (kCtx: KoishiKoaContext) => {
     const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
     const metrics = system.detector.getStatus(channelId);
     const options = system.detector.getOptions(channelId);
+    // 素材池遥测：两侧水位（目录实时数）+ 进程内抓取 / 消费 / 回收计数。
+    // 失败数是最容易「静默」掉的指标——上游抖动时只剩它在说明补货不顺。
+    const pool = system.media as { stats?: (kind: 'image' | 'saying') => Promise<{ pending: number; used: number }>; metrics?: unknown } | undefined;
+    const [imagePool, sayingPool] = await Promise.all([
+      pool?.stats?.('image') ?? Promise.resolve({ pending: 0, used: 0 }),
+      pool?.stats?.('saying') ?? Promise.resolve({ pending: 0, used: 0 }),
+    ]);
 
     kCtx.type = 'application/json';
     kCtx.body = {
@@ -1057,6 +1083,12 @@ export function registerWebUi(
         provider: String(dispatcherConfigOf(system)?.provider ?? 'auto'),
         protocol: system.dispatcher?.protocolId ?? 'responses',
         model: String(dispatcherConfigOf(system)?.model ?? ''),
+      },
+      media: {
+        image: imagePool,
+        saying: sayingPool,
+        counters: pool?.metrics ?? { produced: 0, failed: 0, consumed: 0, swept: 0 },
+        offline: (system.config as { media?: { offline?: boolean } } | undefined)?.media?.offline === true,
       },
       topics: system.lastTopicRun,
       // 当前群最新一条被接受消息的只读预览（浏览器就绪副本）；该群尚无被接受消息时为 null。

@@ -480,14 +480,14 @@ export interface PatchouliPluginConfig {
   notifyOnSummarized: boolean; // 是否在总结完成后在群里发送轻提示
   /** 每日「主题校准」作业（默认每日 04:00，按群各自跑一次）。 */
   topics: TopicConfig;
-  /** 主题卡片的投递面：群聊频道与群相册（相册需要宿主提供 `ctx['miyako-delivery']`）。 */
-  topicDelivery: TopicDeliveryConfig;
+  /** 相册投递面：词条与主题共用同一份相册目标（需要宿主提供 `ctx['miyako-delivery']`）。 */
+  albumDelivery: AlbumDeliveryConfig;
   /** 群内查询与卡片投递。 */
   query: QueryConfig;
   /** 卡片素材池（背景图 / 一言的水位与离线模式）。 */
   media: MediaConfig;
-  /** 词条投递（讨论后立即发图，含灰度改道）。 */
-  entryDelivery: EntryDeliveryConfig;
+  /** 管理面鉴权（`apiToken` 为空即全部 API 拒绝）。 */
+  security: SecurityConfig;
   /**
    * 可观测性与排障留证开关。缺省（旧配置 / 未写该项）按**全部关闭**处理：
    * 普通用户只需要知识库与面板，排障证据由运维显式开启。
@@ -495,18 +495,33 @@ export interface PatchouliPluginConfig {
   observability?: ObservabilityConfig;
 }
 
+/** 管理面鉴权配置。 */
+export interface SecurityConfig {
+  /**
+   * 管理面 `/patchouli/api/*` 的访问令牌。**未配置时所有 API 一律 403**（fail closed），
+   * 公网部署前必须填写。页面可通过 `?token=` 或一次 `POST /login` 换取 Cookie。
+   */
+  apiToken: string;
+}
+
 /**
- * 知识周报配置。
+ * 相册投递配置。
  *
- * 定时由 `miyako-delivery` 的 `scheduleCron` 承载，表达式 `cron` 由上层插件（本插件）提供；
- * 相册目标 `<group_id>/<album_id>` 的候选由控制台自动探测；不再有每日频道推送。
- * 相册动作只有 `ctx['miyako-delivery']` 知道。
+ * 词条与主题**共用同一份相册目标**：每轮讨论沉淀后立即投词条，主题仍按周定时；
+ * 定时能力由 `miyako-delivery` 的 `scheduleCron` 承载，相册动作也只由该服务知道。
  */
-export interface TopicDeliveryConfig {
-  /** 知识周报 cron 表达式（五段，默认每周一 04:30）。 */
+export interface AlbumDeliveryConfig {
+  /** 主题周报 cron 表达式（五段，默认每周一 04:30，本地时区）。 */
   cron: string;
-  /** 知识周报目标相册：`<group_id>/<album_id>`，由控制台探测生成。 */
+  /** 相册目标 `<group_id>/<album_id>`，候选由控制台自动探测生成。 */
   albums: string[];
+  /** 讨论沉淀后是否立即把词条长图投到上面的相册（默认开）。 */
+  entryEnabled: boolean;
+  /**
+   * 灰度改道：非空时**所有词条卡片**改为发到该群聊天、不进相册（填裸群号）；
+   * 主题周报不受影响。留空按相册投递。
+   */
+  entryRedirectChannelId: string;
 }
 
 /**
@@ -538,21 +553,6 @@ export interface MediaConfig {
    * 查询参数附加到两个来源 URL，绝不写进日志或渲染产物。
    */
   apiKey: string;
-}
-
-/**
- * 词条投递：每轮讨论沉淀后立刻把词条长图投到选定相册。
- *
- * 相册目标复用 `topicDelivery.albums`（同一份「群/相册」候选表）。
- */
-export interface EntryDeliveryConfig {
-  /** 关闭后只沉淀不发图（默认开启）。 */
-  enabled: boolean;
-  /**
-   * 灰度改道：非空时所有词条卡片改为发到该群聊天、不进相册；
-   * 填裸群号即可（如 `836510950`）。留空恢复相册投递。
-   */
-  redirectChannelId: string;
 }
 
 /** 长图渲染配置（内部参数，控制台不展示）。 */

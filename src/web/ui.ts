@@ -27,6 +27,42 @@ ${organicStyles('', 'page', PREFIX)}
 ${organicMarkup(PREFIX)}
 
 <script>
+// 管理面鉴权引导：URL 上的 token 或已存令牌 → 换取 HttpOnly Cookie，并给同源 API 请求补 Authorization。
+(() => {
+  const base = ${JSON.stringify(basePath)};
+  const key = 'patchouli.apiToken';
+  try {
+    const url = new URL(window.location.href);
+    const fromQuery = url.searchParams.get('token');
+    if (fromQuery) {
+      window.localStorage.setItem(key, fromQuery);
+      url.searchParams.delete('token');
+      window.history.replaceState(null, '', url.toString());
+    }
+  } catch {}
+  const saved = (() => { try { return window.localStorage.getItem(key); } catch { return null; } })();
+  if (saved) {
+    // 一次性换取 Cookie，之后的 XHR / img 请求不必再带头发
+    void fetch(base + '/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ token: saved }),
+    }).catch(() => undefined);
+  }
+  const rawFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const target = typeof input === 'string' ? input : (input && input.url) || '';
+    let token = null;
+    try { token = window.localStorage.getItem(key); } catch {}
+    if (token && target.includes(base + '/api/')) {
+      const headers = new Headers((init && init.headers) || (typeof input === 'string' ? undefined : input.headers));
+      if (!headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
+      init = Object.assign({}, init, { headers });
+    }
+    return rawFetch(input, init);
+  };
+})();
 ${organicRuntime({ basePath, prefix: PREFIX, mode: 'page' })}
 </script>
 </body>

@@ -35,14 +35,35 @@ export interface DeliveryOutcomeLike {
   attempts: number;
 }
 
+/** 一次投递的重试策略（透传给 miyako-delivery，未提供时用服务端默认）。 */
+export interface DeliveryRetryOptions {
+  /** 含首次发送的总尝试次数。 */
+  maxAttempts?: number;
+  /** 首次退避基数（毫秒），第 n 次重试等待 `base * 2^(n-1)`。 */
+  baseDelayMs?: number;
+}
+
+/** 批量投递汇总（`broadcast` 的返回面）。 */
+export interface DeliveryBatchResultLike {
+  ok: boolean;
+  deliveredCount?: number;
+  totalCount?: number;
+  outcomes?: readonly DeliveryOutcomeLike[];
+}
+
 /** `ctx['miyako-delivery']` 的最小面。 */
 export interface DeliveryServiceLike {
-  deliver(delivery: DeliveryLike): Promise<DeliveryOutcomeLike>;
+  deliver(delivery: DeliveryLike & { retry?: DeliveryRetryOptions }): Promise<DeliveryOutcomeLike>;
+  /** 批量入口；宿主未实现时调用方退化为逐个 `deliver`。 */
+  broadcast?(
+    deliveries: ReadonlyArray<DeliveryLike & { retry?: DeliveryRetryOptions }>,
+  ): Promise<DeliveryBatchResultLike>;
 }
 
 /** 宿主注入的投递服务句柄（字段在读取处逐一 `typeof` 校验）。 */
 interface DeliveryServiceHandle {
   deliver?: (delivery: DeliveryLike) => unknown;
+  broadcast?: (deliveries: readonly DeliveryLike[]) => unknown;
 }
 
 /** 宿主 bot 实例的公共子集。 */
@@ -115,9 +136,25 @@ export function getDeliveryService(ctx: unknown): DeliveryServiceLike | undefine
   const service = asDeliveryService(asRecord(ctx)?.['miyako-delivery']);
   if (service?.deliver === undefined) return undefined;
   const deliver = service.deliver;
-  return {
+  const wrapper: DeliveryServiceLike = {
     deliver: async (delivery) => normalizeOutcome(await deliver.call(service, delivery)),
   };
+  // `broadcast` 是 miyako-delivery 的批量入口（一次 Write-Ahead + 每目标退避重试）；
+  // 存在就透传，缺失时调用方自动退化为逐个 `deliver`。
+  const broadcast = service.broadcast;
+  if (typeof broadcast === 'function') {
+    wrapper.broadcast = async (deliveries) => {
+      const raw: unknown = await broadcast.call(service, deliveries);
+      const record = asRecord(raw);
+      if (record === undefined) return { ok: false };
+      const result: DeliveryBatchResultLike = { ok: record.ok === true };
+      if (typeof record.deliveredCount === 'number') result.deliveredCount = record.deliveredCount;
+      if (typeof record.totalCount === 'number') result.totalCount = record.totalCount;
+      if (Array.isArray(record.outcomes)) result.outcomes = record.outcomes.map((item) => normalizeOutcome(item));
+      return result;
+    };
+  }
+  return wrapper;
 }
 
 /** 解析 `platform:cid` / `platform:private:uid`；无法解析返回 `undefined`。 */
@@ -238,6 +275,70 @@ export async function deliverElements(
     return failure('NO_DELIVERY_SERVICE', "相册投递需要宿主提供 ctx['miyako-delivery'] 服务");
   }
   return sendViaBot(ctx, target.channelId, elements);
+}
+
+/** 一次批量投递的汇总结果。 */
+export interface DeliveryBatchOutcome {
+  ok: boolean;
+  /** 真正送达的目标数（不含 skip）。 */
+  delivered: number;
+  total: number;
+  outcomes: readonly DeliveryOutcomeLike[];
+}
+
+/**
+ * 把同一张 PNG 投递到多个目标。
+ *
+ * 优先走 `miyako-delivery` 的 `broadcast`：一次 Write-Ahead + 每目标独立退避重试，
+ * 结果按目标返回；服务缺失或没有 `broadcast` 时退化为逐个 `deliverCardPng`，
+ * 相册目标在无服务时保持原有的结构化失败。
+ *
+ * **重试不在这里实现**——`maxAttempts` / `baseDelayMs` 只是透传，真正的退避归服务。
+ */
+export async function deliverCardToTargets(
+  ctx: unknown,
+  targets: readonly DeliveryTargetLike[],
+  png: Buffer,
+  meta: { scope?: string; dedupeKeyOf: (target: DeliveryTargetLike) => string; retry?: DeliveryRetryOptions },
+): Promise<DeliveryBatchOutcome> {
+  if (targets.length === 0) return { ok: true, delivered: 0, total: 0, outcomes: [] };
+  const elements = [h.image(png, 'image/png')];
+  const service = getDeliveryService(ctx);
+
+  if (service?.broadcast !== undefined) {
+    try {
+      const result = await service.broadcast(
+        targets.map((target) => ({
+          target,
+          elements,
+          scope: meta.scope,
+          dedupeKey: meta.dedupeKeyOf(target),
+          retry: meta.retry,
+        })),
+      );
+      const outcomes = result.outcomes ?? [];
+      return {
+        ok: result.ok,
+        delivered: result.deliveredCount ?? outcomes.filter((item) => item.ok && item.skipped === undefined).length,
+        total: result.totalCount ?? targets.length,
+        outcomes,
+      };
+    } catch (error) {
+      return { ok: false, delivered: 0, total: targets.length, outcomes: [failure('DELIVERY_FAILED', errorMessage(error))] };
+    }
+  }
+
+  const outcomes: DeliveryOutcomeLike[] = [];
+  let delivered = 0;
+  for (const target of targets) {
+    const outcome = await deliverCardPng(ctx, target, png, {
+      scope: meta.scope,
+      dedupeKey: meta.dedupeKeyOf(target),
+    });
+    outcomes.push(outcome);
+    if (outcome.ok && outcome.skipped === undefined) delivered += 1;
+  }
+  return { ok: outcomes.every((item) => item.ok), delivered, total: targets.length, outcomes };
 }
 
 /** 把 PNG 卡片作为图片元素投递。 */

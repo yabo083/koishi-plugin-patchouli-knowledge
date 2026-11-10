@@ -43,7 +43,7 @@ import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } fr
 import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
 import { renderWeeklyAlbumSummaryPng } from './card';
-import { deliverCardPng, deliverElements } from './delivery';
+import { deliverCardPng, deliverCardToTargets, deliverElements } from './delivery';
 import { toPublicView } from '../wiki/public-view';
 import { TopicScheduler } from './topic-scheduler';
 
@@ -453,25 +453,29 @@ export const Config: Schema<PluginOptions> = Schema.object({
     maxSessionsPerRun: Schema.number().default(20).description('单次最多读取多少个原始会话'),
     maxMessagesPerSession: Schema.number().default(60).description('单个会话最多提交多少条原始消息'),
   }).description('每日「主题校准」：把窗口内未归档的词条并入已有主题或新建主题（面板可调，控制台不再展示）').hidden(),
-  entryDelivery: Schema.object({
-    enabled: Schema.boolean()
+  albumDelivery: Schema.object({
+    entryEnabled: Schema.boolean()
       .default(true)
-      .description('每轮讨论沉淀后立即把词条长图投递到选定相册（关闭后只沉淀不发图）'),
-    redirectChannelId: Schema.string()
+      .description('每轮讨论沉淀后立即把词条长图投到下面的相册（关闭后只沉淀不发图）'),
+    entryRedirectChannelId: Schema.string()
       .default('')
       .description('灰度改道：填群号则所有词条卡片改发该群聊天、不进相册；留空按相册投递'),
-  }).description('词条投递：讨论结束即出图（相册目标复用「知识周报」的相册选择）'),
-  topicDelivery: Schema.object({
     cron: Schema.string()
       .default(DEFAULT_WEEKLY_CRON)
-      .description('知识周报定时表达式（标准五段 cron：分 时 日 月 周，默认本地时区）。调度器由 miyako-delivery 提供，触发规则由本插件决定；改完保存即重新排程'),
+      .description('主题周报定时表达式（标准五段 cron，默认本地时区）。调度器由 miyako-delivery 提供，改完保存即重新排程'),
     albums: Schema.array(Schema.dynamic(ALBUM_SCHEMA_KEY))
       .default([])
-      .description('知识周报目标相册：候选由控制台自动探测（白名单群 ∪ 机器人所在群），探测结果在线刷新，无需重启'),
-  }).description('知识周报'),
+      .description('词条与主题共用的目标相册：候选由控制台自动探测（白名单群 ∪ 机器人所在群），在线刷新，无需重启'),
+  }).description('相册投递：讨论后发词条、按周发主题'),
   query: Schema.object({
     cardMaxHeight: Schema.number().default(6000).description('词条长图最大高度（CSS px；高级覆盖）').hidden(),
   }).description('长图渲染参数（内部配置，控制台不展示）').hidden(),
+  security: Schema.object({
+    apiToken: Schema.string()
+      .role('secret')
+      .default('')
+      .description('管理面 API 访问令牌：留空即所有 /patchouli/api 请求 403（公网部署前必须填写）'),
+  }).description('管理面鉴权（fail closed）'),
   media: Schema.object({
     offline: Schema.boolean()
       .default(false)
@@ -1131,7 +1135,7 @@ export class PatchouliKnowledgeSystem {
 
         // 3. 词条卡片投递：产品决策（2026-11-10）改为「讨论结束即出图」，
         //    不再等周报；投递失败不影响沉淀结果，也不拖慢结算。
-        if (this.config.entryDelivery?.enabled !== false && this.entryCardSink !== undefined) {
+        if (this.config.albumDelivery?.entryEnabled !== false && this.entryCardSink !== undefined) {
           const sink = this.entryCardSink;
           void sink(result.entry.id, session.channelId).catch((error: unknown) => {
             this.logger?.warn(`[Patchouli] 词条投递异常: ${String(error)}`);
@@ -1428,9 +1432,9 @@ export function apply(ctx: Context, config: PluginOptions): void {
   // 词条投递：每轮讨论沉淀后立刻出图并投递（相册目标复用「知识周报」的相册选择）。
   // `redirectChannelId` 非空时全部改发该群聊天，用于灰度观察。
   system.setEntryCardSink(async (entryId: string, sourceChannelId: string) => {
-    const entryConfig = config.entryDelivery ?? { enabled: true, redirectChannelId: '' };
-    if (entryConfig.enabled === false) return;
-    const targets = planEntryTargets(config.topicDelivery.albums, entryConfig.redirectChannelId);
+    const albumConfig = config.albumDelivery;
+    if (albumConfig.entryEnabled === false) return;
+    const targets = planEntryTargets(albumConfig.albums, albumConfig.entryRedirectChannelId);
     if (targets.length === 0) {
       logger.warn(`[Patchouli] 词条《${entryId}》未投递：相册未选择且未配置改道目标`);
       return;
@@ -1440,24 +1444,24 @@ export function apply(ctx: Context, config: PluginOptions): void {
       logger.warn(`[Patchouli] 词条《${entryId}》出图失败（${rendered.kind}），本轮不投递`);
       return;
     }
-    let sent = 0;
-    for (const target of targets) {
-      const dedupeKey = `${entryId}:${target.channelId}${target.kind === 'album' ? `/${target.albumId}` : ''}`;
-      const outcome = await deliverCardPng(ctx, target, rendered.image, {
-        scope: 'patchouli:entry',
-        dedupeKey,
-      });
-      if (outcome.ok && outcome.skipped === undefined) {
-        sent += 1;
-      } else if (!outcome.ok && outcome.skipped === undefined) {
+    // 重试与幂等归 miyako-delivery：这里只透传策略，退避由服务实现（指数退避 + Write-Ahead）。
+    const batch = await deliverCardToTargets(ctx, targets, rendered.image, {
+      scope: 'patchouli:entry',
+      dedupeKeyOf: (target) =>
+        `${entryId}:${target.channelId}${target.kind === 'album' ? `/${target.albumId}` : ''}`,
+      retry: { maxAttempts: 4, baseDelayMs: 3000 },
+    });
+    for (const outcome of batch.outcomes) {
+      if (!outcome.ok && outcome.skipped === undefined) {
         logger.warn(
-          `[Patchouli] 词条投递 ${dedupeKey} 失败: ${outcome.error?.code ?? 'UNKNOWN'} ${outcome.error?.message ?? ''}`,
+          `[Patchouli] 词条投递失败 ${outcome.error?.code ?? 'UNKNOWN'}（尝试 ${outcome.attempts} 次）` +
+            `: ${outcome.error?.message ?? ''}`,
         );
       }
     }
     logger.info(
-      `[Patchouli] 词条《${entryId}》投递 ${sent}/${targets.length}（来源群 ${sourceChannelId}，` +
-        `${entryConfig.redirectChannelId.trim() === '' ? '相册' : `改道 ${entryConfig.redirectChannelId.trim()}`}）`,
+      `[Patchouli] 词条《${entryId}》投递 ${batch.delivered}/${batch.total}（来源群 ${sourceChannelId}，` +
+        `${albumConfig.entryRedirectChannelId.trim() === '' ? '相册' : `改道 ${albumConfig.entryRedirectChannelId.trim()}`}）`,
     );
   });
 
@@ -1483,7 +1487,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
   function applyAlbumSchema(albums: readonly AlbumCandidate[]): void {
     const schemaHost = (ctx as unknown as { schema?: { set?: (key: string, value: unknown) => void } }).schema;
     if (typeof schemaHost?.set !== 'function') return;
-    schemaHost.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(albums, config.topicDelivery.albums));
+    schemaHost.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(albums, config.albumDelivery.albums));
   }
 
   /**
@@ -1533,7 +1537,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
   async function runWeeklyAlbumUpload(
     options: { force?: boolean; firedAt?: number } = {},
   ): Promise<{ ok: boolean; reason?: string; uploaded: number }> {
-    const albumValues = config.topicDelivery.albums.filter((value) => /^[^/]+\/.+$/u.test(value));
+    const albumValues = config.albumDelivery.albums.filter((value) => /^[^/]+\/.+$/u.test(value));
     if (albumValues.length === 0) {
       return { ok: false, reason: 'album-not-configured', uploaded: 0 };
     }
@@ -1625,7 +1629,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
     const deliveryHost = deliveryCtx as unknown as Record<string, unknown>;
     const stop = registerWeeklyCron({
       scheduler: deliveryHost['miyako-delivery'] as CronSchedulerLike | undefined,
-      expression: config.topicDelivery.cron,
+      expression: config.albumDelivery.cron,
       run: () => {
         void runWeeklyAlbumUpload({ firedAt: Date.now() });
       },
