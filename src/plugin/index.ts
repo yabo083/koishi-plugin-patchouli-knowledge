@@ -474,7 +474,7 @@ export const Config: Schema<PluginOptions> = Schema.object({
     apiToken: Schema.string()
       .role('secret')
       .default('')
-      .description('管理面 API 访问令牌：留空即所有 /patchouli/api 请求 403（公网部署前必须填写）'),
+      .description('管理面 API 密钥：留空即所有 /patchouli/api 请求 401（公网部署前必须填写）。浏览器只用它换 12h 会话票据'),
   }).description('管理面鉴权（fail closed）'),
   media: Schema.object({
     offline: Schema.boolean()

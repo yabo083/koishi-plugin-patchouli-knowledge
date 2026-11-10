@@ -29,6 +29,7 @@ ${organicMarkup(PREFIX)}
 
 <script>
 ${authBootstrap(basePath)}
+window.__ptxAuth && window.__ptxAuth.gate();
 ${organicRuntime({ basePath, prefix: PREFIX, mode: 'page' })}
 </script>
 </body>

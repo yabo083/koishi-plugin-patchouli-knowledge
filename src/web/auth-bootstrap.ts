@@ -105,15 +105,18 @@ export function authBootstrap(basePath: string): string {
     });
   };
 
-  // 打开即门禁：没有未过期票据就先弹模态，不发起任何业务请求。
-  if (!session()) {
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', () => showGate(''), { once: true });
-    } else {
+  /**
+   * 门禁入口：独立页面在加载时调用，Console 组件在「打开悬浮窗」时调用。
+   *
+   * 无未过期票据 → 立即弹模态且不发起业务请求；有票据 → 先向 /session 确认，
+   * 失效（服务端重启 / 被吊销）再弹。重复调用是幂等的。
+   */
+  const gate = () => {
+    if (document.getElementById(OVERLAY_ID)) return;
+    if (!session()) {
       showGate('');
+      return;
     }
-  } else {
-    // 有票据也要向服务端确认（可能已被吊销 / 服务端重启），静默失败不打扰。
     void rawFetch(base + '/session', {
       headers: { Authorization: 'Bearer ' + session() },
       credentials: 'same-origin',
@@ -128,7 +131,10 @@ export function authBootstrap(basePath: string): string {
         }
       })
       .catch(() => undefined);
-  }
+  };
+
+  // 只暴露入口，不自动门禁：独立页面在脚本尾部调用，Console 组件在「打开悬浮窗」时调用。
+  window.__ptxAuth = { gate, hasSession: () => session() !== null };
 })();`;
 }
 
