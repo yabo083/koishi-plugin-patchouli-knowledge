@@ -93,7 +93,7 @@ noteBoundary(channelId: string, at: number, confidence: number): void;
 | :--- | :--- | :--- | :--- | :--- |
 | **L0 词汇凝聚** | 字符 n-gram / BM25 重叠率（TextTiling 风格），比较相邻滑窗的词汇重合度落差 | 每条消息（或每批新消息） | 微秒级，纯确定性，零依赖 | 候选切点 `{ at, score }`，或「无候选」 |
 | **L1 嵌入** | `bge-small-zh` ONNX 本地推理，滑窗句向量余弦落差 | 每条，或每 5 条批量 | 毫秒级，本地 CPU | 候选切点 + 连续落差分数 |
-| **L2 裁决** | 决策模型（现有 ChatLuna / OpenAI 兼容链路），给定 tail 20~30 条纯文本，返回切点下标或 `null` | **仅在 L0 / L1 报出候选点时**调用一次；经验频率每 10~20 分钟 1 次 | 7~31 秒（现状模型实测） | `{"boundaryIndex": number \| null, "reason": string}` |
+| **L2 裁决** | 判决模型（首选本地 `jev.service` TypeSafe 端点，备选 chat 模型），给定 tail 20~30 条纯文本，返回切点下标或 `null` | **仅在 L0 / L1 报出候选点时**调用一次；经验频率每 10~20 分钟 1 次 | 本地 ~1.3 s/批；云端大模型 7~31 秒（现状实测） | `{"boundaryIndex": number \| null, "reason": string}` |
 
 ```mermaid
 graph LR
@@ -114,11 +114,11 @@ graph LR
 
 ### 4.3 jev-like 轻量判决模型定位与量化收益 (待激活预案)
 
-引入 `jev-like`（如 `openrouter/typesafe/jev-1.14` 或等价轻量判决模型，如 7B/8B 级分类模型）不是增加链路复杂度，而是**重构决策重心**：
+引入 `jev-like` 判决模型——**首选 bren9np 同机已部署的 `jev.service`（Jev-Style-0.8B-Decision-v3，0.8B 本地 CPU，`POST 127.0.0.1:5070/v1/systemone`，opt-in）**，云端 `typesafe-ai/jev` 或普通 chat 模型为备选——不是增加链路复杂度，而是**重构决策重心**：
 
 1. **前置 Gatekeeper 消除 70% 的大模型无效调度**：
    - 现状：平息时必须直接唤醒全尺寸大模型（Gemini 3.8 Flash / GPT-4o），耗时 11~31s，消耗 2000~4000 tokens；线上日志表明大量调度最终仅给出 `shouldDiscard: true`（闲聊与碎片），算力与时延 100% 浪费。
-   - 介入后：平息时先由 jev 跑 300ms 轻量二元判决（`{"isValuable": false, "reason": "LOW_DENSITY"}`），拦截 70% 的低价值轮次，大模型调度频次直接下降至原来的 1/4~1/3，且无需大模型兼职做舍弃归因。
+   - 介入后：平息时先由 jev 跑轻量二元判决（本地 `jev.service` 实测 ~1.3 s/批，`{"isValuable": false, "reason": "LOW_DENSITY"}`），拦截 70% 的低价值轮次，大模型调度频次直接下降至原来的 1/4~1/3，且无需大模型兼职做舍弃归因。
 2. **废除脆弱的启发式硬编码规则**：
    - 现状：在 `src/trigger/` 中手写了末尾平均字符长度（`> 50`）、代码块/问号正则、Shannon 字符熵率等 ~200 行伪语义代码，本质是用硬编码代偿语义理解，极易失效。
    - 介入后：这些规则统一收敛为给 jev 的单次二元判决，状态机大幅精简。
@@ -133,8 +133,29 @@ graph LR
 
 ### 4.4 最小落地调用契约
 
+**首选：bren9np 本地 TypeSafe 端点**（`jev.service`，opt-in，事实见 §7.5.10）：
+
 ```ts
-/** 极简切分裁判 Prompt（temperature: 0, maxTokens: 32） */
+// POST http://127.0.0.1:5070/v1/systemone  ·  Authorization: Bearer $JEV_API_KEY
+interface SystemOneRequest {
+  model: string;   // 别名任意（jev-local），服务端不校验
+  state: string;   // 渲染后的纯文本 tail（20~30 条）
+  questions: Record<string, { type: 'noul' | 'choice'; instructions: string; criteria?: unknown }>;
+}
+
+// 门控（PreDispatchGate）：
+//   questions: { valuable: { type:'noul', instructions:'这段群聊讨论是否包含值得沉淀的知识密度？' } }
+//   -> answers.valuable = { type:'noul', noul: P(true) }          // P(true) >= τ 即放行大模型
+// 边界裁决（Boundary Judge）：
+//   questions: { boundary: { type:'choice', instructions:'…',
+//     criteria: { '3':'在消息3之后发生话题切换', '7':'…', 'none':'连续讨论，不切' } } }
+//   -> answers.boundary = { choice, probabilities, confidence }   // 'none' 即无切点
+//   （同一 state 下多个 questions 并行评估；候选下标由 L0 词汇凝聚波谷给出，非全序列穷举）
+```
+
+**备选：任意 chat-completion 模型**（本地 llama.cpp / Ollama / 云端）用极简切分裁判 Prompt（temperature: 0, maxTokens: 32）：
+
+```ts
 export const JEV_BOUNDARY_PROMPT = `你是对话切分裁判。阅读以下同一群聊的连续消息列表，判断其中是否存在明显的话题切换点。
 若存在，返回切换后第一条消息的局部索引（1 到 N-1）；若为连续讨论或日常闲聊，返回 null。
 只输出单行 JSON：{"boundaryIndex": number | null, "reason": "5字以内说明"}`;
@@ -147,8 +168,8 @@ export interface JevDecision {
 
 ### 4.5 硬性约束与降级原则
 
-1. **L2 必须异步解耦**：云端 API 公网 RTT（300~1000ms）绝不能阻塞 `onMessage` 热路径，必须由独立任务队列异步调度，结果以 `BoundarySignal` 回灌给 `detector.noteBoundary` 做**回溯切分**；
-2. **无条件降级安全**：鉴权被拒（如曾出现的 `openrouter/typesafe/jev-1.14 rejected the account recently`）、网络超时、429 限流或 JSON 不可解析，**一律视为「无边界」**，系统无缝降级为当前行为（等待自然平息或 120 条软切片），绝不阻塞消息主循环；
+1. **L2 必须异步解耦**：判决模型调用（本地 CPU ~1.3 s/批，云端公网 RTT 300~1000ms）绝不能阻塞 `onMessage` 热路径，必须由独立任务队列异步调度，结果以 `BoundarySignal` 回灌给 `detector.noteBoundary` 做**回溯切分**；
+2. **无条件降级安全**：`judge.enabled` 未开、本地 `jev.service` 未运行、鉴权被拒、网络超时、限流或响应不可解析，**一律视为「无边界」**，系统无缝降级为当前行为（等待自然平息或 120 条软切片），绝不阻塞消息主循环；
 3. **纯文本输入**：仅读取 `msg.content` 剥离后的纯文本 tail（20~30 条），不碰富元素树。
 
 ### 4.6 实施顺序与激活触发点 (Activation Plan)
@@ -157,7 +178,7 @@ export interface JevDecision {
 
 1. **阶段 1：L0 确定性词汇凝聚**（纯确定性微秒级算法，独立离线验证）；
 2. **阶段 2：`detector.noteBoundary` 回溯切片能力**（`sliceAt` 事务与相位不变单测）；
-3. **阶段 3：jev-like 云端 API 接入与异步队列**（挂载 `JEV_BOUNDARY_PROMPT`，接通回退降级守则）；
+3. **阶段 3：本地 jev 端点接入与异步队列（opt-in）**（`judge.enabled` 默认关；首选 TypeSafe `/v1/systemone` questions 契约，chat prompt 仅作备选后端的方言，接通回退降级守则）；
 4. **阶段 4：L1 嵌入（可选）**（按需引入，仅当 L0 假阳性偏高时作为预滤波）。
 ## Phase 5: 知识常青与图谱归约预案 (Knowledge Consolidation & Grooming · Done · 2026-11-02 落地)
 
@@ -332,6 +353,8 @@ export class WikiConsolidator {
 ## Phase 7: 跨群信息熵势能触发器与主动书记员模式预案 (Information Potential Trigger & Active Scribe Mode · Planned)
 
 > 目标：用一套**零模型、纯确定性、$O(1)$/消息**的数学公式，取代单纯依赖「60 秒滑窗条数频率」的触发假设，使**「高频短句交锋的大群」**与**「低频长文深聊的小群」**在同一套物理定律下准确触发沉淀；同时提供零侵入的「主动书记员模式（`log on / log off`）」与 Phase 4 切片器复用。
+>
+> **实现前必读 §7.5 审阅勘误**：7.1 的固定门限、字面熵分母、缺失的冷却判据与 7.4 的部分验收指标已被数值复核推翻，冲突处以 §7.5 为准。
 
 ### 7.0 现状缺陷与理论根源 (Root Cause Diagnosis)
 
@@ -444,9 +467,10 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 ### 7.3 本地 CPU 轻量裁判（System-1 Gatekeeper）接口预留
 
 针对讨论中提到的「全部消息先进本地 CPU 跑的 jev-like 系统 1 模型」：
-- **架构定界**：System-1 模型**不放在 `onMessage` 同步热路径**（避免每条水群消息都消耗 CPU），而是挂载在两个低频节点：
-  1. **平息结算前门控（Pre-Dispatch Gate）**：当 7.1 的纯公式触发平息结算、准备调用云端大模型（Gemini 3.8 Flash）前，先过本地 CPU 裁判（或 `POST /v4/ai/evaluation-model` 的 `typesafe-ai/jev`），在 $< 200\text{ms}$ 内判定 `{ isValuable: boolean, discardReason }`；若判为闲聊则直接走 `recordDiscard(MODEL)`，省下 100% 云端大模型 Token。
+- **架构定界**：System-1 模型**不放在 `onMessage` 同步热路径**（避免每条水群消息都消耗 CPU），而是挂载在两个低频节点（均为 **opt-in**，`judge.enabled` 默认 `false`——未启用时门控直通、边界裁决不触发，行为与现状完全一致）：
+  1. **平息结算前门控（Pre-Dispatch Gate）**：当 7.1 的纯公式触发平息结算、准备调用云端大模型（Gemini 3.8 Flash）前，先过裁判判定 `{ isValuable: boolean, probability, discardReason }`；若判为闲聊则直接走 `recordDiscard(MODEL)`，省下 100% 云端大模型 Token。
   2. **主动/长讨论切片点确认（L2 Boundary Judge）**：见 Phase 4.2。
+- **首选后端 = bren9np 同机本地服务**：`POST http://127.0.0.1:5070/v1/systemone`（`jev.service`，TypeSafe System One 协议形状，事实见 §7.5.10）；云端 `typesafe-ai/jev` 仅为备选。两者收进同一个 `PreDispatchGate` 抽象；实测 ~1.3 s/批判决，「< 200 ms」不写入验收。
 
 ---
 
@@ -478,6 +502,106 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 1. `mise exec -- pnpm build`（`tsc --noEmit` 零错误，严格无 `any`）；
 2. `mise exec -- pnpm test`（存量 200 项测试 + 新增 `ENTROPY-01..04` / `SCRIBE-01..02` 全部绿灯）；
 3. 同步更新 `src/trigger/README.md` §4 算法公式、`tests/test-suite.md` 与 `.context/STATE.md`，并通过 CDC 文档防腐检查。
+
+---
+
+### 7.5 审阅勘误与补强（2026-11-10，**与 7.1~7.4 冲突处以本节为准**）
+
+> 复核方法：对 7.1 的公式逐项代入数值（Node 现算，结果见各条），并对照 `src/trigger/*`、`.context/STATE.md` 的线上事实。下列问题不修正会导致实现后**比现状更差**。
+
+#### 7.5.1 【阻断级】固定门限 $\Theta_{\text{potential}}=10$ 会让任何「正常闲聊」常驻 `BURSTING`
+
+- 漏桶在稳态速率 $R$ 条/分、平均信息量 $\bar I$ 下收敛到 $E_{\text{ss}} = \bar I \cdot R \cdot \tau_{\text{info}} / (60 \ln 2) \approx 5.77\,\bar I R$（$\tau=240\text{s}$）。
+- 实算（$\bar I = 1.3$，即普通 5~8 字闲聊）：**2 条/分 → 15.0；6 条/分 → 45.0；10 条/分 → 75.0**。全部远超 10。
+- 根因：$\nu$（新颖率）只能拦**重复**，拦不住**不重复的闲聊**——日常短句的 bi-gram 天然大多是新的。7.1 把「新颖」误当成了「有价值」。
+- 后果：`966138163` 这类 5~12 条/分的群会永远停在 `BURSTING`、永不冷却，只剩 120 条软切片——这正是 Phase 4.0 已记录的病，且会更严重。
+- **修正**：
+  1. 门限必须逐群自适应，复用现有 `BaselineEstimator` 的全部语义（IDLE 才学、突发期冻结、下行无条件学、上行滞回、静默衰减），只是学习对象从速率 $r$ 换成势能 $\mathcal Q$：
+     $\Theta_{\text{burst}} = \max(\Theta_{\min},\ b_{\mathcal Q}\cdot \text{burstMultiplier})$，$\Theta_{\text{cool}} = b_{\mathcal Q}\cdot \text{coolingRatioThreshold}$。
+  2. **不要**照搬现有 `DEFAULT_MAX_BURST_CEILING_RATIO = 1.8` 天花板：势能基线在活跃群里本来就高，固定天花板会重新制造「常驻 BURSTING」。天花板如需保留，必须相对 $b_{\mathcal Q}$ 定义，数值由 7.5.6 回放标定。
+  3. 增加第二维**信息密度** $\rho(t) = E(t) / N(t)$，其中 $N(t_k) = N(t_{k-1})\cdot 2^{-\Delta t_k/\tau} + 1$（同核衰减的消息计数），即「近期单条平均信息量」。触发须同时满足 $\mathcal Q > \Theta_{\text{burst}}$ **且** $\rho \ge \rho_{\min}$。这是纯词面层面唯一能把「闲聊」与「论证」分开的量（闲聊 $\rho \approx 1.0\sim1.5$，论证长句 $\rho \gtrsim 2.5$）。$\rho_{\min}$ **不得拍脑袋**，必须由 7.5.6 的分布报告给出。
+
+#### 7.5.2 【阻断级】7.1 没有定义冷却判据
+
+7.1 只写了进入 `BURSTING`，没有写何时进入 `COOLING`。补：`BURSTING → COOLING` 当 $\mathcal Q(t) \le \Theta_{\text{cool}}$（用 $E(t)$ 的闭式残余值，可像现有 `coolingCrossing` 一样解析求出精确回落时刻：$t_{\text{cool}} = t_k + \tau \log_2\bigl(E(t_k)/\Theta_{\text{cool}}\bigr)$）；`COOLING → SUMMARIZING` 仍需静默满 `quiescenceSeconds`。
+
+#### 7.5.3 字面熵 $h$ 的分母错误，会重复惩罚短句
+
+- 长度为 $n$ 的串，字面熵上界是 $\log_2 n$。分母固定 3.5 bits 要求至少约 12 个不同字符才能饱和。
+- 实算：「确实如此」$h=0.57$、「我也觉得是这样的」$h=0.86$、「这个机制其实是后勤问题」$h=0.99$。短句已被 $C=\ln(1+|G|)$ 惩罚过一次，$h$ 又惩罚一次，7.1 注释「正常语句饱和为 1」不成立。
+- **修正**：$h$ 只承担「拦重复字符刷屏」这一职责，改用 bi-gram 类型/记号比：$h(m_k) = |G_k| \,/\, (L_k - 1)$（`哈哈哈哈` → 1/3，`11112222` → 3/7，正常句 ≈ 1）。
+
+#### 7.5.4 输入归一化未定义（会让 URL / 代码块虚高）
+
+- bi-gram 只取实质字符（与 `effectiveTextLength` 同一字符类 `[\p{L}\p{N}\p{M}]`），英文统一小写；
+- URL 整体替换为单个占位记号（贡献固定、按域名去重），代码块按行哈希折叠——否则一条 80 字符链接的 bi-gram 新颖率接近 1，被算成「长文干货」；
+- $G_{\text{recent}}$ 用 `Map<bigram, refcount>` + 最近 $K$ 条的 FIFO 实现增删，单条复杂度 $O(L_k)$（7.1 写的 $O(1)$ 不准确，但足够快）。
+
+#### 7.5.5 交互熵改为与势能同核衰减
+
+7.1 的 $S_{\text{turn}}$ 用「最近 $M=12$ 条」窗口，与 $E(t)$ 的指数核口径不一致（慢群 12 条可能跨 30 分钟）。改为逐发言人衰减累加器 $E_u(t_k) = E_u(t_{k-1})\cdot 2^{-\Delta t_k/\tau} + [u_k = u]\cdot I(m_k)$，$p_u = E_u / \sum E_u$。$E = \sum_u E_u$ 恒成立，状态只需每群一个 `Map<userId, number>`，并在 $E_u$ 低于 $10^{-3}$ 时删除以防无界增长。
+
+#### 7.5.6 Step 1 回放验收的指标需要改
+
+1. **负样本集 C 的「误触率 0%」不可达且自相矛盾**：`.patchouli/discards/` 里 `kind=MODEL` 的轮次（如 10-28 那轮 104 条 / 15 人 / 均 7.9 字）是**语义**上的低价值，纯词面公式判不出来。拆成：
+   - **C1 结构性噪声**（复读、单人独白、单字刷屏、`kind=FLOOR`）：新公式误触率必须为 0；
+   - **C2 语义低价值**（`kind=MODEL` 的 `LOW_DENSITY`）：只报告触发率，要求**不高于旧模型**；把它降到 0 是 7.3 门控的职责，不是 L0 公式的。
+2. **数据位置**：真实语料在 bren9np 实例的 `<wikiDir>`（Koishi 资源管理器显示为 `/data/llmwiki/`），不在本机。拉回本机项目 `tmp/` 回放，用完删除，禁止提交。`observability.discardDumps` 默认关闭，C 集可能很少——先在服务器上开启采集一段时间。
+3. **B 集不能只靠「时间戳拉稀 10×」合成**：拉稀只改变节奏不改变内容，证明不了真实小群的行为。至少补一组真实慢群样本（用 OneBot `get_group_msg_history` 拉取，STATE Phase 15 已用过此法）。
+4. 回放脚本必须**输出分布报告**（每会话的 $\max\mathcal Q$、$\rho$、$S_{\text{turn}}$、$E_{\text{ss}}$ 与相位时间线），$\Theta_{\min}$ / `burstMultiplier` / $\rho_{\min}$ / $\tau$ 由报告标定后写进 `DEFAULT_*` 常量，并把标定依据写入 `.context/DECISIONS.md` 新 ADR。
+
+#### 7.5.7 测试断言的脆弱点
+
+- **ENTROPY-02** 对内容极敏感：实算 $\nu=0.9$ 时 5 条长文 $E$ 序列为 4.2 / 7.5 / 10.0 / 12.0 / 13.5、$N_{\text{equiv}}=14.1$（通过）；但 $\nu=0.7$（同话题长文共享术语，很常见）时为 3.3 / 5.8 / 7.8 / 9.3 / 10.5、$N_{\text{equiv}}=11.0 < 12$（**失败**）。用例输入必须是仓库内固定的 fixture 文本（`tests/fixtures/slow-debate.json`），断言值由公式现算并写死，不能用「120 字深度推演」这种描述。
+- **ENTROPY-01 ③**（10 字短句 $1.0 < I < 2.5$）在 7.5.3 修正 $h$ 之后需重算区间。
+- **新增 ENTROPY-05（稳态闲聊不触发）**：同一群 30 分钟内持续 6 条/分、每条 5~8 字互不重复的闲聊 → 相位恒 `IDLE`，$b_{\mathcal Q}$ 收敛，无 `onQuiescence`。这条用例直接锁住 7.5.1。
+- **新增 ENTROPY-06（活跃群可冷却）**：在 ENTROPY-05 的底噪上叠加 3 分钟高密度争论 → 进入 `BURSTING`；争论停止、底噪继续 → 必须在 $\le$ `quiescenceSeconds` × 2.2 + $\tau$ 内完成结算，不得只靠软切片交付。
+
+#### 7.5.8 上线方式：先影子模式，后切换
+
+- 新增 `trigger.mode: 'rate' | 'potential' | 'shadow'`，默认 `'rate'`（现状零变化）；
+- `'shadow'`：旧状态机照常裁决，新公式并行计算，结果只写遥测（扩展 `PatchouliInspector` 的 `NEAR_MISS` / `PHASE_CHANGE` 向量，加入 $\mathcal Q,\rho,S_{\text{turn}},b_{\mathcal Q}$），在 `/api/telemetry` 和监控页可见。线上至少跑满 3 天，对比两套判据的触发时刻差异后再切 `'potential'`；
+- `burstThreshold()` 是遥测与状态机共用的判据，切换后必须让遥测读同一个新函数，不能出现两套门限口径（STATE Phase 13 约束）；
+- AIMD（`tuning.ts`）当前调的是 `minBurstRate`（条/分），在 `'potential'` 模式下没有意义。改为调 $\Theta_{\min}$ 与 `minDiscussionMessages`，并按 7.5.6 的标定结果重新定 `TUNING_LIMITS`。
+
+#### 7.5.9 主动书记员模式的两处缺口
+
+1. **进程重启会丢整场记录**：STATE Phase 15 实测 bren9np 单日 75 个不同 PID，检测器状态全在内存。一场 2~3 小时的跑团几乎必然跨越重启。`manualRecording` 期间的缓冲必须追加写到 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`（只追加，`rec off` / 熔断结算后删除），启动时恢复 `manualRecording` 与缓冲。补用例 **SCRIBE-03**：开启 → 写 10 条 → 销毁并重建系统实例 → 再写 5 条 → `rec off` 交付 15 条。
+2. **权限**：`rec on/off` 会改变整群的录制行为，须限制为配置白名单（参照 MC 桥接的 `adminUsers` 默认空 = fail closed），并在开启/结束时回一条确认——这是用户主动请求的回复，不违反 ADR-005 的静默原则，但只能回复指令本身，不能产生额外广播。
+
+#### 7.5.10 7.3 的事实更正（2026-11-10 二轮修正：本地 jev 端点已实机存在）
+
+- **云端 jev**：`typesafe-ai/jev` 是 Vercel AI Gateway 上的云端评估模型（`POST /v4/ai/evaluation-model`，32K state，ZDR 付费墙，见 llmwiki [[Vercel AI Gateway Jev Evaluation Endpoint]]），不是本地模型——此条仍成立。
+- **本地 jev（已在 bren9np 实机运行，与 Koishi 同机）**：`jev.service`（`/srv/services/jev/`，systemd 常驻，`MemoryMax=4G`），`POST http://127.0.0.1:5070/v1/systemone`，**TypeSafe System One 兼容**请求/响应形状（`{state, questions}`，`type ∈ noul|choice|score`，纯文本拒 `box`/`assets`），后端 `Jev-Style-0.8B-Decision-v3` GGUF（0.8B / Q4_K_M / llama.cpp CPU / 8 线程 / `JEV_N_CTX=32768`），输出带校准概率。Bearer 鉴权 `JEV_API_KEY`（`.env`，600 权限）。实测：冷启动 ~8 s、单批 3 问题 ~1.3 s、全局单锁串行、321M RSS（峰值 922M）。「< 200 ms」仍不得写进验收；~1.3 s/批对迟智语义（平息后才结算、L2 每 10~20 分钟一次）足够。
+- **opt-in，非必需**：jev（本地或云端）**不是**任何路径的必备组件。`judge.enabled` 默认 `false`：未启用时门控恒 `valuable: true` 直通、边界裁决不触发（L0 候选仅记遥测）；启用但请求失败/超时/响应不可解析，一律「放行到大模型」或「无边界」，不得翻成「丢弃」——否则服务故障会被翻译成「全是水」或「全是边界」。
+- **协议注意**：本地端点说 TypeSafe `{state, questions}` 方言，**不是** OpenAI chat-completion——Phase 4.4 的 `JEV_BOUNDARY_PROMPT` 那套 chat 提示词不能直接发给它；判决要改写成 questions 形态（门控 = 一个 `noul` 问题取 `P(true)`；边界 = `choice` over 候选下标，或逐候选点 `noul`）。chat prompt 形态仅当后端换成普通 chat 模型（llama.cpp / Ollama / 云端）时适用，两者共用一个 `PreDispatchGate` 抽象。
+- **数据边界**：本地路径数据不出本机，云端网关方案才涉及第三方数据出境（仍需独立开关说明）。
+
+---
+
+## Phase 8: 词条卡片长图生成与敏感信息脱敏预案 (Entry Card Long-Image & PII Masking · Planned)
+
+> 目标：将**任意词条**按统一模板渲染为风格化长图（现代 UI、便于阅读），并在渲染管线中内置敏感信息过滤——用内置角色名集随机替换所有真实用户名后再出图。
+> 与现状的关系：Phase 6 落地的 `src/plugin/card.ts` 已有基于 `ctx.puppeteer` 的 720px 卡片渲染（`renderEntryCardPng`），本阶段在其上扩展为「长图 + 脱敏」的通用能力，而非另起炉灶。
+
+### 8.1 长图渲染管线
+
+1. **输入**：任意 `WikiEntry`（不限 `Kind`），经 `src/wiki/public-view.ts` 的章节解析产出结构化视图（观点矩阵 / 共识 / 分歧 / 原句引证）；
+2. **模板**：单一 HTML 模板 + 令牌化样式（配色 / 字体 / 间距可配），分页按内容高度自适应拉长，puppeteer `fullPage` 截长图；
+3. **UI 要求**：现代排版（清晰层级、引证卡片化、标签徽章、页脚品牌与 `/k/:id` 直链），暗色学术魔导基调与现有展厅一致；
+4. **降级**：无 puppeteer 时返回 `null` 走既有文本降级路径，绝不出占位图。
+
+### 8.2 敏感信息过滤（PII Masking）
+
+1. **内置角色名集**：仓库内置一份幻想乡角色名表（如 `雷米莉亚` / `十六夜咲夜` / `雾雨魔理沙` …），作为替换池；同一词条内同一真实用户名**稳定映射**到同一假名（`Map<realName, alias>`），不同词条重新洗牌；
+2. **替换范围**：渲染前对所有将要出图的文本统一过一遍脱敏器——发言人名、引证署名、正文中 `@提及`、QQ 号 / 群号等数字标识；
+3. **实现边界**：脱敏器是纯函数模块（如 `src/plugin/mask.ts` 或 `src/wiki/mask.ts`），不碰真理源 `raw/sessions/*.json`，只作用于出图 / 对外视图层；词条文件本体是否脱敏另行决策；
+4. **验收**：用含真实群友昵称与 QQ 号的词条出图，图中不得出现任何原始用户名；同一词条内替换前后指代一致。
+
+### 8.3 触发入口
+
+- 指令：`patchouli.card <id>` 显式出长图；`patchouli.show` / `patchouli.ask` 命中时可升级使用长图模板；
+- WebUI / `/k/:id` 页面可选挂载「导出长图」按钮，走同一管线。
 
 ---
 
