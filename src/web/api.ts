@@ -25,6 +25,9 @@ import { createEmptyTelemetrySnapshot } from '../telemetry/types';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
 import { renderTacticalDockComponent } from './tactical-dock';
+import { renderEntryLongImagePng } from '../plugin/card';
+import { maskPublicView } from '../wiki/mask';
+import { toPublicView } from '../wiki/public-view';
 export { renderLibraryHtml, renderTacticalDockComponent };
 
 type RouteHandler = (ctx: KoishiKoaContext) => Promise<void> | void;
@@ -804,6 +807,36 @@ export function registerWebUi(
 
     kCtx.type = 'application/json';
     kCtx.body = await buildEntryDetail(record);
+  });
+
+  // 3a2. 词条长图（管理面导出）。默认脱敏；宿主无 puppeteer 时 503 + 纯文本，绝不返回占位图。
+  router.get(`${cleanBase}/api/card/:id`, async (kCtx: KoishiKoaContext) => {
+    const id = typeof kCtx.params.id === 'string' ? kCtx.params.id.trim() : '';
+    if (id.length === 0) {
+      kCtx.status = 400;
+      kCtx.type = 'text/plain; charset=utf-8';
+      kCtx.body = '词条 id 不能为空';
+      return;
+    }
+    const record = await system.localStore.getEntry(id);
+    if (record === undefined) {
+      kCtx.status = 404;
+      kCtx.type = 'text/plain; charset=utf-8';
+      kCtx.body = `馆藏中没有《${id}》这篇记载`;
+      return;
+    }
+    const markdown = await system.wikiEngine.readEntry(id);
+    // 出图一律脱敏：与群里发图同一份投影，避免把真实昵称与号码带出群外。
+    const masked = maskPublicView(toPublicView(record, markdown));
+    const png = await renderEntryLongImagePng(ctx, masked, { masked: false });
+    if (png === null) {
+      kCtx.status = 503;
+      kCtx.type = 'text/plain; charset=utf-8';
+      kCtx.body = '未启用图片渲染：宿主缺少 puppeteer 服务';
+      return;
+    }
+    kCtx.type = 'image/png';
+    kCtx.body = png;
   });
 
   // 3b. API: 编辑词条（元数据可选字段 + 可选整篇正文），返回与 GET 详情完全一致的载荷

@@ -31,7 +31,6 @@ export * from './plugin/scribe';
 export * from './plugin/weekly-schedule';
 export * from './web/ui';
 export * from './web/api';
-export * from './web/public';
 export * from './web/media-proxy';
 export * from './web/tactical-dock';
 export * from './telemetry/ring-buffer';

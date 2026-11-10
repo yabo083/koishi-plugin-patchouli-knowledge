@@ -318,7 +318,7 @@ export async function renderWeeklyAlbumSummaryPng(
  * 渲染整篇词条的长图 HTML（暗色学术基调，零脚本、零外链资源）。
  *
  * 分节用发丝线而非卡片堆叠：标题区 → 摘要 → 主题综述 → 共识 → 分歧 →
- * 观点碰撞矩阵 → 原句引证 → 页脚品牌与 `/k/:id` 直链。
+ * 观点碰撞矩阵 → 原句引证 → 页脚品牌与词条 id。
  *
  * @param options.width  CSS 宽度，默认 720
  * @param options.masked 默认 `true`：出图前先脱敏；`false` 仅供内部排障
@@ -394,7 +394,7 @@ h1{font-size:29px;line-height:1.34;font-weight:650;letter-spacing:.01em;margin:1
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:15px}
 .tag{border:1px solid #24352d;border-radius:2px;padding:2px 8px;font-size:10px;letter-spacing:.06em;color:#8fa79b}
 .sec{margin-top:24px;padding-top:24px;border-top:1px solid #1b2922}
-.sec>h2{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:9px;font-weight:500;letter-spacing:.28em;text-transform:uppercase;color:#0fa36b;margin-bottom:12px}
+.sec>h2{font-family:ui-monospace,"Cascadia Mono",monospace;font-size:10px;font-weight:600;letter-spacing:.26em;text-transform:uppercase;color:#3ddc9a;margin-bottom:12px}
 .sec>p{font-size:13px;line-height:1.85;color:#cad8d0;white-space:pre-line}
 .list{list-style:none}
 .list li{position:relative;padding-left:16px;margin-bottom:8px;font-size:12.5px;line-height:1.75;color:#cad8d0}
@@ -428,7 +428,7 @@ ${section('共识', list(source.consensus))}
 ${section('分歧', list(source.divergence))}
 ${section('观点碰撞矩阵', matrix)}
 ${section('原句引证', quotes)}
-<footer class="foot"><span>patchouli-knowledge</span><span>/k/${escapeHtml(source.id)}</span></footer>
+<footer class="foot"><span>patchouli-knowledge</span><span>${escapeHtml(source.id)}</span></footer>
 </main>
 </body>
 </html>`;

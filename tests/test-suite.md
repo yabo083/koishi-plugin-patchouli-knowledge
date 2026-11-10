@@ -185,7 +185,7 @@
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
 | **API-TOPICS-01** | 手动主题校准入口 | 缺省按白名单群扇出、`force` 透传、逐群返回 `createdTopicIds/updatedTopicIds/assignedEntryIds`；指定 `channelId` 只跑该群 | `registerWebUi` 路由 + `runTopics` 调用记录 |
-| **WEB-PUBLIC-01..04** | 路由顺序与状态码 | `api/*` 先于 `/:id`；非法 id 400、缺失 404、`superseded` 过滤；`id=api` 404 | `registerPublicRoutes` |
+| **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页脚只带词条 id 且不再出现 `/k/` | `registerWebUi` 模拟 Router + 假 page |
 | **ASK-01..12** | 检索前置 / 选择态 / 频控 | 0 条 miss；1 条 hit；多条 choices；仅持态者纯数字消费；TTL 过期与越界 miss；3 秒 / 8 次每分钟；`superseded` 不参与 | `AskService` |
 | **CARD-01..06** | 卡片渲染 | 自包含 720px HTML、文本转义、无脚本；无 puppeteer 返回 `null`；2x jpeg、超限 clip、页面必关 | `renderEntryCardHtml/Png` |
 | **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；服务缺失频道降级 bot、相册结构化失败；服务异常结构化返回；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |

@@ -562,10 +562,10 @@ function describePotentialBurst(info: PotentialBurstInfo, options: TriggerOption
   );
 }
 
-/** 书记员入口的触发依据文案（hint 为空时不追加冒号分隔）。 */
-function manualReason(prefix: string, topicHint?: string): string {
-  return topicHint !== undefined && topicHint.length > 0 ? `${prefix}：${topicHint}` : prefix;
-}
+/** 书记员入口的触发依据文案（无 hint：命令面只保留 logon/logoff）。 */
+export const MANUAL_REASON_START = '自动书记开始';
+/** 进程重启后从 scribe 记录恢复会话时的触发依据文案。 */
+export const MANUAL_REASON_RESTORE = '自动书记恢复';
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
@@ -1016,12 +1016,12 @@ export class BurstQuiescenceDetector {
   }
 
   /**
-   * 开启主动书记员模式（`rec on [hint]`）。
+   * 开启自动书记（`patchouli.logon`）。
    *
    * 幂等：已开启时只重算度量，绝不重复清空缓冲或重置起点。
    * 相位强制 `BURSTING` 但**不清空**已累积缓冲；基线学习冻结、定时器清空、`lastSettledTime` 不动。
    */
-  startManualSession(channelId: string, topicHint?: string): CadenceMetrics {
+  startManualSession(channelId: string): CadenceMetrics {
     const state = this.ensureState(channelId);
     const now = this.logicalNow(state);
     if (!state.manualRecording) {
@@ -1033,7 +1033,7 @@ export class BurstQuiescenceDetector {
         state.sessionStartTime = Math.max(state.lastMessageTime, now);
         state.sessionLastMessageTime = state.sessionStartTime;
       }
-      state.triggerReason = manualReason('主动书记员模式开启', topicHint);
+      state.triggerReason = MANUAL_REASON_START;
       this.baseline.setLearning(channelId, false);
       this.clearTimer(channelId);
     }
@@ -1055,11 +1055,10 @@ export class BurstQuiescenceDetector {
   restoreManualSession(
     channelId: string,
     messages: readonly ChatMessage[],
-    topicHint?: string,
     deliveredUpTo?: number,
   ): CadenceMetrics {
     if (messages.length === 0) {
-      return this.startManualSession(channelId, topicHint);
+      return this.startManualSession(channelId);
     }
     const state = this.ensureState(channelId);
     const now = this.logicalNow(state);
@@ -1081,7 +1080,7 @@ export class BurstQuiescenceDetector {
     state.coolingSince = null;
     state.quiescenceDeadline = null;
     state.quiescenceFactor = 1;
-    state.triggerReason = manualReason('主动书记员模式恢复', topicHint);
+    state.triggerReason = MANUAL_REASON_RESTORE;
     this.baseline.setLearning(channelId, false);
     this.clearTimer(channelId);
 

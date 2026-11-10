@@ -299,7 +299,7 @@ test('SCRIBE-STORE-07: 节奏快照磁盘往返保留 thetaMin / rhoMin / trigge
   await fs.rm(TEST_ROOT, { recursive: true, force: true });
 });
 
-test('SCRIBE-STORE-08: 已交付水位随消息行落盘，话题提示同存，删除时一并清理', async () => {
+test('SCRIBE-STORE-08: 已交付水位随消息行落盘、只进不退，删除时一并清理', async () => {
   await fs.rm(TEST_ROOT, { recursive: true, force: true });
   const dir = path.join(TEST_ROOT, 'store-08', 'scribe');
   const store = makeStore(dir);
@@ -312,12 +312,7 @@ test('SCRIBE-STORE-08: 已交付水位随消息行落盘，话题提示同存，
   const meta = JSON.parse(await fs.readFile(metaPath, 'utf8'));
   assert.equal(meta.deliveredUpTo, watermark, 'meta 必须记下已交付水位');
   assert.equal(typeof meta.updatedAt, 'number', 'meta 必须带落盘时刻，便于排障');
-  assert.equal(meta.topicHint, undefined, '未给话题提示时不写该键');
-
-  await store.noteTopicHint(channelId, '  跑团记录  ');
-  const withHint = JSON.parse(await fs.readFile(metaPath, 'utf8'));
-  assert.equal(withHint.topicHint, '跑团记录', '话题提示去空白后落盘');
-  assert.equal(withHint.deliveredUpTo, watermark, '登记话题提示不得回退水位');
+  assert.deepEqual(Object.keys(meta).sort(), ['deliveredUpTo', 'updatedAt'], 'meta 只有水位与落盘时刻');
 
   // 水位单调：更旧的水位绝不覆盖磁盘上的新值。
   await store.append(makeMessage(1, channelId), SCRIBE_MESSAGE_MAX_CHARS, 1);
@@ -346,7 +341,6 @@ test('SCRIBE-STORE-09: 恢复只装载未交付部分，水位写回 lastSettled
     const watermark = index < 120 ? 0 : deliveredUpTo;
     await store.append(makeMessage(index, channelId), SCRIBE_MESSAGE_MAX_CHARS, watermark);
   }
-  await store.noteTopicHint(channelId, '跑团记录');
   assert.equal((await readLines(scribeFilePath(dir, channelId))).length, 125, '录制文件保留全部行');
 
   const delivered = [];
@@ -364,7 +358,7 @@ test('SCRIBE-STORE-09: 恢复只装载未交付部分，水位写回 lastSettled
     '已切片的 120 条绝不能再进缓冲',
   );
   assert.equal(state.lastSettledTime, deliveredUpTo, '水位必须写回 lastSettledTime');
-  assert.match(state.triggerReason, /跑团记录/u, '话题提示随 meta 恢复');
+  assert.match(state.triggerReason, /自动书记恢复/u, '触发依据标明是重启恢复');
 
   // 结束录制只交付这 5 条：已交付的前 120 条不会被再交一次。
   detector.stopManualSession(channelId);
@@ -387,7 +381,7 @@ test('SCRIBE-STORE-09: 恢复只装载未交付部分，水位写回 lastSettled
   await fs.rm(TEST_ROOT, { recursive: true, force: true });
 });
 
-test('SCRIBE-STORE-10: rec on 范围校验——插件停用 / 非白名单群明确拒绝', () => {
+test('SCRIBE-STORE-10: logon 范围校验——插件停用 / 非白名单群明确拒绝', () => {
   assert.equal(scribeScopeRefusal({ enabled: true, channels: [] }, 'group-1'), undefined, '白名单为空即监听全部群');
   assert.equal(scribeScopeRefusal({ channels: [] }, 'group-1'), undefined, '缺省 enabled 视为启用');
   assert.equal(scribeScopeRefusal({ enabled: true, channels: ['group-1'] }, 'group-1'), undefined);

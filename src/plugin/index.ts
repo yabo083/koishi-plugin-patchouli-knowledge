@@ -43,7 +43,7 @@ import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } fr
 import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
 import { AskService, type AskOutcome } from './ask';
-import { renderEntryCardPng, renderEntryLongImagePng, renderWeeklyAlbumSummaryPng } from './card';
+import { renderEntryCardPng, renderWeeklyAlbumSummaryPng } from './card';
 import { deliverCardPng, deliverElements } from './delivery';
 import { toPublicView } from '../wiki/public-view';
 import { maskPublicView } from '../wiki/mask';
@@ -80,7 +80,6 @@ import { saveDiscardDump } from '../wiki/discard-dump';
 import type { DiscardVerdict } from '../wiki/discard-dump';
 import { ScribeStore, isScribeAdmin, restoreScribeSessions, scribeScopeRefusal } from './scribe';
 import { registerWebUi, renderTacticalDockComponent } from '../web/api';
-import { registerPublicRoutes } from '../web/public';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
 import { JudgeClient } from '../judge/client';
@@ -438,8 +437,9 @@ export const Config: Schema<PluginOptions> = Schema.object({
   channels: Schema.array(Schema.string()).default(['854365377', '966138163']).description('群聊白名单，留空监听全部群'),
   adminUsers: Schema.array(Schema.string())
     .default([])
-    .description('主动书记员（patchouli.rec）的管理员白名单；留空表示无人可用')
-    .hidden(),
+    .description(
+      '自动书记（patchouli.logon / .logoff）的管理员 QQ 号白名单；留空表示无人可用（fail closed）',
+    ),
   notifyOnSummarized: Schema.boolean().default(false).description('【绝对静默原则】沉淀完成后是否在群内轻提示（内部常量 false）').hidden(),
   topics: Schema.object({
     enabled: Schema.boolean().default(true).description('是否启用每日「主题校准」作业（把新词条归入长期主题）'),
@@ -1553,17 +1553,10 @@ export function apply(ctx: Context, config: PluginOptions): void {
     deliveryCtx.on('dispose', stop);
   });
 
-  // 挂载「不动的大图书馆」WebUI 词条阅读页与管理 API
+  // 挂载「不动的大图书馆」WebUI 词条阅读页与管理 API（公开只读面 `/k` 已下线，只留 `/patchouli/api`）
   const tryRegisterWeb = () => {
     try {
       registerWebUi(ctx, system, '/patchouli');
-      // 公开只读面（`/k`）：词条 JSON、长图导出与阅读页，零枚举入口。
-      registerPublicRoutes(ctx, {
-        localStore: system.localStore,
-        readMarkdown: (id) => system.wikiEngine.readEntry(id),
-        puppeteer: 'puppeteer' in ctx ? ctx.puppeteer : undefined,
-        logger,
-      });
     } catch (err: unknown) {
       logger.warn(`[Patchouli] 挂载 WebUI 路由异常: ${String(err)}`);
     }
@@ -1676,7 +1669,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
         `[WEB] 词条阅读端点：/patchouli\n` +
         `可用指令：\n` +
         `- patchouli.status: 查看当前群实时速率与基线状态\n` +
-        `- patchouli.rec on|off: 主动书记员（管理员限定）\n`
+        `- patchouli.logon / .logoff: 自动书记开始 / 结束（管理员限定）\n`
       );
     });
 
@@ -1708,113 +1701,58 @@ export function apply(ctx: Context, config: PluginOptions): void {
   // `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`，进程重启由 ready 阶段恢复。
   // 权限只认白名单（`adminUsers`，默认空 = fail closed），不依赖 authority；
   // 回包只回到指令本身，绝不向群内广播（ADR-005）。
-  const runScribeCommand = async (
-    session: Session | undefined,
-    action: string | undefined,
-    hint: string | undefined,
-  ): Promise<string> => {
+  const startScribe = async (session: Session | undefined): Promise<string> => {
     // 私聊一律拒绝：消息监听只覆盖群聊（`channelScope` 直接过滤 `isDirect`），
     // 在私聊里开启录制必然空转。
     if (!session?.channelId) return '请在群聊中使用此指令。';
-    if (session.isDirect) return '主动书记员仅在群聊中可用：请在目标群里发送 patchouli.rec on。';
+    if (session.isDirect) return '自动书记仅在群聊中可用。';
     if (!isScribeAdmin(config, session.userId)) {
       return '馆藏记录权限仅限登记在册的管理者。';
     }
     const channelId = session.channelId;
-    const mode = (action ?? '').trim().toLowerCase();
-    const topicHint = hint?.trim() ?? '';
-
-    if (mode === 'on') {
-      // 范围校验先于副作用：插件停用 / 群不在白名单时消息根本到不了本插件，
-      // 开启只会空转——必须明确拒绝并说明原因，而不是回复「已开启」。
-      const refusal = scribeScopeRefusal(config, channelId);
-      if (refusal !== undefined) return refusal;
-      if (system.detector.isManualRecording(channelId)) {
-        return `[PATCHOULI] 主动书记员已在录制中（群 ${channelId}）：当前缓冲 ${system.detector.getStatus(channelId).bufferedCount} 条。`;
-      }
-      // 话题提示随 meta 落盘：重启恢复时原样交回触发器（不落盘等于重启即丢提示）。
-      await system.scribe.noteTopicHint(channelId, topicHint === '' ? undefined : topicHint);
-      const before = system.detector.getStatus(channelId);
-      const metrics = system.detector.startManualSession(channelId, topicHint === '' ? undefined : topicHint);
-      const forced = before.phase === 'BURSTING' ? '' : `，已从 ${before.phase} 强制进入 BURSTING`;
-      return `[PATCHOULI] 主动书记员已开启（群 ${channelId}）：当前缓冲 ${metrics.bufferedCount} 条${forced}。发送 patchouli.rec off 结束并交付。`;
+    // 范围校验先于副作用：插件停用 / 群不在白名单时消息根本到不了本插件，
+    // 开启只会空转——必须明确拒绝并说明原因，而不是回复「已开始」。
+    const refusal = scribeScopeRefusal(config, channelId);
+    if (refusal !== undefined) return refusal;
+    if (system.detector.isManualRecording(channelId)) {
+      const buffered = system.detector.getStatus(channelId).bufferedCount;
+      return `[PATCHOULI] 自动书记开始（群 ${channelId}）：已在记录中，当前缓冲 ${buffered} 条。`;
     }
+    const before = system.detector.getStatus(channelId);
+    const metrics = system.detector.startManualSession(channelId);
+    const forced = before.phase === 'BURSTING' ? '' : `，已从 ${before.phase} 强制进入 BURSTING`;
+    return `[PATCHOULI] 自动书记开始（群 ${channelId}）：当前缓冲 ${metrics.bufferedCount} 条${forced}。`;
+  };
 
-    if (mode === 'off') {
-      const wasRecording = system.detector.isManualRecording(channelId);
-      const before = system.detector.getStatus(channelId);
-      // `stopManualSession` 经 `onManualSessionEnd('stop')` 回调清档；这里再显式删一次，
-      // 覆盖「未在录制但磁盘上仍有残留」的边角（`remove` 幂等，重复调用无副作用）。
-      system.detector.stopManualSession(channelId);
-      await system.scribe.remove(channelId);
-      if (!wasRecording) return `[PATCHOULI] 主动书记员当前未在录制（群 ${channelId}）。`;
-      if (before.bufferedCount < MANUAL_SESSION_MIN_MESSAGES) {
-        return `[PATCHOULI] 主动书记员已结束（群 ${channelId}）：不足 ${MANUAL_SESSION_MIN_MESSAGES} 条，已丢弃。`;
-      }
-      return `[PATCHOULI] 主动书记员已结束（群 ${channelId}）：已交付 ${before.bufferedCount} 条消息给沉淀流程。`;
+  const stopScribe = async (session: Session | undefined): Promise<string> => {
+    if (!session?.channelId) return '请在群聊中使用此指令。';
+    if (session.isDirect) return '自动书记仅在群聊中可用。';
+    if (!isScribeAdmin(config, session.userId)) {
+      return '馆藏记录权限仅限登记在册的管理者。';
     }
-
-    return '用法：patchouli.rec on [话题提示] / patchouli.rec off';
+    const channelId = session.channelId;
+    const wasRecording = system.detector.isManualRecording(channelId);
+    const before = system.detector.getStatus(channelId);
+    // `stopManualSession` 经 `onManualSessionEnd('stop')` 回调清档；这里再显式删一次，
+    // 覆盖「未在录制但磁盘上仍有残留」的边角（`remove` 幂等，重复调用无副作用）。
+    system.detector.stopManualSession(channelId);
+    await system.scribe.remove(channelId);
+    if (!wasRecording) return `[PATCHOULI] 自动书记结束（群 ${channelId}）：当前未在记录。`;
+    if (before.bufferedCount < MANUAL_SESSION_MIN_MESSAGES) {
+      return `[PATCHOULI] 自动书记结束（群 ${channelId}）：不足 ${MANUAL_SESSION_MIN_MESSAGES} 条，已丢弃。`;
+    }
+    return `[PATCHOULI] 自动书记结束（群 ${channelId}）：已交付 ${before.bufferedCount} 条消息给沉淀流程。`;
   };
 
   cmd
-    .subcommand('.rec [action:string] [hint:text]', '主动书记员：on 开始录制本群讨论 / off 结束并交付')
-    .usage('on 期间每条消息追加到 <wikiDir>/.patchouli/scribe/，进程重启自动恢复；off 结束并交付沉淀。')
-    .action(async ({ session }, action?: string, hint?: string) => runScribeCommand(session, action, hint));
+    .subcommand('.logon', '自动书记：开始记录本群讨论（管理员）')
+    .usage('记录期间每条消息追加到 <wikiDir>/.patchouli/scribe/，进程重启自动恢复；用 patchouli.logoff 结束并交付。')
+    .action(async ({ session }) => startScribe(session));
 
-  // 等价口令：不带 `patchouli.` 前缀，方便群内直接发。
-  ctx
-    .command('自动书记开启 [提示:text]', '主动书记员：开始录制本群讨论（等同 patchouli.rec on）')
-    .action(async ({ session }, hint?: string) => runScribeCommand(session, 'on', hint));
-  ctx
-    .command('自动书记结束', '主动书记员：结束录制并交付（等同 patchouli.rec off）')
-    .action(async ({ session }) => runScribeCommand(session, 'off', undefined));
-
-  // 显式出长图：长图 → 720 短卡 → 文本 + 公开直链，三级降级；绝不发占位图。
   cmd
-    .subcommand('.card <id:string>', '把一篇词条排成整篇长图')
-    .usage('id 为词条标识（形如 2026-11-10-topic-1234abcd），可在 /patchouli 阅读器中查到。')
-    .action(async ({ session }, id?: string) => {
-      const entryId = (id ?? '').trim();
-      if (entryId === '') {
-        return '用法：patchouli.card <词条 id>，例如 patchouli.card 2026-11-10-topic-1234abcd';
-      }
-      if (!/^[A-Za-z0-9._-]{1,120}$/u.test(entryId)) {
-        return '词条 id 不合法：只允许字母、数字、点、下划线、连字符。';
-      }
-      const record = await system.localStore.getEntry(entryId);
-      if (record === undefined || record.status === 'superseded') {
-        return `馆藏中没有《${entryId}》这篇记载。`;
-      }
-      const view = toPublicView(record, await system.wikiEngine.readEntry(entryId));
-      // 出图前一次性脱敏：长图与短卡都只拿这一份视图，绝不让任何一条降级路径
-      // 把真实昵称 / 号码发进群（长图自带脱敏，这里置 masked:false 以免二次映射）。
-      const masked = maskPublicView(view);
-      const textFallback = `[PATCHOULI] 《${masked.title}》(${masked.date})\n${masked.summary}\n/k/${masked.id}`;
-      if (session?.channelId === undefined) return textFallback;
-      const channelId = `${session.platform || 'onebot'}:${session.channelId}`;
-
-      // 投递层优先，bot 直发兜底；两条路都失败才继续降级。
-      const sendPng = async (png: Buffer): Promise<boolean> => {
-        const outcome = await deliverCardPng(ctx, { kind: 'channel', channelId }, png);
-        if (outcome.ok && outcome.skipped === undefined) return true;
-        try {
-          await session.send(h.image(png, 'image/png'));
-          return true;
-        } catch (err: unknown) {
-          logger.warn(`[Patchouli] 词条图片发送失败 ${entryId}: ${String(err)}`);
-          return false;
-        }
-      };
-
-      const longPng = await renderEntryLongImagePng(ctx, masked, { masked: false });
-      if (longPng !== null && (await sendPng(longPng))) return;
-
-      const cardPng = await renderEntryCardPng(ctx, masked, { maxHeight: config.query.cardMaxHeight });
-      if (cardPng !== null && (await sendPng(cardPng))) return;
-
-      return textFallback;
-    });
+    .subcommand('.logoff', '自动书记：结束记录并交付沉淀（管理员）')
+    .usage('结束本群的自动书记，把缓冲消息交给沉淀流程；不足 2 条则丢弃。')
+    .action(async ({ session }) => stopScribe(session));
 }
 export const schema = Config;
 

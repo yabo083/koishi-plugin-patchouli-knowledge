@@ -59,16 +59,14 @@ export interface ScribeRestoreResult {
 }
 
 /**
- * 与消息行并排的会话元数据：已交付水位 + 话题提示。
+ * 与消息行并排的会话元数据：已交付水位。
  *
- * 只有真的产生过交付（软切片 / 边界切分）或显式给出话题提示时才会落盘；
- * `deliveredUpTo = 0` 且无 `topicHint` 的缺省状态不写文件（缺省即 0）。
+ * 只有真的产生过交付（软切片 / 边界切分）时才会落盘；`deliveredUpTo = 0`
+ * 的缺省状态不写文件（缺省即 0）。
  */
 export interface ScribeMeta {
   /** 已交付的最后一条消息时间戳（`detector.lastSettledTime`）；0 表示尚无交付。 */
   deliveredUpTo: number;
-  /** `rec on` 时给出的话题提示，恢复时原样交回触发器。 */
-  topicHint?: string;
   /** 落盘时刻（epoch 毫秒），仅供排障。 */
   updatedAt: number;
 }
@@ -158,9 +156,7 @@ export class ScribeStore {
    * 每群最后一次真正落盘的元数据内容。水位只在交付时前进，
    * 因而绝大多数消息不需要重写 meta（省掉一半 syscall），但不能省第一次写入。
    */
-  private readonly persistedMeta = new Map<string, { deliveredUpTo: number; topicHint?: string }>();
-  /** 每群当前生效的话题提示（`rec on` 时登记，随 meta 落盘）。 */
-  private readonly topicHints = new Map<string, string>();
+  private readonly persistedMeta = new Map<string, { deliveredUpTo: number }>();
   private queue: Promise<void> = Promise.resolve();
 
   constructor(options: ScribeStoreOptions) {
@@ -213,29 +209,13 @@ export class ScribeStore {
   }
 
   /**
-   * 登记话题提示（`rec on` 时调用）：随下一条消息的 meta 落盘，重启后交回触发器。
-   *
-   * 空提示等价于「没有提示」（删除既有登记）。
-   */
-  noteTopicHint(channelId: string, topicHint: string | undefined): Promise<void> {
-    const hint = topicHint !== undefined && topicHint.trim() !== '' ? topicHint.trim() : undefined;
-    if (hint === undefined) this.topicHints.delete(channelId);
-    else this.topicHints.set(channelId, hint);
-    const watermark = this.persistedMeta.get(channelId)?.deliveredUpTo ?? 0;
-    return this.serialize(async () => {
-      await this.persistMeta(channelId, watermark);
-    });
-  }
-
-  /**
-   * 删除某群的记录文件与元数据（`rec off` 成功、熔断结算后调用）。
+   * 删除某群的记录文件与元数据（`logoff` 成功、熔断结算后调用）。
    *
    * 幂等：记录文件不存在返回 `false`，不抛错；其它删除失败只告警。
    */
   remove(channelId: string): Promise<boolean> {
     this.recordedChannels.delete(channelId);
     this.persistedMeta.delete(channelId);
-    this.topicHints.delete(channelId);
     const path = this.pathFor(channelId);
     const metaPath = this.metaPathFor(channelId);
     return this.serialize(async () => {
@@ -259,26 +239,24 @@ export class ScribeStore {
   }
 
   /**
-   * 写 meta：内容与上次落盘一致则跳过，缺省状态（水位 0 且无提示）不落文件。
+   * 写 meta：内容与上次落盘一致则跳过，缺省状态（水位 0）不落文件。
    * 水位单调：内存里更旧的值绝不会覆盖磁盘上的新值。
    */
   private async persistMeta(channelId: string, deliveredUpTo: number): Promise<void> {
     const previous = this.persistedMeta.get(channelId);
     const requested = Number.isFinite(deliveredUpTo) ? Math.max(0, deliveredUpTo) : 0;
     const watermark = Math.max(previous?.deliveredUpTo ?? 0, requested);
-    const topicHint = this.topicHints.get(channelId);
-    if (previous !== undefined && previous.deliveredUpTo === watermark && previous.topicHint === topicHint) {
+    if (previous !== undefined && previous.deliveredUpTo === watermark) {
       return;
     }
-    if (previous === undefined && watermark === 0 && topicHint === undefined) {
+    if (previous === undefined && watermark === 0) {
       return;
     }
     const meta: ScribeMeta = { deliveredUpTo: watermark, updatedAt: Date.now() };
-    if (topicHint !== undefined) meta.topicHint = topicHint;
     try {
       await fs.mkdir(this.dir, { recursive: true });
       await fs.writeFile(this.metaPathFor(channelId), `${JSON.stringify(meta)}\n`, 'utf8');
-      this.persistedMeta.set(channelId, { deliveredUpTo: watermark, topicHint });
+      this.persistedMeta.set(channelId, { deliveredUpTo: watermark });
     } catch (error) {
       this.logger?.warn(`[Patchouli] 主动书记员水位写入失败（群 ${channelId}）: ${describeError(error)}`);
     }
@@ -296,7 +274,7 @@ export class ScribeStore {
  *
  *  - 先按 `<channelId>.meta.json` 的 `deliveredUpTo` 过滤掉**已交付**的行（软切片 / 边界切分
  *    交付过的消息仍留在 jsonl 里），只装载未交付部分；
- *  - 未交付 `>= 2` 条：`detector.restoreManualSession(channelId, pending, topicHint, deliveredUpTo)`，
+ *  - 未交付 `>= 2` 条：`detector.restoreManualSession(channelId, pending, deliveredUpTo)`，
  *    不改写文件；
  *  - 未交付不足 2 条（含完全交付、空文件）：删 jsonl 与 meta——已交付的记录没有恢复价值，
  *    留着只会让每次启动都重复扫描；这与「不足 2 条视为残留」的既有口径一致；
@@ -342,7 +320,7 @@ export async function restoreScribeSessions(options: ScribeRestoreOptions): Prom
     }
 
     const channelId = pending[0].channelId;
-    options.detector.restoreManualSession(channelId, pending, meta?.topicHint, deliveredUpTo);
+    options.detector.restoreManualSession(channelId, pending, deliveredUpTo);
     options.logger?.info(`[Patchouli] 已恢复主动书记员会话: 群 ${channelId}，${pending.length} 条消息`);
     result.restored.push({ channelId, count: pending.length });
   }
@@ -383,7 +361,6 @@ async function readScribeMeta(path: string, logger?: ScribeLogger): Promise<Scri
       deliveredUpTo,
       updatedAt: typeof rawUpdatedAt === 'number' && Number.isFinite(rawUpdatedAt) ? rawUpdatedAt : 0,
     };
-    if (typeof record.topicHint === 'string' && record.topicHint !== '') meta.topicHint = record.topicHint;
     return meta;
   } catch (error) {
     logger?.warn(`[Patchouli] 主动书记员水位文件损坏，按「尚未交付」处理: ${path}（${describeError(error)}）`);

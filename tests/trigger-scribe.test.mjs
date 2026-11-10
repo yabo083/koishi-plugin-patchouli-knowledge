@@ -102,10 +102,10 @@ const LONG = [
 test('SCRIBE-01: 主动书记员启停——10 分钟静默不自动平息，结束时立即交付全部消息', () => {
   const harness = createHarness({ minDiscussionMessages: 12 });
   try {
-    const started = harness.detector.startManualSession(CHANNEL, '跑团记录');
+    const started = harness.detector.startManualSession(CHANNEL);
     assert.ok(harness.detector.isManualRecording(CHANNEL), '开启后必须置位 manualRecording');
     assert.equal(started.phase, 'BURSTING', 'IDLE 下开启必须立即切入 BURSTING');
-    assert.match(harness.detector.getState(CHANNEL).triggerReason, /主动书记员模式开启/u);
+    assert.match(harness.detector.getState(CHANNEL).triggerReason, /自动书记开始/u);
 
     for (let index = 0; index < 4; index += 1) {
       harness.say(index, LONG[index], index === 0 ? 0 : 10 * 60_000);

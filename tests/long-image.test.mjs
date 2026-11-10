@@ -45,7 +45,7 @@ function createFakePage({ height = 6400, shot = Buffer.from('png-bytes'), failFu
   };
 }
 
-test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与 /k/ 直链，零脚本零外链', () => {
+test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与词条 id，零脚本零外链', () => {
   const view = makeView({
     debate: [
       {
@@ -61,7 +61,7 @@ test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与 /k/ 直链，�
 
   assert.ok(html.includes('<title>长图渲染与脱敏</title>'));
   assert.ok(html.includes('<h1>长图渲染与脱敏</h1>'));
-  assert.ok(html.includes('/k/2026-11-10-long'));
+  assert.ok(html.includes('2026-11-10-long'));
   assert.ok(html.includes('patchouli-knowledge'));
   assert.equal((html.match(/<script/gu) ?? []).length, 0, '长图不得包含脚本');
   assert.equal((html.match(/https?:/gu) ?? []).length, 0, '长图不得引用外链');

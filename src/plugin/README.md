@@ -39,10 +39,11 @@ sequenceDiagram
 | 指令 | 级别 | 参数 | 功能描述 |
 | :--- | :--- | :--- | :--- |
 | `patchouli.status` | 群友 | 无 | 查看当前群聊的实时瞬时速率、EWMA 常态基线、突发倍率、状态机阶段与 AIMD 三闸门 |
-| `patchouli.card` | 群友 | `<id:string>` | 把词条排成整篇长图（默认脱敏）；长图失败回落 720 短卡，再失败回落文本 + `/k/:id` |
-| `patchouli.rec` | 管理员（`adminUsers` 白名单） | `on [hint:text]` / `off` | 主动书记员模式启停：录制期相位锁定 `BURSTING`、消息落 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`、2h 静默熔断；别名 `自动书记开启` / `自动书记结束` |
+| `patchouli.logon` | 管理员（`adminUsers` 白名单） | 无 | 自动书记**开始**：录制期相位锁定 `BURSTING`、消息落 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`、2h 静默熔断。回包「自动书记开始」 |
+| `patchouli.logoff` | 管理员（`adminUsers` 白名单） | 无 | 自动书记**结束**：立即交付缓冲（不足 2 条丢弃）并删除录制文件。回包「自动书记结束」 |
 
-`adminUsers` 默认 `[]`（fail closed）；非白名单用户发 `rec` 只得到固定拒绝，不改变任何状态。
+命令面刻意只有这三个（出图走 HTTP：`GET <base>/api/card/:id`）。
+`adminUsers` 默认 `[]`（fail closed），可在控制台插件配置页直接填；非白名单用户发 `logon`/`logoff` 只得到固定拒绝，不改变任何状态。
 
 ## 2.1 投递与查询的服务边界
 
@@ -174,26 +175,23 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
   `[Patchouli] 群 <id> 讨论不足未沉淀：缓冲 N 条 < 下限 M 条（峰值 R/m）`；
   这是「本轮什么都没发生」的唯一解释来源，与插件故障严格可区分。
 
-### 3.5 公开只读面 `/k`（`src/web/public.ts`）
+### 3.5 公开面已下线；长图改走管理面 `/api/card/:id`
 
-零枚举、零写操作、零脚本。注册顺序固定为 `api/entries` → `card` → 裸 `/:id`（`api` / `card` 段命中时不回落查库）：
+`/k/*` 整条公开只读面（阅读页、`/k/api/entries/:id`、`/k/card/:id`）**已删除**——不做需要对外暴露的端点，避免额外运维面。
 
 | 路由 | 语义 |
 | :--- | :--- |
-| `GET <base>/k/api/entries/:id` | `PublicWikiView` JSON；非法 id 400、缺失 / `superseded` 404 |
-| `GET <base>/k/card/:id` | 整篇词条长图 PNG，**默认脱敏**（`?masked=false` 仅排障用）；无 `ctx.puppeteer` 时 503 + 纯文本，绝不出占位图 |
-| `GET <base>/k/:id` | 自包含阅读页（零 `<script>`、零外链、`noindex`），页脚带「导出长图」链接 |
+| `GET <base>/patchouli/api/card/:id` | 整篇词条长图 PNG，**默认脱敏**；非法 id 400、缺失 404、无 `ctx.puppeteer` 时 503 + 纯文本（绝不出占位图） |
 
-`PublicWikiView` 不含 `channelId` / `userId` / `participants` / `metadata` / 原始聊天；`superseded` 对外不存在。
-脱敏边界：**出图**一律过 `src/wiki/mask.ts`；HTML 阅读页保留发言人昵称（沿用 `PublicWikiView` 契约，
-群内自阅不构成对外披露）。
+脱敏边界：出图一律过 `src/wiki/mask.ts`（发言人名 / 引证署名 / 支持与质疑者 / `@提及` / 正文裸写昵称 / 5–12 位号码）。
+长图页脚只带词条 id，不再有 `/k` 直链。
 
-### 3.6 主动书记员存储（`src/plugin/scribe.ts`）
+### 3.6 自动书记存储（`src/plugin/scribe.ts`）
 
 - 路径 `<wikiDir>/.patchouli/scribe/<channelId>.jsonl`，**只追加**，每行 `{id, channelId, userId, userName, content, timestamp}`（无 `raw`，`content` 按码点截到 2000）。
 - 写入点：`onIncomingMessage` 在 `detector.onMessage` **之后**，仅当 `detector.isManualRecording(channelId)`；串行写队列，IO 异常只告警。
 - 启动恢复：扫描目录 → `≥2` 条 `detector.restoreManualSession(...)`；不足 2 条的脏文件删除；解析失败的文件**保留**且不恢复（绝不丢数据）。恢复完成后才注册消息监听。
-- 删除：`rec off`、2h 熔断（`onManualSessionEnd` 回调）后删除文件与水位元数据。
+- 删除：`patchouli.logoff`、2h 熔断（`onManualSessionEnd` 回调）后删除文件与水位元数据。
 - 权限：`adminUsers` 白名单，空 = fail closed；非白名单 / 私聊 / 未开启监听 / 不在群白名单一律拒绝开启。
 
 ---
