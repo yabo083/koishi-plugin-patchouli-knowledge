@@ -14,7 +14,7 @@ import {
   writeAlbumCache,
 } from '../lib/index.js';
 
-const ALBUM_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/albums-test');
+const ALBUM_WIKI_DIR = path.resolve('tmp/albums-test');
 
 /** 一台假 OneBot：`groups` 决定它能看到哪些群，`albums` 是群号 → 分页响应序列。 */
 function fakeBot({ groups = [], albums = {}, supportsGroupList = true } = {}) {

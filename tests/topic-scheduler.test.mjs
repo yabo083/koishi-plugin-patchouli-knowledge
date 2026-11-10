@@ -5,7 +5,7 @@ import * as nodePath from 'node:path';
 
 import { TopicScheduler, localDayKey } from '../lib/plugin/topic-scheduler.js';
 
-const TEST_DIR = nodePath.resolve('projects/patchouli-knowledge/tmp/test-topic-scheduler');
+const TEST_DIR = nodePath.resolve('tmp/test-topic-scheduler');
 const STATE_PATH = nodePath.join(TEST_DIR, 'topics-state.json');
 
 const CONFIG = {

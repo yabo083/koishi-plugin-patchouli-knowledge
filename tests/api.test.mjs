@@ -19,7 +19,7 @@ import {
   WikiEngine,
 } from '../lib/index.js';
 
-const TEST_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-api-wiki');
+const TEST_WIKI_DIR = path.resolve('tmp/test-api-wiki');
 
 test('API-ENTRY-01: 词条详情接口回传 participants 与反驳方发言人', async () => {
   await fs.rm(TEST_WIKI_DIR, { recursive: true, force: true });
@@ -189,7 +189,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
 
 
 /** 提示词测试用的知识库根目录：自定义提示词必须真实落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`。 */
-const PROMPT_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-prompt-wiki');
+const PROMPT_WIKI_DIR = path.resolve('tmp/test-prompt-wiki');
 const PROMPT_FILE = path.join(PROMPT_WIKI_DIR, '.patchouli', 'custom-prompt.txt');
 const TOPIC_PROMPT_FILE = path.join(PROMPT_WIKI_DIR, '.patchouli', 'custom-topic-prompt.txt');
 

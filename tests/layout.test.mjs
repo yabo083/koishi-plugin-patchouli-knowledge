@@ -11,7 +11,7 @@ import {
   resolveWikiLayout,
 } from '../lib/index.js';
 
-const TEST_BASE_DIR = path.resolve('projects/patchouli-knowledge/tmp/base-instance');
+const TEST_BASE_DIR = path.resolve('tmp/base-instance');
 
 test('LAYOUT-01: wikiDir 未配置时默认锚定 baseDir/data/llmwiki', () => {
   assert.equal(DEFAULT_WIKI_SUBDIR, 'data/llmwiki');
@@ -26,7 +26,7 @@ test('LAYOUT-02: 相对路径基于 baseDir 锚定，绝对路径原样使用', 
   assert.equal(resolveWikiDir('./wiki-store', TEST_BASE_DIR), path.join(TEST_BASE_DIR, 'wiki-store'));
   assert.equal(resolveWikiDir('../shared/llmwiki', TEST_BASE_DIR), path.resolve(TEST_BASE_DIR, '../shared/llmwiki'));
 
-  const absolute = path.resolve('projects/patchouli-knowledge/tmp/absolute-llmwiki');
+  const absolute = path.resolve('tmp/absolute-llmwiki');
   assert.equal(resolveWikiDir(absolute, TEST_BASE_DIR), absolute, '绝对路径不得被 baseDir 二次拼接');
 });
 
@@ -40,7 +40,7 @@ test('LAYOUT-03: Config 的 storage.wikiDir 默认即 data/llmwiki（相对 base
 });
 
 test('LAYOUT-04: ensureWikiLayout 建全 raw/sessions、wiki/debates、.patchouli 三段骨架', async () => {
-  const root = path.resolve('projects/patchouli-knowledge/tmp/layout-skeleton');
+  const root = path.resolve('tmp/layout-skeleton');
   await fs.rm(root, { recursive: true, force: true });
 
   const layout = await ensureWikiLayout(root);

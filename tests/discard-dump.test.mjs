@@ -16,7 +16,7 @@ import {
   saveDiscardDump,
 } from '../lib/index.js';
 
-const TMP_ROOT = path.resolve('projects/patchouli-knowledge/tmp/discard-dump');
+const TMP_ROOT = path.resolve('tmp/discard-dump');
 
 const quietLogger = { info: () => {}, warn: () => {}, error: () => {} };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

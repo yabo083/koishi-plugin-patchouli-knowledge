@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { MediaPool } from '../lib/media/pool.js';
 
-const ROOT = path.resolve('projects/patchouli-knowledge/tmp/media-pool-test');
+const ROOT = path.resolve('tmp/media-pool-test');
 
 /** 每个用例一个干净的素材根目录。 */
 async function freshDir(name) {

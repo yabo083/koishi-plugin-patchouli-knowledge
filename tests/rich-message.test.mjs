@@ -20,7 +20,7 @@ import {
   textFallbackElements,
 } from '../lib/index.js';
 
-const TMP_ROOT = path.resolve('projects/patchouli-knowledge/tmp');
+const TMP_ROOT = path.resolve('tmp');
 const quietLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
 function makeSystem(wikiDir, channels = ['group-a']) {

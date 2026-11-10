@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { CardSequence } from '../lib/media/card-sequence.js';
 
-const ROOT = path.resolve('projects/patchouli-knowledge/tmp/card-seq-test');
+const ROOT = path.resolve('tmp/card-seq-test');
 
 async function freshFile(name) {
   const dir = path.join(ROOT, name);

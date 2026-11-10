@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 import { WikiEngine, LocalStore } from '../lib/index.js';
 
-const TEST_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/test-llmwiki');
+const TEST_WIKI_DIR = path.resolve('tmp/test-llmwiki');
 
 test('WIKI-01 & STORE-01: llmwiki 文件生成、索引单行维护与本地持久化检索', async () => {
   // 清理测试目录

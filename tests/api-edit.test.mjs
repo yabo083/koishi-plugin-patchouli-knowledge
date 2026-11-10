@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 import { registerWebUi } from '../lib/index.js';
 
-const TEST_ROOT = path.resolve('projects/patchouli-knowledge/tmp/test-api-edit');
+const TEST_ROOT = path.resolve('tmp/test-api-edit');
 const BASE = '/patchouli';
 const ENTRY_ID = '2026-10-25-entry-edit';
 

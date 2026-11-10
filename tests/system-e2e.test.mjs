@@ -15,7 +15,7 @@ function responsesPayload(text, tokens = 10) {
   };
 }
 
-const E2E_WIKI_DIR = path.resolve('projects/patchouli-knowledge/tmp/e2e-llmwiki');
+const E2E_WIKI_DIR = path.resolve('tmp/e2e-llmwiki');
 
 test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平息 -> 知识沉淀 -> llmwiki/存储 -> 参数自适应)', async () => {
   await fs.rm(E2E_WIKI_DIR, { recursive: true, force: true });
@@ -205,7 +205,7 @@ test('SYSTEM-E2E: 端到端完整链路 (消息流 -> 突发感应 -> 迟智平�
 });
 
 test('TRAFFIC-01: 5 秒墙钟桶统计被接受消息数、静默真实 0、60 点上限 (getTraffic)', async (t) => {
-  const trafficDir = path.resolve('projects/patchouli-knowledge/tmp/e2e-traffic');
+  const trafficDir = path.resolve('tmp/e2e-traffic');
   await fs.rm(trafficDir, { recursive: true, force: true });
   await fs.mkdir(trafficDir, { recursive: true });
 
@@ -341,7 +341,7 @@ test('TRAFFIC-01: 5 秒墙钟桶统计被接受消息数、静默真实 0、60 �
 });
 
 test('TRAFFIC-02: 未监测周期为缺失，首条消息才开启监测（无白名单）', async (t) => {
-  const openDir = path.resolve('projects/patchouli-knowledge/tmp/e2e-traffic-open');
+  const openDir = path.resolve('tmp/e2e-traffic-open');
   await fs.rm(openDir, { recursive: true, force: true });
   await fs.mkdir(openDir, { recursive: true });
 
@@ -404,7 +404,7 @@ test('TRAFFIC-02: 未监测周期为缺失，首条消息才开启监测（无�
 });
 
 test('TRAFFIC-03: 启动半桶边界 — 无消息不伪造 0，有消息保留真实计数', async (t) => {
-  const partialDir = path.resolve('projects/patchouli-knowledge/tmp/e2e-traffic-partial');
+  const partialDir = path.resolve('tmp/e2e-traffic-partial');
   await fs.rm(partialDir, { recursive: true, force: true });
   await fs.mkdir(partialDir, { recursive: true });
 
