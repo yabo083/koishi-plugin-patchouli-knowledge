@@ -313,10 +313,10 @@ export function renderEntryLongImageHtml(
   const mascotMarkup = options.mascot === false
     ? ''
     : `<div class="mascots" aria-hidden="true">` +
-      mascotLayer('bust', MASCOT_BUST, 880, 876, { cx: 419, cy: 420, r: 420 },
-        { blur: 30, hem: 0.84, coreMid: 0.65, coreOuter: 0.79, outerOp: 0.39, haloOp: 0.27 }) +
-      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 132, cy: 452, r: 269 },
-        { blur: 18.5, hem: 0.63, coreMid: 0.57, coreOuter: 0.83, outerOp: 0.2, haloOp: 0.26 }) +
+      mascotLayer('bust', MASCOT_BUST, 880, 876, { cx: 449, cy: 326, r: 420 },
+        { blur: 30, hem: 0.43, coreMid: 0.58, coreOuter: 0.79, outerOp: 0.39, haloOp: 0.26 }) +
+      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 76, cy: 452, r: 269 },
+        { blur: 23, hem: 0.75, coreMid: 0.57, coreOuter: 0.83, outerOp: 0.29, haloOp: 0.26 }) +
       `</div>`;
 
   const names = collectKnownNames(source, options.knownNames);
@@ -473,8 +473,8 @@ body{
 .mascots{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
 .mascot{position:absolute;display:block;height:auto}
 .mascot image{display:block}
-.mascot-bust{top:-41px;right:-96px;width:543px;opacity:.87}
-.mascot-reading{bottom:-52px;left:-43px;width:505px;opacity:.52}
+.mascot-bust{top:-44px;right:-96px;width:516px;opacity:.63}
+.mascot-reading{bottom:-44px;left:-17px;width:562px;opacity:.56}
 .masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:300px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}
@@ -494,13 +494,22 @@ h1{max-width:57%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:
 .tag{font-size:11px;letter-spacing:.04em;padding:3px 11px;border-radius:999px;
   color:rgba(233,238,250,.72);background:rgba(255,255,255,.09);
   border:1px solid rgba(255,255,255,.14)}
-.sec{margin-top:36px}
-.sec-head{display:flex;align-items:baseline;gap:10px;padding-bottom:11px;margin-bottom:16px;
-  border-bottom:1px solid rgba(255,255,255,.09)}
-.sec-no{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:10px;letter-spacing:.1em;
-  color:hsl(var(--pk-accent-h) 62% 72% / .9)}
-.sec h2{font-size:12px;font-weight:700;letter-spacing:.3em;color:rgba(233,236,244,.8)}
+/* 章节头：左侧竖强调条 + 大号等宽「馆藏分类号」+ 章节名 + 向右淡出的引导线。
+   编号不再是小号点缀，而是版面上的一枚铅字（图书馆书标），字重与字号都比正文大，
+   靠透明度压回背景，保证「看得见但不抢读」。 */
+.sec{margin-top:34px}
+.sec-head{position:relative;display:flex;align-items:flex-end;gap:13px;
+  padding:0 0 12px 15px;margin-bottom:17px}
+.sec-head::before{content:"";position:absolute;left:0;top:2px;bottom:13px;width:3px;border-radius:2px;
+  background:linear-gradient(to bottom,hsl(var(--pk-accent-h) 78% 70% / .95),hsl(var(--pk-accent-h) 78% 70% / 0))}
+.sec-no{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:20px;font-weight:800;
+  letter-spacing:0;line-height:.86;color:hsl(var(--pk-accent-h) 66% 76% / .58);font-variant-numeric:tabular-nums}
+.sec h2{font-size:15.5px;font-weight:600;letter-spacing:.055em;line-height:1.2;color:rgba(240,243,252,.97)}
+.sec-line{flex:1;height:1px;margin-bottom:5px;
+  background:linear-gradient(to right,hsl(var(--pk-accent-h) 62% 72% / .42),hsl(var(--pk-accent-h) 62% 72% / 0))}
 p{font-size:14.5px;line-height:2;color:rgba(226,231,242,.93);text-align:justify}
+/* 中文排版：正文段落首行缩进两格；时间轴 / 术语 / 页脚这些带 class 的行不缩进。 */
+.sec p:not([class]),.view p:not([class]){text-indent:2em}
 p+p{margin-top:12px}
 .bullets{list-style:none;display:flex;flex-direction:column;gap:10px}
 .bullets li{position:relative;padding-left:18px;font-size:14px;line-height:1.88;color:rgba(226,231,242,.92)}

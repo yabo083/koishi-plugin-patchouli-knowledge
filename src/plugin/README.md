@@ -200,9 +200,12 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 | 位置 | 尺寸与锚点 |
 | :--- | :--- |
-| `.mascot-bust`（4K 方图版） | `top:-41px; right:-96px; width:543px; opacity:.87` |
-| `.mascot-reading` | `bottom:-52px; left:-43px; width:505px; opacity:.52` |
+| `.mascot-bust`（4K 方图版） | `top:-44px; right:-96px; width:516px; opacity:.63`（focus 449,326,r420；hem .43 / blur 30） |
+| `.mascot-reading` | `bottom:-44px; left:-17px; width:562px; opacity:.56`（focus 76,452,r269；hem .75 / blur 23） |
 
+正文排版：`.sec p:not([class])` 首行缩进 2em（中文习惯；时间轴 / 术语 / 页脚等带 class 的行不缩进）；
+章节头是「左侧竖强调条 + 20px 等宽馆藏分类号 + 15.5px 章节名 + 向右淡出的引导线」——
+编号不是点缀而是版面上的一枚铅字，靠 58% 透明度压回背景，只加字重会变成噪音。
 为什么内联：长图由 puppeteer `setContent()` 渲染，HTML 字符串里没有 baseURL，任何外部 `src` 截图时都是空白。
 为什么不描摹：位图保留原画质感与渐变，描摹会掉细节且体积不可控。
 为什么不用 CSS `mask-image` 单独收边：只做 alpha 渐隐仍会留下抠图切线；光晕层让边缘变成「颜色往外散」而不是「图被切开」。
