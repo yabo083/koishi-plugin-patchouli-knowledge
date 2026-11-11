@@ -1140,6 +1140,8 @@ export function registerWebUi(
         offline: (system.config as { media?: { offline?: boolean } } | undefined)?.media?.offline === true,
       },
       topics: system.lastTopicRun,
+      // 判据台账落盘健康度：`failed > 0` 或 `lastWriteAt` 停滞 = 三天对照会缺数据。
+      observability: system.shadowLedger.stats(),
       // 当前群最新一条被接受消息的只读预览（浏览器就绪副本）；该群尚无被接受消息时为 null。
       latestMessage: toBrowserLatestMessage(system, channelId, cleanBase),
     };

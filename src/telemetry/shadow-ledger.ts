@@ -85,6 +85,8 @@ export interface ShadowDecisionRecord {
   agree: boolean;
   /** 本轮讨论缓冲区条数。 */
   buffered: number;
+  /** 事件链 ID（与内存 trace 的 `traceId` 同源）：决策 / 会话 / 调度三张表靠它可 join。 */
+  episodeId: string | null;
 }
 
 /** 一轮讨论的结算结果：沉淀数量的唯一口径。 */
@@ -104,9 +106,93 @@ export interface ShadowSessionRecord {
   delivered: boolean;
   /** 销毁原因（`verdict === 'discarded'` 时为原因码，否则 null）。 */
   reason: string | null;
+  /** 事件链 ID（与 decision / dispatch 同源）。 */
+  episodeId: string | null;
 }
 
-export type ShadowRecord = ShadowDecisionRecord | ShadowSessionRecord;
+/** 调度回执：触发之后真正「产出多少」的口径（与 `session` 合起来才是完整漏斗）。 */
+export interface ShadowDispatchRecord {
+  kind: 'dispatch';
+  at: number;
+  iso: string;
+  channelId: string;
+  sessionId: string;
+  /** 是否成功产出词条。 */
+  success: boolean;
+  /** 质量分（0..1）。 */
+  qualityScore: number;
+  /** 模型侧判定丢弃的原因码（未丢弃为 null）。 */
+  discardReason: string | null;
+  /** 失败原因（异常文本 / 失败码，成功为 null）。 */
+  failureReason: string | null;
+  /** 真实耗时（墙钟）。 */
+  durationMs: number;
+  /** 本轮参与调度器的消息条数。 */
+  messages: number;
+  /** 事件链 ID（与 decision / session 同源）。 */
+  episodeId: string | null;
+}
+
+/**
+ * 参数快照：判据门限会随 AIMD 漂移，三天后拿现在的数据反推参数会得到错的结论。
+ *
+ * 启动时记一条（`reason:'startup'`），每次 AIMD 调参后再记一条（`reason:'aimd'` 带前后值）。
+ */
+export interface ShadowConfigRecord {
+  kind: 'config';
+  at: number;
+  iso: string;
+  channelId: string;
+  reason: 'startup' | 'aimd';
+  triggerMode: TriggerMode;
+  /** 势能突发门限下限 Θ_min（nat）。 */
+  thetaMin: number;
+  burstMultiplier: number;
+  /** 信息密度下限 ρ_min。 */
+  rhoMin: number;
+  coolingRatioThreshold: number;
+  minDiscussionMessages: number;
+  /** AIMD 调参时的改前值（`reason:'startup'` 为 null）。 */
+  before: { thetaMin: number; burstMultiplier: number; rhoMin: number; minDiscussionMessages: number } | null;
+  /** 时间衰减倍率。 */
+  decayFactor: number | null;
+}
+
+/**
+ * 小时摘要：**标定用的分布**，不是流水。
+ *
+ * 只记每群每小时的最大 Q / 最大 ρ / 最大速率与各判据 ready 次数——三天后据此判断
+ * `Θ_min`（当前 20）与 `ρ_min`（当前 1.2）是否定高了/定低了，而无需保存每条消息。
+ */
+export interface ShadowDigestRecord {
+  kind: 'digest';
+  at: number;
+  iso: string;
+  channelId: string;
+  /** 小时键（UTC `YYYY-MM-DDTHH`）。 */
+  hour: string;
+  /** 该小时内被观测的消息数。 */
+  messages: number;
+  /** 该小时内最大值。 */
+  maxQuality: number;
+  maxDensity: number;
+  maxRate: number;
+  maxInteraction: number;
+  /** 判据 ready 的消息条数（不是「决策点」数）。 */
+  rateReadyMessages: number;
+  potentialReadyMessages: number;
+  /** 该小时内两套判据结论不一致的消息条数。 */
+  disagreed: number;
+  /** 该小时内的 NEAR_MISS 次数（速率侧）。 */
+  nearMiss: number;
+}
+
+export type ShadowRecord =
+  | ShadowDecisionRecord
+  | ShadowSessionRecord
+  | ShadowDispatchRecord
+  | ShadowConfigRecord
+  | ShadowDigestRecord;
 
 /** 账本日志面（结构兼容 Koishi Logger 与插件内部的 `PluginLogger`）。 */
 export interface ShadowLedgerLogger {
@@ -143,6 +229,9 @@ export class ShadowLedger {
   private readonly sizes = new Map<string, number>();
   private dirReady = false;
   private closed = false;
+  private written = 0;
+  private failed = 0;
+  private lastWriteAt: number | null = null;
 
   constructor(options: ShadowLedgerOptions) {
     this.dir = options.dir;
@@ -179,6 +268,11 @@ export class ShadowLedger {
     }
   }
 
+  /** 写入统计：`failed > 0` 或 `lastWriteAt` 陈旧 = 台账链路出问题。 */
+  stats(): { written: number; failed: number; lastWriteAt: number | null } {
+    return { written: this.written, failed: this.failed, lastWriteAt: this.lastWriteAt };
+  }
+
   /** 等待队列落盘（测试与优雅关闭用）。 */
   async flush(): Promise<void> {
     await this.queue;
@@ -191,11 +285,14 @@ export class ShadowLedger {
 
   private async write(record: ShadowRecord): Promise<void> {
     if (this.closed) return;
+    // `close()` 可能发生在队列调度与真正写盘之间：入队后、落盘前各查一次，缩小窗口。
+    if (this.closed) return;
     const line = `${JSON.stringify(record)}\n`;
     try {
       await this.appendOnce(record.at, line);
     } catch (error) {
       if (!isMissing(error)) {
+        this.failed += 1;
         this.logger?.warn(`判据账本写入失败：${describe(error)}`);
         return;
       }
@@ -205,6 +302,7 @@ export class ShadowLedger {
       try {
         await this.appendOnce(record.at, line);
       } catch (retryError) {
+        this.failed += 1;
         this.logger?.warn(`判据账本重建后仍写入失败：${describe(retryError)}`);
       }
     }
@@ -219,6 +317,8 @@ export class ShadowLedger {
     const bytes = Buffer.byteLength(line, 'utf8');
     await fs.appendFile(target, line, 'utf8');
     this.sizes.set(target, (this.sizes.get(target) ?? 0) + bytes);
+    this.written += 1;
+    this.lastWriteAt = this.now();
   }
 
   /**

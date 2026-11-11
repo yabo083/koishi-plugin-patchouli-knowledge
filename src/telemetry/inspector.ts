@@ -30,13 +30,20 @@ import { randomUUID } from 'node:crypto';
 
 import type { DiscardReason, DiscussionSession, TriggerOptions } from '../types';
 import { DISCARD_REASONS } from '../types';
-import type { GroupCadenceState } from '../trigger/detector';
+import type { GroupCadenceState, TriggerVerdicts } from '../trigger/detector';
 import { burstThreshold, evaluateWindowEntries, potentialBurstThreshold } from '../trigger/detector';
 import type { TuningSignal, TuningTarget } from '../trigger/tuning';
 import { updateParameters } from '../trigger/tuning';
 import type { PatchouliKnowledgeSystem } from '../plugin/index';
 import { BaselineLedger, MomentumTracker } from './ledger';
-import type { ShadowDecisionRecord, ShadowRecord, ShadowSessionRecord } from './shadow-ledger';
+import type {
+  ShadowConfigRecord,
+  ShadowDecisionRecord,
+  ShadowDigestRecord,
+  ShadowDispatchRecord,
+  ShadowRecord,
+  ShadowSessionRecord,
+} from './shadow-ledger';
 import { RingBuffer } from './ring-buffer';
 import type {
   ChannelTelemetrySnapshot,
@@ -95,10 +102,28 @@ interface ChannelRuntime {
   nearMissAt: number | null;
   /** 上次落盘裁决点的去重键（`phase|rateReady|potentialReady`）：只在结论跳变时记一条。 */
   decisionKey: string | null;
+  /** 当前小时的标定摘要累加器（无消息时为 null，跨小时即落盘重置）。 */
+  digest: DigestAccumulator | null;
+  /** 本进程是否已为该群记过参数快照（避免每小时重复一条）。 */
+  configSeen: boolean;
   momentum: MomentumTracker;
   ledger: BaselineLedger;
   traces: RingBuffer<TelemetryTrace>;
   counters: TelemetryCounters;
+}
+
+/** 小时摘要的累加器：只在内存里滚，跨小时落一条 `digest` 记录。 */
+interface DigestAccumulator {
+  hour: string;
+  messages: number;
+  maxQuality: number;
+  maxDensity: number;
+  maxRate: number;
+  maxInteraction: number;
+  rateReady: number;
+  potentialReady: number;
+  disagreed: number;
+  nearMiss: number;
 }
 
 /**
@@ -263,6 +288,12 @@ export class PatchouliInspector {
    * 逆序还原（后挂的先摘），单个还原器异常不得阻断其余还原。
    */
   dispose(): void {
+    // 未满一小时的摘要不能被卸载吞掉：用最后的逻辑时间落一条残片记录。
+    for (const [channelId, runtime] of this.channels) {
+      if (runtime.digest !== null) {
+        this.flushDigest(channelId, runtime.digest, runtime.gate.lastMessageTime, runtime);
+      }
+    }
     for (let index = this.restores.length - 1; index >= 0; index -= 1) {
       try {
         this.restores[index]();
@@ -518,7 +549,14 @@ export class PatchouliInspector {
     runtime.gate = gate;
     this.observeNearMiss(runtime, gate, processed);
     if (processed) {
-      this.recordDecision(channelId, before, state, gate.lastMessageTime, state.buffer.length);
+      this.recordJudgement(
+        channelId,
+        before,
+        state,
+        gate.lastMessageTime,
+        state.buffer.length,
+        gate.nearMiss,
+      );
     }
     this.observePhase(channelId, gate, 'onMessage');
   }
@@ -645,17 +683,16 @@ export class PatchouliInspector {
   }
 
   /**
-   * 判据落盘（派生副本）：裁决点只在「结论跳变」时记一条，避免每条消息刷满台账。
-   *
-   * 结论键 = `相位|速率判据ready|势能判据ready`；相位迁移本身也强制记一条
-   * （即便两侧 ready 未变，迁移点仍是事后复盘的关键锚点）。
+   * 判据观测总入口（每条被处理的消息调用一次）：两侧结论只算一次，分发给
+   * 「小时摘要累加」与「裁决点落盘」两个消费者，避免重复求值。
    */
-  private recordDecision(
+  private recordJudgement(
     channelId: string,
     before: GroupCadenceState | undefined,
     state: GroupCadenceState,
     at: number,
     buffered: number,
+    nearMiss: boolean,
   ): void {
     const sink = this.onRecord;
     const system = this.system;
@@ -664,28 +701,163 @@ export class PatchouliInspector {
     try {
       const verdicts = system.detector.evaluateVerdicts(channelId, at);
       if (verdicts === null) return;
-      const phaseChanged = before !== undefined && before.phase !== state.phase;
-      const key = `${state.phase}|${verdicts.rate.ready}|${verdicts.potential.ready}`;
       const runtime = this.channel(channelId);
-      if (!phaseChanged && runtime.decisionKey === key) return;
-      runtime.decisionKey = key;
-      const record: ShadowDecisionRecord = {
-        kind: 'decision',
+      this.accumulateDigest(channelId, state, at, verdicts, nearMiss, runtime);
+      this.persistDecision(channelId, before, state, at, buffered, verdicts, runtime, sink);
+    } catch {
+      this.errorCount += 1;
+    }
+  }
+
+  /**
+   * 小时摘要累加：这是**标定**用的分布数据（最大 Q / 最大 ρ / 各判据 ready 次数）。
+   *
+   * 只保存每群每小时的极值与计数，不保存每条消息——三天后据此判断
+   * `Θ_min` / `ρ_min` 是否定得过高，而台账体积与消息量无关。
+   */
+  private accumulateDigest(
+    channelId: string,
+    state: GroupCadenceState,
+    at: number,
+    verdicts: TriggerVerdicts,
+    nearMiss: boolean,
+    runtime: ChannelRuntime,
+  ): void {
+    const hour = new Date(at).toISOString().slice(0, 13);
+    let acc = runtime.digest;
+    if (acc === null || acc.hour !== hour) {
+      if (acc !== null) this.flushDigest(channelId, acc, at, runtime);
+      acc = {
+        hour,
+        messages: 0,
+        maxQuality: 0,
+        maxDensity: 0,
+        maxRate: 0,
+        maxInteraction: 0,
+        rateReady: 0,
+        potentialReady: 0,
+        disagreed: 0,
+        nearMiss: 0,
+      };
+      runtime.digest = acc;
+      // 参数快照每进程每群只记一次（AIMD 调参时另记）：门限是标定前提，但不必每小时重复。
+      if (!runtime.configSeen) {
+        runtime.configSeen = true;
+        this.persistConfig(channelId, state, at, 'startup', null);
+      }
+    }
+    acc.messages += 1;
+    acc.maxQuality = Math.max(acc.maxQuality, verdicts.potential.quality);
+    acc.maxDensity = Math.max(acc.maxDensity, verdicts.potential.density);
+    acc.maxRate = Math.max(acc.maxRate, verdicts.rate.rate);
+    acc.maxInteraction = Math.max(acc.maxInteraction, verdicts.potential.interaction);
+    if (verdicts.rate.ready) acc.rateReady += 1;
+    if (verdicts.potential.ready) acc.potentialReady += 1;
+    if (verdicts.rate.ready !== verdicts.potential.ready) acc.disagreed += 1;
+    if (nearMiss) acc.nearMiss += 1;
+  }
+
+  /** 摘要落盘（跨小时 / 卸载时）：`at` 取触发落盘的那条消息的逻辑时间。 */
+  private flushDigest(
+    channelId: string,
+    acc: DigestAccumulator,
+    at: number,
+    runtime: ChannelRuntime,
+  ): void {
+    const sink = this.onRecord;
+    if (sink === undefined) return;
+    try {
+      const record: ShadowDigestRecord = {
+        kind: 'digest',
         at,
         iso: new Date(at).toISOString(),
         channelId,
-        triggerMode: state.options.triggerMode,
-        phase: state.phase,
-        rate: verdicts.rate,
-        potential: verdicts.potential,
-        agree: verdicts.rate.ready === verdicts.potential.ready,
-        buffered,
+        hour: acc.hour,
+        messages: acc.messages,
+        maxQuality: acc.maxQuality,
+        maxDensity: acc.maxDensity,
+        maxRate: acc.maxRate,
+        maxInteraction: acc.maxInteraction,
+        rateReadyMessages: acc.rateReady,
+        potentialReadyMessages: acc.potentialReady,
+        disagreed: acc.disagreed,
+        nearMiss: acc.nearMiss,
       };
       sink(record);
-    } catch (error) {
+      runtime.digest = null;
+    } catch {
       this.errorCount += 1;
-      void error;
     }
+  }
+
+  /** 参数快照落盘：`before` 只在 AIMD 调参时有值。 */
+  private persistConfig(
+    channelId: string,
+    state: GroupCadenceState,
+    at: number,
+    reason: 'startup' | 'aimd',
+    before: ShadowConfigRecord['before'],
+  ): void {
+    const sink = this.onRecord;
+    if (sink === undefined) return;
+    try {
+      const options = state.options;
+      const tuning = this.system?.getTuningSnapshot(channelId);
+      const record: ShadowConfigRecord = {
+        kind: 'config',
+        at,
+        iso: new Date(at).toISOString(),
+        channelId,
+        reason,
+        triggerMode: options.triggerMode,
+        thetaMin: options.thetaMin,
+        burstMultiplier: options.burstMultiplier,
+        rhoMin: options.rhoMin,
+        coolingRatioThreshold: options.coolingRatioThreshold,
+        minDiscussionMessages: options.minDiscussionMessages,
+        before,
+        decayFactor: tuning === undefined ? null : tuning.decayFactor ?? null,
+      };
+      sink(record);
+    } catch {
+      this.errorCount += 1;
+    }
+  }
+
+  /**
+   * 裁决点落盘：只在「结论跳变」时记一条，避免每条消息刷满台账。
+   *
+   * 结论键 = `相位|速率判据ready|势能判据ready`；相位迁移本身也强制记一条
+   * （即便两侧 ready 未变，迁移点仍是事后复盘的关键锚点）。
+   */
+  private persistDecision(
+    channelId: string,
+    before: GroupCadenceState | undefined,
+    state: GroupCadenceState,
+    at: number,
+    buffered: number,
+    verdicts: TriggerVerdicts,
+    runtime: ChannelRuntime,
+    sink: (record: ShadowRecord) => void,
+  ): void {
+    const phaseChanged = before !== undefined && before.phase !== state.phase;
+    const key = `${state.phase}|${verdicts.rate.ready}|${verdicts.potential.ready}`;
+    if (!phaseChanged && runtime.decisionKey === key) return;
+    runtime.decisionKey = key;
+    const record: ShadowDecisionRecord = {
+      kind: 'decision',
+      at,
+      iso: new Date(at).toISOString(),
+      channelId,
+      triggerMode: state.options.triggerMode,
+      phase: state.phase,
+      rate: verdicts.rate,
+      potential: verdicts.potential,
+      agree: verdicts.rate.ready === verdicts.potential.ready,
+      buffered,
+      episodeId: runtime.episodeTraceId,
+    };
+    sink(record);
   }
 
   /** 会话结算落盘：`messages` 与 `delivered` 是「两套判据各沉淀多少」的唯一口径。 */
@@ -714,6 +886,7 @@ export class PatchouliInspector {
           session === null
             ? `below-min(${buffered}<${state.options.minDiscussionMessages})`
             : null,
+        episodeId: session === null ? null : this.sessionTraces.get(session) ?? null,
       };
       sink(record);
     } catch (error) {
@@ -887,6 +1060,8 @@ export class PatchouliInspector {
       const ok = success && error === null;
 
       runtime.counters.dispatches += 1;
+      this.persistDispatch(runtime.channelId, traceId, session, ok, qualityScore, discardReason,
+        failureReason ?? errorText, durationMs);
       this.emit(
         runtime,
         'DISPATCH_RESULT',
@@ -908,6 +1083,43 @@ export class PatchouliInspector {
         gate,
         traceId,
       );
+    } catch {
+      this.errorCount += 1;
+    }
+  }
+
+  /** 调度回执落盘：`session` + `dispatch` 合起来才是「触发→产出」的完整漏斗。 */
+  private persistDispatch(
+    channelId: string,
+    traceId: string,
+    session: DiscussionSession,
+    success: boolean,
+    qualityScore: number,
+    discardReason: string | null,
+    failureReason: string | null,
+    durationMs: number,
+  ): void {
+    const sink = this.onRecord;
+    if (sink === undefined) return;
+    try {
+      const at = session.endTime;
+      const record: ShadowDispatchRecord = {
+        kind: 'dispatch',
+        at,
+        iso: new Date(at).toISOString(),
+        channelId,
+        sessionId: session.sessionId,
+        success,
+        qualityScore,
+        discardReason,
+        // 上游异常文本可能夹带上游响应片段：截到 200 字符并压平换行，台账只留可定位前缀。
+        failureReason:
+          failureReason === null ? null : failureReason.replace(/\s+/gu, ' ').slice(0, 200),
+        durationMs,
+        messages: session.messages.length,
+        episodeId: traceId,
+      };
+      sink(record);
     } catch {
       this.errorCount += 1;
     }
@@ -974,6 +1186,15 @@ export class PatchouliInspector {
 
     const runtime = this.channel(channelId);
     runtime.counters.aimdTunes += 1;
+    const stateForConfig = system.detector.getState(channelId);
+    if (stateForConfig !== undefined) {
+      this.persistConfig(channelId, stateForConfig, runtime.gate.lastMessageTime, 'aimd', {
+        thetaMin: before.thetaMin,
+        burstMultiplier: before.burstMultiplier,
+        rhoMin: before.rhoMin,
+        minDiscussionMessages: before.minDiscussionMessages,
+      });
+    }
     this.emit(
       runtime,
       'AIMD_TUNED',
@@ -1106,6 +1327,8 @@ export class PatchouliInspector {
       episodeTraceId: null,
       nearMissAt: null,
       decisionKey: null,
+      digest: null,
+      configSeen: false,
       momentum: new MomentumTracker(),
       ledger: new BaselineLedger(channelId),
       traces: new RingBuffer<TelemetryTrace>(this.channelTraceCapacity),

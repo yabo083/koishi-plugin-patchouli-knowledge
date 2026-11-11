@@ -106,6 +106,53 @@ function normalize(rec) {
       reason: typeof rec.reason === 'string' ? rec.reason : null,
     };
   }
+  if (rec.kind === 'dispatch') {
+    return {
+      kind: 'dispatch',
+      at: numOrNull(rec.at),
+      iso: typeof rec.iso === 'string' ? rec.iso : '',
+      channelId: typeof rec.channelId === 'string' ? rec.channelId : '(unknown)',
+      sessionId: typeof rec.sessionId === 'string' ? rec.sessionId : '',
+      success: rec.success === true,
+      qualityScore: numOrNull(rec.qualityScore),
+      discardReason: typeof rec.discardReason === 'string' ? rec.discardReason : null,
+      failureReason: typeof rec.failureReason === 'string' ? rec.failureReason : null,
+      messages: numOrNull(rec.messages),
+      episodeId: typeof rec.episodeId === 'string' ? rec.episodeId : null,
+    };
+  }
+  if (rec.kind === 'config') {
+    return {
+      kind: 'config',
+      at: numOrNull(rec.at),
+      iso: typeof rec.iso === 'string' ? rec.iso : '',
+      channelId: typeof rec.channelId === 'string' ? rec.channelId : '(unknown)',
+      reason: rec.reason === 'aimd' ? 'aimd' : 'startup',
+      triggerMode: typeof rec.triggerMode === 'string' ? rec.triggerMode : '',
+      thetaMin: numOrNull(rec.thetaMin),
+      burstMultiplier: numOrNull(rec.burstMultiplier),
+      rhoMin: numOrNull(rec.rhoMin),
+      minDiscussionMessages: numOrNull(rec.minDiscussionMessages),
+    };
+  }
+  if (rec.kind === 'digest') {
+    return {
+      kind: 'digest',
+      at: numOrNull(rec.at),
+      iso: typeof rec.iso === 'string' ? rec.iso : '',
+      channelId: typeof rec.channelId === 'string' ? rec.channelId : '(unknown)',
+      hour: typeof rec.hour === 'string' ? rec.hour : '',
+      messages: numOrNull(rec.messages),
+      maxQuality: numOrNull(rec.maxQuality),
+      maxDensity: numOrNull(rec.maxDensity),
+      maxRate: numOrNull(rec.maxRate),
+      maxInteraction: numOrNull(rec.maxInteraction),
+      rateReadyMessages: numOrNull(rec.rateReadyMessages),
+      potentialReadyMessages: numOrNull(rec.potentialReadyMessages),
+      disagreed: numOrNull(rec.disagreed),
+      nearMiss: numOrNull(rec.nearMiss),
+    };
+  }
   return null;
 }
 
@@ -197,10 +244,19 @@ function aggregate(records) {
     if (s.messages !== null) agg.messages.push(s.messages);
   }
 
+  const dispatches = records.filter((r) => r.kind === 'dispatch');
+  const configs = records.filter((r) => r.kind === 'config');
+  const digests = records.filter((r) => r.kind === 'digest');
+  const lastAt = records.reduce((acc, r) => Math.max(acc, r.at ?? 0), 0);
+
   return {
     decisions,
     sessions,
     disagreements,
+    dispatches,
+    configs,
+    digests,
+    lastAt,
     overview: {
       decisionCount: decisions.length,
       rateReady: decisions.filter((d) => d.rateReady).length,
@@ -220,6 +276,27 @@ function aggregate(records) {
       msgMax: msgValues.length ? Math.max(...msgValues) : null,
     },
     byChannel,
+    dispatchStats: {
+      total: dispatches.length,
+      success: dispatches.filter((d) => d.success).length,
+      discarded: dispatches.filter((d) => d.discardReason !== null).length,
+      failed: dispatches.filter((d) => d.failureReason !== null).length,
+      scoreAvg:
+        dispatches.length === 0
+          ? null
+          : dispatches.reduce((sum, d) => sum + (d.qualityScore ?? 0), 0) / dispatches.length,
+    },
+    // 标定口径：每群每小时的最大 Q / ρ，直接用来判断 Θ_min 与 ρ_min 定得高低。
+    digestStats: {
+      hours: digests.length,
+      messages: digests.reduce((sum, d) => sum + (d.messages ?? 0), 0),
+      maxQuality: digests.reduce((acc, d) => Math.max(acc, d.maxQuality ?? 0), 0),
+      maxDensity: digests.reduce((acc, d) => Math.max(acc, d.maxDensity ?? 0), 0),
+      maxRate: digests.reduce((acc, d) => Math.max(acc, d.maxRate ?? 0), 0),
+      nearMiss: digests.reduce((sum, d) => sum + (d.nearMiss ?? 0), 0),
+      rateReadyMessages: digests.reduce((sum, d) => sum + (d.rateReadyMessages ?? 0), 0),
+      potentialReadyMessages: digests.reduce((sum, d) => sum + (d.potentialReadyMessages ?? 0), 0),
+    },
   };
 }
 
@@ -262,6 +339,11 @@ function renderMarkdown(stats, meta) {
   if (meta.days !== null) scope.push(`最近 ${meta.days} 天`);
   if (meta.channel !== null) scope.push(`群 ${meta.channel}`);
   lines.push(`- 统计范围：${scope.length ? scope.join('，') : '全部记录'}`);
+  if (stats.lastAt > 0) {
+    const ageHours = (Date.now() - stats.lastAt) / 3_600_000;
+    const stale = ageHours > 6 ? '⚠️ 台账可能已断流（检查 `/api/status.observability.failed`）' : '✅ 新鲜';
+    lines.push(`- 最新记录：${new Date(stats.lastAt).toISOString()}（${ageHours.toFixed(1)} 小时前）${stale}`);
+  }
   lines.push('');
 
   lines.push('## 总览');
@@ -312,6 +394,48 @@ function renderMarkdown(stats, meta) {
     lines.push('');
   }
 
+  lines.push('## 调度产出');
+  lines.push('');
+  lines.push('| 指标 | 数值 |');
+  lines.push('| --- | --- |');
+  lines.push(`| 调度回执 | ${stats.dispatchStats.total} |`);
+  lines.push(`| 成功产出词条 | ${stats.dispatchStats.success} |`);
+  lines.push(`| 模型侧判定丢弃 | ${stats.dispatchStats.discarded} |`);
+  lines.push(`| 失败 | ${stats.dispatchStats.failed} |`);
+  lines.push(`| 平均质量分 | ${fmt(stats.dispatchStats.scoreAvg)} |`);
+  lines.push('');
+
+  lines.push('## 标定分布（每小时极值，用来判断 Θ_min / ρ_min 定得高低）');
+  lines.push('');
+  lines.push('| 指标 | 数值 |');
+  lines.push('| --- | --- |');
+  lines.push(`| 摘要小时数 | ${stats.digestStats.hours} |`);
+  lines.push(`| 覆盖消息数 | ${stats.digestStats.messages} |`);
+  lines.push(`| 最大 Q | ${fmt(stats.digestStats.maxQuality)} |`);
+  lines.push(`| 最大 ρ | ${fmt(stats.digestStats.maxDensity)} |`);
+  lines.push(`| 最大速率（条/分） | ${fmt(stats.digestStats.maxRate)} |`);
+  lines.push(`| rate ready 消息数 | ${stats.digestStats.rateReadyMessages} |`);
+  lines.push(`| potential ready 消息数 | ${stats.digestStats.potentialReadyMessages} |`);
+  lines.push(`| NEAR_MISS 次数 | ${stats.digestStats.nearMiss} |`);
+  lines.push('');
+
+  const aimd = stats.configs.filter((c) => c.reason === 'aimd');
+  if (stats.configs.length > 0) {
+    lines.push('## 参数快照');
+    lines.push('');
+    lines.push('| 时间 | 群 | 来源 | 模式 | Θ_min | 倍率 | ρ_min | 最少条数 |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const c of stats.configs.slice(-12)) {
+      lines.push(
+        `| ${c.iso || '—'} | ${c.channelId} | ${c.reason} | ${c.triggerMode} | ${fmt(c.thetaMin)} | ${fmt(c.burstMultiplier)} | ${fmt(c.rhoMin)} | ${fmt(c.minDiscussionMessages)} |`,
+      );
+    }
+    lines.push('');
+    if (aimd.length > 0) {
+      lines.push(`期间 AIMD 调参 ${aimd.length} 次——比较跨天数据时要按参数分段看，别把不同门限下的样本混在一起。`);
+      lines.push('');
+    }
+  }
   lines.push('## 结论');
   lines.push('');
   lines.push(buildConclusion(stats));
@@ -341,6 +465,10 @@ function main() {
           [...stats.byChannel.entries()].map(([k, v]) => [k, { ...v, msgMedian: median(v.messages) }]),
         ),
       },
+      dispatch: stats.dispatchStats,
+      digest: stats.digestStats,
+      configs: stats.configs,
+      lastAt: stats.lastAt,
       conclusion: buildConclusion(stats),
     };
     console.log(JSON.stringify(out, null, 2));

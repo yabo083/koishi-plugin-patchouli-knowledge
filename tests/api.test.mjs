@@ -133,6 +133,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
       getOptions: () => ({ burstMultiplier: 2.5 }),
     },
     dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+    shadowLedger: { stats: () => ({ written: 0, failed: 0, lastWriteAt: null }) },
     getTraffic: (channelId, limit = TRAFFIC_CAPACITY) => {
       calls.push({ channelId, limit });
       return traffic.slice(-limit);
@@ -212,6 +213,7 @@ async function createPromptHost() {
     localStore: {},
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
     lastTopicRun: null,
+    shadowLedger: { stats: () => ({ written: 0, failed: 0, lastWriteAt: null }) },
     getTopicSettings: () => ({ ...topics }),
     updateTopicSettings: async (patch) => {
       const normalized = normalizeTopicSettingsPatch(patch);
@@ -529,6 +531,7 @@ test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tu
   const saves = [];
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
+    shadowLedger: { stats: () => ({ written: 0, failed: 0, lastWriteAt: null }) },
     config: { channels: ['tune-channel'] },
     detector: {
       getStatus: () => ({ currentRate: 0, baselineRate: 0, phase: 'IDLE', bufferedCount: 0 }),

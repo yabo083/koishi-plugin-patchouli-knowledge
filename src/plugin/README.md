@@ -289,6 +289,11 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - 路径 `<wikiDir>/.patchouli/observability/shadow-YYYY-MM-DD.jsonl`（按**逻辑时间**的 UTC 日期分片，单文件超 8MB 续 `-2`，保留 14 天，启动时 `sweep`），**只追加**、串行写、目录懒创建。
 - `{"kind":"decision",…}`：相位裁决点。`rate` 与 `potential` 两侧各自给出 `ready` 与全部门限（`threshold` / `burstThreshold` / `coolThreshold` / `rhoMin`），`agree` 直接标出两套判据是否一致；只在**结论跳变**（`相位|rateReady|potentialReady` 变化）或相位迁移时记一条，避免每条消息灌满台账。
 - `{"kind":"session",…}`：一轮讨论结算，含 `messages` / `peakRate` / `delivered` / `reason`——这是「两套判据各沉淀多少」的唯一口径。
+- `{"kind":"dispatch",…}`：调度回执（`success` / `qualityScore` / `discardReason` / `failureReason` / `durationMs`）。`session` 只说「触发了几轮」，`dispatch` 才说「真产出几篇」；`failureReason` 压平换行并截到 200 字符，只留可定位前缀。
+- `{"kind":"config",…}`：参数快照（`thetaMin` / `burstMultiplier` / `rhoMin` / `minDiscussionMessages`，AIMD 时带改前值）。判据门限会漂移，跨天比较必须先按参数分段，否则会把不同门限下的样本混在一起。
+- `{"kind":"digest",…}`：**每小时**一条标定摘要（最大 Q / 最大 ρ / 最大速率 / 两侧 ready 消息数 / NEAR_MISS 次数）。这是判断 `Θ_min`（20）与 `ρ_min`（1.2）定高还是定低的唯一分布数据，体积与消息量无关。
+- 三张表用 `episodeId`（与内存 trace 的 `traceId` 同源）可以 join 起来：一次突发 → 一轮结算 → 一次调度。
+- 健康度：`/patchouli/api/status.observability` 回 `{written, failed, lastWriteAt}`；`failed > 0` 或时间停滞说明台账断流。
 - 两侧取值一律来自 `detector.evaluateVerdicts()`，与状态机共用 `burstThreshold` / `evaluateWindowEntries` / `potentialMetricsThreshold` 等同批函数，**不存在第二套公式**（`SHADOW-LEDGER-07` 锁定）。
 - 落点注入：`attachTelemetry(system, { onRecord })`，回调异常只计 `inspector.errors`，绝不外溢到消息 / 结算路径。
 - 报告：`node scripts/shadow-report.mjs [--dir …] [--days N] [--channel <id>] [--json]`，输出总览 / 分歧明细 / 会话分布三段。

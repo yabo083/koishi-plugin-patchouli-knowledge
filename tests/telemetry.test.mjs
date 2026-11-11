@@ -117,6 +117,15 @@ function baseConfig(overrides = {}) {
   };
 }
 
+/** 关停台账并排空写队列：异步 append 若在 `rm` 之后落盘会把目录重建（ENOTEMPTY 竞态）。 */
+async function stopLedger(system) {
+  const ledger = system?.shadowLedger;
+  if (ledger && typeof ledger.close === 'function') {
+    ledger.close();
+    if (typeof ledger.flush === 'function') await ledger.flush();
+  }
+}
+
 function channelSnapshotOf(system, channelId = CHANNEL) {
   const snapshot = system.inspector.getTelemetrySnapshot();
   return { snapshot, channel: snapshot.channels.find((item) => item.channelId === channelId) };
@@ -310,7 +319,7 @@ test('TELEMETRY-03: BaselineLedger 聚合、非法输入隔离与 1 小时窗口
 });
 
 test('TELEMETRY-04: 生命周期端到端拦截（IDLE 账本 → PHASE_CHANGE → SESSION_FINALIZED → DISPATCH_RESULT 事件链连续）', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const logger = silentLogger();
@@ -420,11 +429,12 @@ test('TELEMETRY-04: 生命周期端到端拦截（IDLE 账本 → PHASE_CHANGE �
   assert.doesNotThrow(() => JSON.stringify(payload));
 
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-05: NEAR_MISS 擦肩而过正常记录并带 3 分钟频控', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const config = baseConfig({
@@ -498,11 +508,12 @@ test('TELEMETRY-05: NEAR_MISS 擦肩而过正常记录并带 3 分钟频控', as
   assert.equal(channel.gate.phase, 'IDLE');
 
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-06: dispose 后猴子补丁完全还原，主流程方法不受影响', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const system = new PatchouliKnowledgeSystem(baseConfig(), silentLogger(), undefined, { fetch: mockFetch });
@@ -572,11 +583,11 @@ test('TELEMETRY-06: dispose 后猴子补丁完全还原，主流程方法不受�
   assert.equal(Object.prototype.hasOwnProperty.call(detector, 'onMessage'), false);
   assert.equal(system.inspector.getTelemetrySnapshot().attached, false);
 
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-07: attachTelemetry 语法糖幂等挂载与自定义阈值生效', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const config = baseConfig({
@@ -640,11 +651,12 @@ test('TELEMETRY-07: attachTelemetry 语法糖幂等挂载与自定义阈值生�
   assert.equal(createEmptyTelemetrySnapshot().attached, false);
 
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-08: GET /api/telemetry 契约（已挂载 / 测试替身两种宿主）', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const system = new PatchouliKnowledgeSystem(baseConfig(), silentLogger(), undefined, { fetch: mockFetch });
@@ -686,11 +698,11 @@ test('TELEMETRY-08: GET /api/telemetry 契约（已挂载 / 测试替身两种�
   assert.deepEqual(stubCtx.body.traces, []);
   assert.deepEqual(stubCtx.body.channels, []);
 
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-09: shadow 模式闸门向量与 NEAR_MISS / PHASE_CHANGE 载荷带势能五元组', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const config = baseConfig({
@@ -793,11 +805,12 @@ test('TELEMETRY-09: shadow 模式闸门向量与 NEAR_MISS / PHASE_CHANGE 载荷
   assert.equal(system.getTuningSnapshot(CHANNEL).parameters.minBurstRate, 5.85);
 
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-10: potential 模式闸门读 Θ_burst 与 ρ_min（不退回速率门限）', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const content = [
@@ -861,11 +874,12 @@ test('TELEMETRY-10: potential 模式闸门读 Θ_burst 与 ρ_min（不退回速
   }
 
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
 
 test('TELEMETRY-12: shadow 模式下裁决点与会话结算落盘（两套判据并列 + 沉淀口径）', async () => {
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
 
   const config = baseConfig({
@@ -914,11 +928,40 @@ test('TELEMETRY-12: shadow 模式下裁决点与会话结算落盘（两套判�
     decisions.some((record) => record.rate.ready),
     '密集三发言人消息必须让频率判据 ready 并被记录',
   );
+  // 参数快照每进程每群只记一条，且必须带上两侧门限（标定的前提）。
+  const configs = records.filter((record) => record.kind === 'config');
+  assert.equal(configs.length, 1, '参数快照每群每进程只记一条，不随小时重复');
+  assert.equal(configs[0].reason, 'startup');
+  assert.ok(Number.isFinite(configs[0].thetaMin) && Number.isFinite(configs[0].rhoMin));
+
+  // 摘要按小时落盘：24 条消息都落在同一小时时不应产出 digest（尚未跨小时）。
+  assert.equal(
+    records.filter((record) => record.kind === 'digest').length,
+    0,
+    '同一小时内不落 digest，跨小时才落',
+  );
+
+  // 跨小时必须落一条 digest（标定分布），且极值来自本小时累计。
+  await system.onIncomingMessage(
+    makeMessage({
+      id: 'shadow-next-hour',
+      userId: 'u1',
+      userName: 'u1',
+      content: '下一小时的第一条：触发摘要落盘',
+      timestamp: BASE_TIME + 24 * 1200 + 3_600_000,
+    }),
+  );
+  const digests = records.filter((record) => record.kind === 'digest');
+  assert.equal(digests.length, 1, '跨小时落一条 digest');
+  assert.ok(digests[0].messages >= 1, 'digest 必须带该小时的消息计数');
+  assert.ok(Number.isFinite(digests[0].maxQuality), 'digest 必须带 Q 极值（标定口径）');
+
   // 结论跳变才记：同一次 ready 不能每条消息刷一条。
   const readyKeys = decisions.map((record) => `${record.phase}|${record.rate.ready}|${record.potential.ready}`);
   assert.equal(new Set(readyKeys).size, readyKeys.length, '同一结论不得重复落盘');
 
   inspector.dispose();
   system.dispose();
-  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await stopLedger(system);
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
 });
