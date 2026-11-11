@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { CardSequence } from '../lib/media/card-sequence.js';
@@ -84,4 +84,20 @@ test('CARDSEQ-06: 未配置文件路径时只做内存计数', async () => {
 
 test.after(async () => {
   await rm(ROOT, { recursive: true, force: true });
+});
+
+test('CARDSEQ-07: 首次读取回收崩溃残留的陈旧 .tmp，保留新鲜临时文件', async () => {
+  const file = await freshFile('stale-temp');
+  const staleTemp = `${file}.tmp`;
+  const liveTemp = `${file}.live.tmp`;
+  await writeFile(staleTemp, '{ broken', 'utf8');
+  await writeFile(liveTemp, '{ broken', 'utf8');
+  const oldSeconds = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+  await utimes(staleTemp, oldSeconds, oldSeconds);
+
+  const seq = new CardSequence({ file });
+  assert.equal(await seq.nextOf('g1'), 1, '主文件缺失时当空表');
+  const names = await readdir(path.dirname(file));
+  assert.ok(!names.includes('card-seq.json.tmp'), '陈旧孤儿临时文件必须被清掉');
+  assert.ok(names.includes('card-seq.json.live.tmp'), '新鲜临时文件可能是活跃写入，不得误删');
 });

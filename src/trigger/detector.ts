@@ -309,7 +309,11 @@ const OPTION_RULES: Record<NumericTriggerOptionKey, OptionRule> = {
   maxBufferMessages: { min: 1, max: 100_000, integer: true },
   baselineEwmaAlpha: { min: 1e-4, max: 1 },
   // 势能门限的量纲是 nat 累加（数十量级），上限只做「明显写错」的兜底。
-  thetaMin: { min: 0, max: 1e6 },
+  // 下限必须为正数：`thetaMin = 0` 时冷启动 `b_Q = 0` 会让 `Θ_cool = max(0, 0) × 1.1 = 0`，
+  // 而 `potentialCrossingAt` 对非正阈值恒返 `null` ⇒ 群永驻 BURSTING、`rearm` 也解不出回落
+  // 时刻，只剩 120 条软切片（§7.5.1 阻断项的变体）。拒绝 0 比在 `potentialCoolThreshold`
+  // 里再做正数兜底更早、更明确：参数域本身就不该允许「永不冷却」。
+  thetaMin: { min: 1e-3, max: 1e6 },
   rhoMin: { min: 0, max: 1e6 },
 };
 
@@ -433,6 +437,9 @@ export function potentialBurstThreshold(options: TriggerOptions, baselineQuality
  *   Θ_burst = burstMultiplier × max(seed, b_Q) ≡ max(thetaMin, b_Q × burstMultiplier)
  *   Θ_cool  = coolingRatioThreshold × max(seed, b_Q)  <  Θ_burst
  * `b_Q` 一旦学到正常值（> seed）就退化为契约原式 `b_Q × coolingRatioThreshold`。
+ *
+ * 正数前提由参数域保证：`thetaMin ≥ 1e-3 > 0`（见 `OPTION_RULES`），因此 `seedBaseline > 0`，
+ * 冷启动 `b_Q = 0` 时本函数不会返回 0 —— 否则 `potentialCrossingAt` 恒返 `null`，群永不冷却。
  */
 export function potentialCoolThreshold(options: TriggerOptions, baselineQuality: number): number {
   const seedBaseline = options.thetaMin / options.burstMultiplier;
@@ -645,8 +652,13 @@ export class BurstQuiescenceDetector {
   /** 势能跟踪器（potential / shadow 模式）：逐群一个，rate 模式下不建。 */
   private readonly trackers = new Map<string, PotentialTracker>();
 
-  /** 建仓回溯环（potential / shadow）：按逻辑时间保留最近 `POTENTIAL_PREROLL_MS` 的消息。 */
-  private readonly recentMessages = new Map<string, ChatMessage[]>();
+  /**
+   * 建仓回溯环（potential / shadow）：按**逻辑时间**保留最近 `POTENTIAL_PREROLL_MS` 的消息。
+   *
+   * 条目与滑窗同构（`{ message, at }`，见 `WindowEntry`）：逻辑时间可能因未来戳 / 投递滞后
+   * 而永久高于原始 `timestamp`，两套时间基准混用会让环把自己剪空（见 `recordRecentMessage`）。
+   */
+  private readonly recentMessages = new Map<string, WindowEntry[]>();
 
   /**
    * 最近一次入环的势能快照，作为冷却时刻闭式解的基准 `t_k`
@@ -733,7 +745,7 @@ export class BurstQuiescenceDetector {
     const at = this.normalizeMessageTime(state, message.timestamp);
 
     // 1) 先按新时间结算旧状态（可能在此触发上一轮的平息回调）。
-    this.settleDue(state, at);
+    this.settleDueSafely(state, at);
 
     // 2) SUMMARIZING 只是交接闩锁：新消息视为新一轮节奏的起点。
     if (state.phase === 'SUMMARIZING') {
@@ -916,7 +928,7 @@ export class BurstQuiescenceDetector {
     }
 
     // 7) 极端情形下的兜底结算（例如回弹后立刻又满足平息条件）。
-    this.settleDue(state, at);
+    this.settleDueSafely(state, at);
     this.rearm(state);
     return this.metrics(state, at);
   }
@@ -1001,7 +1013,7 @@ export class BurstQuiescenceDetector {
         ? Math.max(at, state.lastMessageTime)
         : this.logicalNow(state);
 
-    this.settleDue(state, now);
+    this.settleDueSafely(state, now);
     this.rearm(state);
     return this.metrics(state, now);
   }
@@ -1046,7 +1058,7 @@ export class BurstQuiescenceDetector {
       state.quiescenceDeadline = since + dynamic.seconds * 1000;
     }
 
-    this.settleDue(state, now);
+    this.settleDueSafely(state, now);
     this.rearm(state);
     return this.metrics(state, now);
   }
@@ -1059,11 +1071,7 @@ export class BurstQuiescenceDetector {
     const explicit = at !== undefined && Number.isFinite(at) ? at : undefined;
     for (const state of this.states.values()) {
       const now = explicit === undefined ? this.logicalNow(state) : Math.max(explicit, state.lastMessageTime);
-      try {
-        this.settleDue(state, now);
-      } catch (error) {
-        this.reportError(error);
-      }
+      this.settleDueSafely(state, now);
       this.rearm(state);
     }
   }
@@ -1195,7 +1203,7 @@ export class BurstQuiescenceDetector {
    *
    * 同步、无 await、无模型：语义层拿到结果后再调用，裁决延迟不进消息主循环。
    * 丢弃条件（任一命中即返回）：置信度不足 / 非有限数、相位不是 BURSTING|COOLING、
-   * 切点陈旧（`<= lastSettledTime`）或未推进单调水位、切点不在当前缓冲区间内、
+   * 切点未推进单调水位 `lastBoundaryAt`、切点不在当前缓冲区间内、
    * 主动录制期缓冲不足 `MANUAL_BOUNDARY_SLICE_MIN_MESSAGES` 条。
    */
   noteBoundary(channelId: string, at: number, confidence: number): void {
@@ -1216,8 +1224,14 @@ export class BurstQuiescenceDetector {
     if (length === 0) {
       return;
     }
-    // 陈旧与单调水位：同一缓冲内只按最早的切点交付，剩余部分留给下一次标注。
-    if (at <= state.lastSettledTime || at <= state.lastBoundaryAt) {
+    // 单调水位：同一缓冲内只按最早的切点交付，剩余部分留给下一次标注。
+    //
+    // 这里**不**比较 `lastSettledTime`：它是逻辑时间（见 `normalizeMessageTime`），而 `at`
+    // 与缓冲里的 `message.timestamp` 都在原始时间戳域。逻辑时间一旦因未来戳 / 投递滞后
+    // 永久领先（与回溯环时基混用同源），跨域比较会把每一条合法切点都判成陈旧。
+    // 「已交付不复切」由 `lastBoundaryAt`（原始域水位）+ 下面的缓冲区间判据共同保证：
+    // 缓冲里只存未交付消息，因此 `timestamp < at` 的那一段必然还没交付过。
+    if (at <= state.lastBoundaryAt) {
       return;
     }
     // 必须落在当前缓冲区间内（端点语义：切点之前交付，切点及之后留下）。
@@ -1349,13 +1363,19 @@ export class BurstQuiescenceDetector {
     return tracker;
   }
 
-  /** 把消息推进建仓回溯环：时间窗 `POTENTIAL_PREROLL_MS` 与容量上限双约束。 */
+  /**
+   * 把消息推进建仓回溯环：时间窗 `POTENTIAL_PREROLL_MS` 与容量上限双约束。
+   *
+   * cutoff 与环条目都用归一化逻辑时间 `at`：逻辑时间 = `max(原始 timestamp, lastMessageTime + 墙钟流逝)`，
+   * 一旦出现未来戳或投递滞后的消息就会**永久**高于原始 `timestamp`。若用逻辑 `at` 算 cutoff
+   * 却拿原始 `timestamp` 比较，cutoff 会抬过随后所有诚实消息的原始戳，环逐条自剪成空。
+   */
   private recordRecentMessage(state: GroupCadenceState, message: ChatMessage, at: number): void {
     const ring = this.recentMessages.get(state.channelId) ?? [];
-    ring.push(message);
+    ring.push({ message, at });
     const cutoff = at - POTENTIAL_PREROLL_MS;
     let drop = 0;
-    while (drop < ring.length && ring[drop].timestamp <= cutoff) {
+    while (drop < ring.length && ring[drop].at <= cutoff) {
       drop += 1;
     }
     if (drop > 0) {
@@ -1454,8 +1474,12 @@ export class BurstQuiescenceDetector {
     const infos: number[] = [];
     for (let index = 0; index < messages.length; index += 1) {
       const message = messages[index];
-      // 空 userId 会让 push 抛 TypeError：结算侧用占位发言人，保证这条消息仍被计入。
-      const userId = message.userId.length > 0 ? message.userId : `anonymous:${index}`;
+      // 空 / 非字符串 userId 会让 push 抛 TypeError：结算侧一律按占位发言人处理，
+      // 与 `startManualSession` 等入口的占位口径一致，绝不因为一条畸形消息丢掉整轮缓冲。
+      const userId =
+        typeof message.userId === 'string' && message.userId.length > 0
+          ? message.userId
+          : `anonymous:${index}`;
       // 时间戳用递增的 index（1ms 间隔）：信息量只与词面新颖度有关，与间隔无关。
       infos.push(tracker.push({ userId, text: message.content, at: index }).lastInfo);
     }
@@ -1612,18 +1636,21 @@ export class BurstQuiescenceDetector {
   /**
    * potential 模式：从回溯环取种子。
    *
-   * 环里 `timestamp > lastSettledTime` 的消息全部纳入 —— 速率滑窗只有 60 秒，
+   * 环里 `at > lastSettledTime` 的消息全部纳入 —— 速率滑窗只有 60 秒，
    * 慢聊的开场 1~2 条百字长文必然已经滑出窗口，只有回溯环能把它们带进本轮缓冲。
+   *
+   * 过滤必须用逻辑 `at`（与 `windowSeed` 同一基准）：`lastSettledTime` 由逻辑时间推进，
+   * 拿原始 `timestamp` 比较会在逻辑时间领先时把**全部**消息判成「已结算」，种子恒为空。
    */
   private potentialSeed(state: GroupCadenceState, at: number): BurstSeed {
     const ring = this.recentMessages.get(state.channelId) ?? [];
-    const seed = ring.filter((message) => message.timestamp > state.lastSettledTime);
+    const seed = ring.filter((entry) => entry.at > state.lastSettledTime);
     const max = state.options.maxBufferMessages;
     const dropped = Math.max(0, seed.length - max);
     const kept = dropped > 0 ? seed.slice(dropped) : seed;
     return {
-      messages: kept,
-      startTime: kept.length > 0 ? kept[0].timestamp : at,
+      messages: kept.map((entry) => entry.message),
+      startTime: kept.length > 0 ? kept[0].at : at,
       dropped,
     };
   }
@@ -1805,6 +1832,21 @@ export class BurstQuiescenceDetector {
   }
 
   /**
+   * 结算求值的安全壳：异常只转交 `onError`，绝不把消息主循环 / 宿主调用栈一起带走。
+   *
+   * 没有这层隔离时，一次 `settleDue` 抛错会让 `onMessage` 直接抛出，而 `finalize` 早已
+   * 清空缓冲、相位却停在 COOLING —— 整轮消息静默丢失。根因（畸形 `userId`）已在
+   * `effectiveSessionCount` 里按占位发言人消解，这里只作最后一道闸门。
+   */
+  private settleDueSafely(state: GroupCadenceState, at: number): void {
+    try {
+      this.settleDue(state, at);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /**
    * 结算一轮讨论：
    *  - 消息数不足下限 → 判定丢弃（`onDiscard` 诊断）并回到 IDLE（L-01 冷群/短对话保护）；
    *  - 否则移交缓冲区、进入 SUMMARIZING 并调用 onQuiescence（迟智交付点）。
@@ -1827,6 +1869,16 @@ export class BurstQuiescenceDetector {
         ? `${state.triggerReason}；本轮共 ${state.burstCount} 波突发`
         : state.triggerReason;
 
+    // 判定必须先于任何状态突变：势能判据会逐条重放缓冲（`effectiveSessionCount`），
+    // 而它是唯一可能因畸形消息而抛错的一步。若先清空 buffer 再判定，一次异常就会让
+    // 「buffer 已清空、相位仍停在 COOLING」——整轮消息静默丢失。
+    const sufficient =
+      overrides.minimumMessages !== undefined
+        ? messages.length >= minimumMessages
+        : options.triggerMode === 'potential'
+          ? this.potentialQualifies(messages, minimumMessages)
+          : messages.length >= minimumMessages;
+
     state.buffer = [];
     state.coolingSince = null;
     state.quiescenceDeadline = null;
@@ -1836,13 +1888,6 @@ export class BurstQuiescenceDetector {
     // 讨论结算后回到 IDLE / SUMMARIZING，解冻基线学习。
     this.baseline.setLearning(state.channelId, true);
     this.resetSessionTracking(state);
-
-    const sufficient =
-      overrides.minimumMessages !== undefined
-        ? messages.length >= minimumMessages
-        : options.triggerMode === 'potential'
-          ? this.potentialQualifies(messages, minimumMessages)
-          : messages.length >= minimumMessages;
 
     if (!sufficient) {
       // 诊断先于相位迁移：即使回调抛错，也必须照常回到 IDLE（错误只转交 onError）。
@@ -2001,11 +2046,7 @@ export class BurstQuiescenceDetector {
       if (!current) {
         return;
       }
-      try {
-        this.settleDue(current, this.logicalNow(current));
-      } catch (error) {
-        this.reportError(error);
-      }
+      this.settleDueSafely(current, this.logicalNow(current));
       this.rearm(current);
     }, delay);
 

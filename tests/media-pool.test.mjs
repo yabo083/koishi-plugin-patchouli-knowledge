@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { MediaPool } from '../lib/media/pool.js';
@@ -204,6 +204,65 @@ test('MEDIA-08: 配置 apiKey 时附加 key 参数且保留既有查询串；未
     assert.equal(files.length, 3);
   } finally {
     keyedStub.restore();
+  }
+});
+
+test('MEDIA-09: 并发 take 串行消费，两个调用必须拿到不同文件', async () => {
+  const dir = await freshDir('concurrent-take');
+  const pending = path.join(dir, 'image', 'pending');
+  await mkdir(pending, { recursive: true });
+  await writeFile(path.join(pending, '0000000000001-aaaa.png'), 'first-bytes');
+  await writeFile(path.join(pending, '0000000000002-bbbb.png'), 'second-bytes');
+  const stub = stubFetch(failedResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    const [left, right] = await Promise.all([pool.take('image'), pool.take('image')]);
+    assert.ok(left !== undefined && right !== undefined, '两个并发 take 都要拿到素材');
+    const expected = [
+      `data:image/png;base64,${Buffer.from('first-bytes').toString('base64')}`,
+      `data:image/png;base64,${Buffer.from('second-bytes').toString('base64')}`,
+    ];
+    assert.deepEqual([left, right].sort(), [...expected].sort(), '同一文件不得被两个消费者取走');
+    assert.equal((await pool.stats('image')).pending, 0, '两个文件都已出队');
+    assert.equal(pool.metrics.consumed, 2, '计数按真实消费次数累加');
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-10: 并发 ensureFilled 只补一批（单飞在任何 await 之前生效）', async () => {
+  const dir = await freshDir('single-flight');
+  const stub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir));
+    const results = await Promise.all([pool.ensureFilled('image'), pool.ensureFilled('image')]);
+    assert.equal(results.reduce((sum, added) => sum + added, 0), 3, '两次调用合计只补一批');
+    assert.equal(stub.calls.length, 3, '上游只被请求一批');
+    assert.equal((await readdir(path.join(dir, 'image', 'pending'))).length, 3);
+  } finally {
+    stub.restore();
+  }
+});
+
+test('MEDIA-11: used 冷却锚定消费时刻，素材生产时刻不参与判定', async () => {
+  const dir = await freshDir('cooldown-anchor');
+  const pending = path.join(dir, 'image', 'pending');
+  await mkdir(pending, { recursive: true });
+  const file = path.join(pending, '0000000000001-old.png');
+  await writeFile(file, 'old-bytes');
+  // 生产于 2 小时前：若按 mtime 判冷却，刚消费完就会被 sweep 立刻回收，冷却形同虚设。
+  const producedAt = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+  await utimes(file, producedAt, producedAt);
+  const stub = stubFetch(imageResponse);
+  try {
+    const pool = new MediaPool(baseConfig(dir, { offline: true, cooldownMs: 60_000 }));
+    assert.match(String(await pool.take('image')), /^data:image\/png;base64,/u);
+    assert.equal((await readdir(path.join(dir, 'image', 'used'))).length, 1);
+    assert.equal(await pool.sweep('image'), 0, '刚消费完仍在冷却，不得回收');
+    assert.equal(await pool.sweep('image', Date.now() + 60_001), 1, '冷却结束才回收');
+    assert.equal((await pool.stats('image')).pending, 1);
+  } finally {
+    stub.restore();
   }
 });
 

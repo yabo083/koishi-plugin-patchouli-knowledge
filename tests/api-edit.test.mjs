@@ -124,11 +124,14 @@ function createStore(initialRecord) {
 
 function createRouter({ verbs = ['get', 'post', 'put', 'delete'] } = {}) {
   const routes = new Map();
+  const middlewares = [];
   const router = {};
   for (const verb of verbs) {
     router[verb] = (route, handler) => routes.set(`${verb.toUpperCase()} ${route}`, handler);
   }
-  return { router, routes };
+  // 管理面守卫挂在 `use` 上；缺了它插件会 fail closed 跳过全部 /api 路由，这里照实记录。
+  router.use = (route, middleware) => { middlewares.push({ route, middleware }); };
+  return { router, routes, middlewares };
 }
 
 async function callRoute(routes, key, { params = {}, body, query = {} } = {}) {

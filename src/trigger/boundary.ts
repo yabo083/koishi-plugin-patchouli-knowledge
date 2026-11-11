@@ -25,6 +25,15 @@ export const DEFAULT_BOUNDARY_DROP_RATIO = 0.35;
 /** 默认绝对上限：候选点重合度高于该值说明两侧仍是同一词域，不报点。 */
 export const DEFAULT_BOUNDARY_ABSOLUTE_MAX = 0.25;
 
+/**
+ * 流式上报的去重窗口容量。
+ *
+ * 候选点的 `at` 取块首消息时间戳，而块按到达顺序封存，因此 `at` 单调不减 ——
+ * 「同一个 `at` 被重复定格」只可能发生在相邻若干块之间。容量受限的滑窗与全量
+ * `Set` 判定等价，却不会随群生命周期无界增长（旧的 `Set` 只有 `reset()` 才清空）。
+ */
+const REPORTED_AT_WINDOW = 8;
+
 /** 实质字符：字母 / 数字 / 组合记号；表情、标点、空白一律剔除。 */
 const SIGNIFICANT_CHAR_PATTERN = /[\p{L}\p{N}\p{M}]/u;
 
@@ -252,7 +261,13 @@ export class LexicalBoundaryDetector {
   private readonly recentDepths: number[] = [];
   /** 已封存的完整非空块总数，即 nb 序列长度 K。 */
   private completeBlocks = 0;
-  private readonly reportedAts = new Set<number>();
+  /**
+   * 已上报切点的去重窗口（容量 `REPORTED_AT_WINDOW`）。
+   *
+   * 不用无界 `Set`：每个候选点 add 一个 `at`、只有 `reset()` 才清空，长跑进程的内存
+   * 会随候选点数量线性增长。`at` 随块首时间戳单调不减，容量受限的滑窗判定等价。
+   */
+  private readonly reportedAts: number[] = [];
   /** 已定格待回吐的候选（闸门未开或同 push 多产出时暂存）。 */
   private readonly pending: BoundaryCandidate[] = [];
 
@@ -331,10 +346,13 @@ export class LexicalBoundaryDetector {
     }
     // at = nb[i+1] 的首条消息时间戳 = 次新块（新块是 nb[i+2]）。
     const at = this.recentBlocks[this.recentBlocks.length - 2].firstAt;
-    if (this.reportedAts.has(at)) {
+    if (this.reportedAts.includes(at)) {
       return;
     }
-    this.reportedAts.add(at);
+    this.reportedAts.push(at);
+    if (this.reportedAts.length > REPORTED_AT_WINDOW) {
+      this.reportedAts.shift();
+    }
     this.pending.push({ at, score: drop });
   }
 
@@ -347,7 +365,7 @@ export class LexicalBoundaryDetector {
     this.recentBlocks.length = 0;
     this.recentDepths.length = 0;
     this.completeBlocks = 0;
-    this.reportedAts.clear();
+    this.reportedAts.length = 0;
     this.pending.length = 0;
   }
 }

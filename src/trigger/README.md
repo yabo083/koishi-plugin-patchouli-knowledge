@@ -258,7 +258,8 @@ $$
 
 **边界切分**（`noteBoundary` → `sliceAt`）：语义层给出 `{ at, confidence }`，状态机只做执行。
 
-- 丢弃：`confidence < MIN_BOUNDARY_CONFIDENCE(0.5)`、相位不是 `BURSTING`/`COOLING`、`at <= lastSettledTime`、`at <= lastBoundaryAt`（单调水位）、`at` 不落在 `[buffer[0].timestamp, buffer[len-1].timestamp]` 内、主动录制期缓冲 `< 25` 条。
+- 丢弃：`confidence < MIN_BOUNDARY_CONFIDENCE(0.5)`、相位不是 `BURSTING`/`COOLING`、`at <= lastBoundaryAt`（单调水位）、`at` 不落在 `[buffer[0].timestamp, buffer[len-1].timestamp]` 内、主动录制期缓冲 `< 25` 条。
+- **时间基准**：`at` 与缓冲里的 `message.timestamp` 都在**原始时间戳域**，因此判据只与原始域水位 `lastBoundaryAt` 比较；不比较逻辑时间 `lastSettledTime`（逻辑时间可能因未来戳 / 投递滞后永久领先，跨域比较会把每条合法切点都判成陈旧）。「已交付不复切」由 `lastBoundaryAt` + 缓冲区间判据共同保证：缓冲只保存未交付消息。
 - 交付：`timestamp < at` 的消息作为独立 `DiscussionSession`（`partial: true`，`endTime = max(该段最后一条, sessionStartTime)`，`triggerReason` 追加 `；话题边界切分（t=<at>）`），其余留在缓冲；`sessionStartTime` 推进到 `at`、`peakRate` 归零、`completedSessions += 1`、`lastSettledTime` 取最大值。
 - **相位不变**：不进入 `SUMMARIZING`、不重算 $t_{\text{cool}}$、不重置平息定时器。
 
@@ -290,7 +291,8 @@ $$
   1. **预热**：前 `POTENTIAL_BASELINE_WARMUP = 20` 个 `IDLE` 样本无条件入库——`b_Q` 从 0 起步时上行滞回退化为 $Q \le 0.5$，而稳态闲聊的 $Q$ 在数十量级，一个样本也学不到；
   2. **冷启动上行参照**：预热后上行滞回的参照取 $\max(b_Q, \Theta_{\min})$，即 $Q \le \max(b_Q,\Theta_{\min}) \cdot 1.3 + 0.5$ 且 $Q < \Theta_{\min} \times 0.85$。$Q$ 从 ~1 爬到数十，若始终用 $b_Q \cdot 1.3$，基线只能按 30% 步进、永远追不上本群日常量级；$b_Q \ge \Theta_{\min}$ 后退化为 §4.3 的原式。
 - 注意（标定项）：$Q < \Theta_{\min} \times 0.85$ 这道冻结意味着**日常 $Q$ 高于 $0.85\Theta_{\min}$ 的群学不到基线**，$\Theta_{\text{cool}} = 1.1 \cdot \max(\Theta_{\min}/\text{burstMultiplier}, b_Q)$ 可能只比该群的日常 $Q$ 高一点点，于是「$Q$ 衰减到 $\Theta_{\text{cool}}$」的 $\tau$ 项会主导结算耗时（实测：日常 $Q = 54.0$、$\Theta_{\text{cool}} = 55.0$ 时冷却需 ~20 分钟）。这不是状态机缺陷，是门限间距的标定问题。
-- 建仓回溯：突发成立时从最近消息环取 `timestamp > lastSettledTime` 的全部消息（保留 `POTENTIAL_PREROLL_MS = 10min`，容量 `RECENT_MESSAGE_CAPACITY = 400`），因此慢聊里已滑出 60 秒速率窗口的开场长文也会进入本轮缓冲。
+- 建仓回溯：突发成立时从最近消息环取 `at > lastSettledTime` 的全部消息（保留 `POTENTIAL_PREROLL_MS = 10min`，容量 `RECENT_MESSAGE_CAPACITY = 400`），因此慢聊里已滑出 60 秒速率窗口的开场长文也会进入本轮缓冲。环条目与滑窗同构（`{ message, at }`，`WindowEntry`），**cutoff 与种子过滤都用归一化逻辑时间 `at`**：逻辑时间 = `max(原始 timestamp, lastMessageTime + 墙钟流逝)`，一旦出现未来戳或投递滞后就会永久高于原始 `timestamp`，两套时基混用会让 cutoff 抬过所有诚实原始戳、环逐条自剪，`potentialSeed` 也随之恒为空（建仓时连触发消息都进不来）。
+- 门限下限：`thetaMin ≥ 1e-3 > 0` 由参数域强制（见 §6），因此 `Θ_cool` 在冷启动 `b_Q = 0` 时仍然为正；否则 `potentialCrossingAt` 对非正阈值恒返 `null`，群永驻 `BURSTING`、只剩软切片。
 - 结算下限：$\max\bigl(|\text{buffer}|, \lfloor N_{\text{equiv}}\rfloor\bigr) \ge \text{minDiscussionMessages}$ **且** $|\text{buffer}| \ge 4$；$N_{\text{equiv}}$ 只在 `finalize` 时用临时跟踪器顺序折算一次。
 
 ---
@@ -349,6 +351,7 @@ interface DetectorConfig {
   options?: Partial<TriggerOptions>;      // 缺省取 DEFAULT_TRIGGER_OPTIONS
   onQuiescence: (session: DiscussionSession) => void | Promise<void>; // 必填
   onDiscard?: (info: DetectorDiscardInfo) => void;  // 判定不足丢弃时的诊断口（纯观测，可选）
+  onManualSessionEnd?: (channelId: string, reason: ManualSessionEndReason) => void; // 书记员会话结束（stop / fuse），宿主据此清档
   onError?: (error: unknown) => void;     // 默认 console.error
   baseline?: BaselineEstimator;           // 可注入共享估算器
   now?: () => number;                     // 可注入时钟（毫秒）
@@ -358,9 +361,15 @@ interface DetectorConfig {
 onMessage(message: ChatMessage): CadenceMetrics
 getStatus(channelId: string, at?: number): CadenceMetrics
 updateOptions(channelId: string, options: Partial<TriggerOptions>): CadenceMetrics
+evaluateVerdicts(channelId: string, at?: number): TriggerVerdicts | null   // 两套判据的同期裁决（shadow 对照）
 tick(at?: number): void
 completeSummarizing(channelId?: string): void
+noteBoundary(channelId: string, at: number, confidence: number): void      // 语义层边界标注（同步、无模型）
+startManualSession(channelId: string): CadenceMetrics
+stopManualSession(channelId: string): CadenceMetrics
+restoreManualSession(channelId: string, messages: readonly ChatMessage[], deliveredUpTo?: number): CadenceMetrics
 getState(channelId: string): GroupCadenceState | undefined
+getOptions(channelId: string): TriggerOptions
 hasChannel(channelId: string): boolean
 channelIds(): string[]
 reset(channelId?: string): void
@@ -369,13 +378,15 @@ readonly baseline: BaselineEstimator
 size: number
 ```
 
+`startManualSession` / `stopManualSession` / `restoreManualSession` 的语义见 §4.6（录制期屏蔽自动相位迁移，结束/熔断以 ≥ 2 条为交付下限）。
+
 `GroupCadenceState` 相对初版新增只读字段 `quiescenceFactor: number`：本轮平息期实际采用的动态倍率（未延长为 `1`，延长为 `1.2 ~ 2.2`），供 UI / 诊断读取。
 
 模块级导出：`DEFAULT_TRIGGER_OPTIONS`、`BUFFER_SOFT_SLICE_MESSAGES`、`DYNAMIC_QUIESCENCE_SAMPLE`、`QUIESCENCE_EXTENSION_BASE / STEP / MAX`、`LONG_MESSAGE_THRESHOLD`、`DEFAULT_MAX_BURST_CEILING_RATIO`、`normalizeTriggerOptions()`、`burstThreshold()`、`computeDynamicQuiescence()`；并再导出 `filter.ts` 的 `evaluateWindow()` / `evaluateWindowEntries()` / `stripMessageMarkup()` / `effectiveTextLength()` / `codePointLength()` 以及 `MIN_EFFECTIVE_TEXT_LENGTH` / `ENTROPY_PREFIX_LENGTH` / `MIN_UNIQUE_SPEAKERS` / `MIN_ENTROPY_RATIO`。
 
 类型导出：`GroupCadenceState | WindowEntry | DetectorConfig | DetectorDiscardInfo | QuiescenceHandler | TriggerScheduler | CancelTimer | QuiescenceSignals | DynamicQuiescence | WindowEvaluation | WindowMessage`。
 
-`DetectorDiscardInfo`：`{ channelId: string; messageCount: number; minDiscussionMessages: number; peakRate: number; triggerReason: string }`——缓冲不足丢弃时的完整判定依据（`messageCount` 为实际被丢弃的缓冲条数，`triggerReason` 含次级突发波数）。
+`DetectorDiscardInfo`（8 字段）：`{ channelId: string; messageCount: number; minDiscussionMessages: number; peakRate: number; triggerReason: string; startTime: number; endTime: number; messages: ChatMessage[] }`——缓冲不足丢弃时的完整判定依据（`messageCount` 为实际被丢弃的缓冲条数，`triggerReason` 含次级突发波数，`startTime` / `endTime` 为本轮讨论起止的逻辑时间，`messages` 为**被丢弃的消息全集**的只读副本，供宿主留证落盘）。
 
 ### 5.3 回调契约
 
@@ -393,9 +404,18 @@ size: number
 | 项 | 约定 |
 | :--- | :--- |
 | 调用时机 | `COOLING` 观察期满但缓冲条数 `< minDiscussionMessages` 时，**先于** `phase = 'IDLE'` 恰好调用一次 |
-| 入参 | `DetectorDiscardInfo`（判定依据全量，不含消息正文） |
+| 入参 | `DetectorDiscardInfo` 全 8 字段：判定依据（`channelId` / `messageCount` / `minDiscussionMessages` / `peakRate` / `triggerReason` / `startTime` / `endTime`）**外加被丢弃的消息全集** `messages`（只读副本） |
 | 异常隔离 | 同步 throw 转交 `onError`；相位照常回到 `IDLE`，状态机不受影响 |
-| 用途 | 让「缓冲不足未沉淀」在运维日志里可见，用于区分「未触发」与「插件故障」 |
+| 用途 | 让「缓冲不足未沉淀」在运维日志里可见，用于区分「未触发」与「插件故障」；带正文才能复核是冷群短对话还是门限误杀 |
+
+`onManualSessionEnd`（可选，纯观测口）：
+
+| 项 | 约定 |
+| :--- | :--- |
+| 调用时机 | `stopManualSession`（`reason = 'stop'`）与录制期 2h 静默熔断（`reason = 'fuse'`）各恰好一次 |
+| 入参 | `(channelId, reason: 'stop' \| 'fuse')` |
+| 异常隔离 | 同步 throw 转交 `onError`，相位迁移不受影响 |
+| 用途 | 宿主据此删除 `scribe/<channelId>.jsonl`，避免重启时把已结束的会话再次恢复、再次交付 |
 
 ### 5.4 与本地仓储的对接（`CadenceStateSnapshot`）
 
@@ -435,8 +455,12 @@ detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { res
 | `minDiscussionMessages` | 12 | 数值 [0, 100000] | 有效沉淀的最低消息数（允许小数：11.5 ≡ 至少 12 条） |
 | `maxBufferMessages` | 500 | 整数 [1, 100000] | 缓冲上限（防 OOM） |
 | `baselineEwmaAlpha` | 0.05 | [1e-4, 1] | 基线学习平滑系数 |
+| `triggerMode` | `'rate'` | `'rate' \| 'potential' \| 'shadow'` | 判据层：`rate` 速率双门限；`potential` 由信息势能裁决相位；`shadow` 仍由速率裁决、只把 `metrics.potential` 写进观测 |
+| `thetaMin` | 20 | **正数** [1e-3, 1e6] | 势能突发门限下限 $\Theta_{\min}$（nat 累加）；`0` 会让冷启动 $\Theta_{\text{cool}} = 0$、永不冷却，故拒绝 |
+| `rhoMin` | 1.2 | [0, 1e6] | 信息密度下限 $\rho_{\min}$（Δnat/条），与 $Q > \Theta_{\text{burst}}$ 构成 AND 双判据 |
+| `potentialAutoTuning` | 未设置（视同 `false`） | 布尔 | `shadow` 对照时让两套门限同步参与 AIMD（`both` 目标）；关闭时势能侧只吃时间衰减 |
 
-越界、非数值、`maxBufferMessages` 非整数、以及 `coolingRatioThreshold >= burstMultiplier`（迟滞带消失）一律抛 `RangeError`，不做静默纠正。
+越界、非数值、`maxBufferMessages` 非整数、`triggerMode` 非枚举值、`potentialAutoTuning` 非布尔、以及 `coolingRatioThreshold >= burstMultiplier`（迟滞带消失）一律抛 `RangeError`，不做静默纠正。
 
 ---
 
@@ -447,7 +471,7 @@ detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { res
 - **定时器**：`BURSTING` 期按 §4.4 的回落时刻预约一次求值；`COOLING` 期按 deadline 预约。定时器一律 `unref()`，不阻止进程退出；可经 `scheduler` 注入假定时器做确定性测试。
 - **兜底**：`tick()` / `getStatus()` / `updateOptions()` 都会先结算再重排定时器，因此即便定时器被宿主休眠暂停，状态机仍会在下一次访问时收敛到正确相位。
 - **防重复沉淀**：每轮结算记录 `lastSettledTime`，新会话从该时刻之后的消息开始播种，避免同一批消息被两轮词条重复消费。
-- **内存**：`window` 只保留窗口内消息；`buffer` 达到 120 条立即软切片交付并清空（相位不变），`maxBufferMessages` 作为硬上限兜底，溢出丢弃最旧消息并计入 `droppedMessages`。
+- **内存**：`window` 只保留窗口内消息；`buffer` 达到 120 条立即软切片交付并清空（相位不变），`maxBufferMessages` 作为硬上限兜底，溢出丢弃最旧消息并计入 `droppedMessages`；势能模式另有回溯环 `POTENTIAL_PREROLL_MS = 10min` / `RECENT_MESSAGE_CAPACITY = 400` 双约束（条目按逻辑时间淘汰）；L0 流式边界标注器的上报去重窗口固定容量 `REPORTED_AT_WINDOW = 8`（`at` 单调，等价于全量去重，但不会随群生命周期增长）。
 
 ---
 
@@ -467,7 +491,7 @@ detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { res
 | **DYNQ-02** | 动态截止生效 | 基础 60 s × 2.2：80 s 不结算、140 s 结算 |
 | **FREEZE-01** | 基线绝对冻结 | 突发期 `isLearning = false` 且 `getRate` 不变；结算后解冻 |
 | **SLICE-01** | 软切片 | 缓冲达 120 条交付一次切片，相位仍为 `BURSTING`，缓冲重新累积 |
-| **DISCARD-01** | 缓冲不足诊断 | `onDiscard` 恰好 1 次且五字段与实际缓冲/峰值一致；无沉淀回调；相位回 `IDLE` |
+| **DISCARD-01** | 缓冲不足诊断 | `onDiscard` 恰好 1 次且 8 字段（含被丢弃消息全集 `messages`）与实际缓冲/峰值一致；无沉淀回调；相位回 `IDLE` |
 | **DISCARD-02** | 完备性标记 | 正常 `finalize` 交付 `partial === false` |
 | **DISCARD-03** | 软切片标记 | `flushSlice` 交付 `partial === true`、`triggerReason` 含「软切片」、相位不变 |
 | **DISCARD-04** | 回调异常隔离 | `onDiscard` 抛错仅转交 `onError`；相位仍回 `IDLE`，随后可再次进入 `BURSTING` |
@@ -489,3 +513,4 @@ node node_modules/typescript/bin/tsc --noEmit   # 0 error
 | 2026-10-26 | 诊断与反馈隔离：新增 `DetectorDiscardInfo` 与 `DetectorConfig.onDiscard`（缓冲不足丢弃不再静默）；`DiscussionSession.partial` 区分软切片（`true`）与平息结算（`false`），软切片片段不得作为 AIMD 门限调节依据 |
 | 2026-10-26 | 物理层重构：新增 `filter.ts`（Satori/CQ 剥离、有效速率、独立发言人数、信息熵率、平均字符长）；突发判据叠加 `uniqueSpeakers ≥ 2` 与 `entropyRatio ≥ 0.6`；新增动态语义平息期（1.2~2.2×）；基线改为脱离 IDLE 绝对冻结；缓冲满 120 条软切片；`minDiscussionMessages` 放宽为连续值以支持 AIMD |
 | 2026-10-27 | 三层正交加固（修复高位基线锁死慢热讨论）：① 基线按真实时间差指数衰减（`BaselineEstimator.decay` / `getLastTimestamp`，`MIN_BASELINE_FLOOR = 1.0`、`BASELINE_DECAY_HALF_LIFE_MS = 15 min`），静默越长基线越贴底噪；② 突发门限加绝对天花板 `DEFAULT_MAX_BURST_CEILING_RATIO = 1.8`；③ 学习闸门重构为双向：下行无条件学习（解高位死锁），上行严苛滞回 + 消息间隔时间加权 α |
+| 2026-11-11 | 势能模式四处缺陷修复（P2-A~E）：① 建仓回溯环条目改存 `{ message, at }`，cutoff 与 `potentialSeed` 过滤统一用归一化逻辑时间 `at`（原先逻辑时间算 cutoff 却比原始 `timestamp`，任一条未来戳即让环自剪成空、种子恒为空）；② `noteBoundary` 去掉跨域的 `at <= lastSettledTime` 判据，只与原始域水位 `lastBoundaryAt` + 缓冲区间判据比较；③ `thetaMin` 下限收紧为 `1e-3`（`0` 会让冷启动 `Θ_cool=0`、`potentialCrossingAt` 恒 `null`、群永驻 BURSTING）；④ `LexicalBoundaryDetector` 的 `reportedAts` 从无界 `Set` 改为容量 8 的滑窗（`at` 单调，判定等价）；⑤ `finalize` 先判定后清空缓冲 + `settleDue` 统一走 `settleDueSafely`（异常转 `onError`，不再丢整轮缓冲），`effectiveSessionCount` 对非字符串 `userId` 用占位发言人；⑥ `PotentialTracker.peek` 夹紧到 `lastAt`（回看不放大残余势能）。 |

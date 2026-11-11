@@ -101,6 +101,13 @@ const STORE_VERSION = 1;
 const DEFAULT_RECENT_LIMIT = 20;
 const DEFAULT_DATABASE_DIR = '.patchouli';
 const DEFAULT_DATABASE_FILE = 'store.json';
+/**
+ * 孤儿临时文件的年龄阈值（毫秒）。
+ *
+ * 写盘本身是毫秒级的，1 小时前的 `.tmp` 必然是崩溃残留；用墙钟判断，因为 mtime 是
+ * 文件系统时间，与可注入的逻辑时钟无关。
+ */
+const ORPHAN_TEMP_MS = 60 * 60 * 1000;
 
 /**
  * 参与持久化的**数值**触发参数（`triggerMode` 是字符串枚举，由 `isTriggerMode` 单独校验）。
@@ -483,26 +490,64 @@ export class LocalStore {
 
   private async load(): Promise<StoreDocument> {
     if (this.snapshot !== undefined) return this.snapshot;
+    await this.sweepTempFiles();
+    // 首次加载与 `serialize` 队列里的首次 commit 会并发：读路径不排队，所以每个
+    // `await` 之后都要重查 `snapshot`。否则「读到旧文件 → commit 写入新快照 → 这里
+    // 再用旧内容覆盖」会让刚写进去的那一条永久丢失（下一次 load 直接从内存返回旧值）。
+    if (this.snapshot !== undefined) return this.snapshot;
 
     let text: string;
     try {
       text = await fs.readFile(this.filePath, 'utf8');
     } catch (error) {
       if (isErrnoCode(error, 'ENOENT')) {
-        this.snapshot = emptyDocument();
+        // 读文件期间首次 commit 可能已经落盘并装了新快照：ENOENT 只说明「当时还没有」。
+        this.snapshot ??= emptyDocument();
         return this.snapshot;
       }
       throw error;
     }
+    if (this.snapshot !== undefined) return this.snapshot;
 
+    let parsed: StoreDocument | undefined;
     try {
       const raw: unknown = JSON.parse(text);
-      this.snapshot = parseDocument(raw);
+      parsed = parseDocument(raw);
     } catch {
-      await this.quarantineCorruptFile();
-      this.snapshot = emptyDocument();
+      // 解析失败只在没有并发落盘时隔离：并发的 commit 已经用合法内容覆盖了同一路径。
+      if (this.snapshot === undefined) await this.quarantineCorruptFile();
     }
+    this.snapshot ??= parsed ?? emptyDocument();
     return this.snapshot;
+  }
+
+  /**
+   * 清理崩溃残留的写盘临时文件。
+   *
+   * `commit()` 在 `writeFile` 与 `rename` 之间被杀掉时，同目录会留下
+   * `<store>.json.<pid>.<ts>.tmp`。用**年龄**而不是 pid 判断：本进程正在写的临时文件
+   * 年龄必然是毫秒级，1 小时前的不可能是活跃写入（mtime 是墙钟，故不能用注入时钟）。
+   */
+  private async sweepTempFiles(): Promise<void> {
+    const directory = nodePath.dirname(this.filePath);
+    const prefix = `${nodePath.basename(this.filePath)}.`;
+    let names: string[];
+    try {
+      names = await fs.readdir(directory);
+    } catch {
+      return;
+    }
+    const now = Date.now();
+    for (const name of names) {
+      if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+      const path = nodePath.join(directory, name);
+      try {
+        if (now - (await fs.stat(path)).mtimeMs < ORPHAN_TEMP_MS) continue;
+        await fs.rm(path, { force: true });
+      } catch {
+        // 并发删除 / 权限问题：清理是尽力而为，失败不影响加载。
+      }
+    }
   }
 
   private async commit(next: StoreDocument): Promise<void> {

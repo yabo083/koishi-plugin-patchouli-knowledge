@@ -96,7 +96,7 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 ```
 
 - 内部直接复用私有 `complete()`：ChatLuna 通道优先、`auto` 模式下异常回退 standalone、`response_format` 降级与有界重试全部一致；
-- 与 `dispatch()` 的区别只有一条：**不做沉淀输出校验**（不解析 `qualityScore` / `discardReason`，不构造 `WikiEntry`），失败直接向上抛，由调用方决定零写入还是降级；
+- 与 `dispatch()` 的区别有两条：① **不做沉淀输出校验**（不解析 `qualityScore` / `discardReason`，不构造 `WikiEntry`），失败直接向上抛，由调用方决定零写入还是降级；② **不继承 `responseFormat` 的 structured 契约**——`structured` 下发的是词条 JSON Schema（15 个必填字段、`additionalProperties:false`），主题校准返回 `{topics:[…]}` 必然不符；`invokeRaw` 固定按 `json_object`（`responseFormat==='text'` 时按 `text`）请求，主题输出由提示词骨架 + 本地校验约束；
 - 因此 `invokeRaw` 不得被用来绕过 dispatcher 的沉淀契约写入词条。
 
 ### 2.3 `DispatcherResult`

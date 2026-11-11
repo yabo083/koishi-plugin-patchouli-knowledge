@@ -38,7 +38,7 @@ interface TopicChannelState {
 export interface TopicSchedulerDeps {
   /** 待整理的群；返回空数组时视为「暂无目标」，不会扫描全库。 */
   channels: () => readonly string[] | Promise<readonly string[]>;
-  /** 真正执行一次主题校准（通常接 `PatchouliKnowledgeSystem.runTopics`）。 */
+  /** 真正执行一次主题校准（接 `PatchouliKnowledgeSystem.runTopicsDirect`，避免递归回调度器）。 */
   run: (channelId: string, options: { force?: boolean }) => Promise<TopicRunResult>;
   /** 水位文件绝对路径（`<wikiDir>/.patchouli/topics-state.json`）。 */
   statePath: string;
@@ -107,7 +107,8 @@ function describeError(error: unknown): string {
 /**
  * 每日主题校准调度器。
  *
- * `start()` 先读水位再排下一个事件；`runNow(force)` 无视水位立刻跑一轮（管理指令使用）。
+ * `start()` 先读水位再排下一个事件；`runNow(force)` / `runChannelNow(id, force)` 立刻跑一轮
+ * （管理入口使用），同样写日切水位，避免手动跑完当天又白跑一次定时。
  */
 export class TopicScheduler {
   private readonly deps: TopicSchedulerDeps;
@@ -120,6 +121,15 @@ export class TopicScheduler {
   private timer: TopicTimerHandle | undefined;
   private disposed = false;
   private ticking = false;
+  /**
+   * 单群执行锁：`runNow` / 管理入口与定时 `tick` 可能同时触发同一个群，
+   * 并入同一次执行（共用结果），避免同群双跑、重复扣模型调用。
+   */
+  private readonly inflight = new Map<string, Promise<TopicRunResult>>();
+  /** 水位临时文件序号：并发写各自的 temp，绝不共用同一个文件。 */
+  private persistSeq = 0;
+  /** 水位写盘串行队列：并发 persist 依次落盘，最后一次 rename 一定是完整文档。 */
+  private persistQueue: Promise<void> = Promise.resolve();
 
   constructor(config: TopicConfig, deps: TopicSchedulerDeps) {
     if (!deps || typeof deps.statePath !== 'string' || deps.statePath.trim() === '') {
@@ -155,6 +165,15 @@ export class TopicScheduler {
       results.push(await this.runChannel(channelId, force));
     }
     return results;
+  }
+
+  /**
+   * 立刻为单个群跑一轮（管理入口的「手动触发」）。
+   *
+   * 与定时 `tick` 共用单群锁，并像定时一样写日切水位——手动跑完当天 04:00 不会再跑一次。
+   */
+  async runChannelNow(channelId: string, force = true): Promise<TopicRunResult> {
+    return this.runChannel(channelId, force);
   }
 
   dispose(): void {
@@ -210,7 +229,23 @@ export class TopicScheduler {
     return now - state.at >= this.retryDelayMs;
   }
 
-  private async runChannel(channelId: string, force: boolean): Promise<TopicRunResult> {
+  /**
+   * 单群执行入口：同一群的并发调用并入同一次执行（共享结果）。
+   *
+   * 锁在 `runChannel` 层而不在 `tick`：`runNow` 与定时 `tick` 走的都是这里，
+   * 因此「手动 + 定时」撞车时也只真正跑一次。
+   */
+  private runChannel(channelId: string, force: boolean): Promise<TopicRunResult> {
+    const existing = this.inflight.get(channelId);
+    if (existing !== undefined) return existing;
+    const task = this.executeChannel(channelId, force).finally(() => {
+      this.inflight.delete(channelId);
+    });
+    this.inflight.set(channelId, task);
+    return task;
+  }
+
+  private async executeChannel(channelId: string, force: boolean): Promise<TopicRunResult> {
     const now = this.clock();
     const dayKey = localDayKey(now);
     const previous = this.state.channels[channelId];
@@ -292,9 +327,20 @@ export class TopicScheduler {
     }
   }
 
-  private async persist(): Promise<void> {
+  private persist(): Promise<void> {
+    const task = this.persistQueue.then(() => this.writeState());
+    // 队列自身永不 reject，单次写失败不影响后续 persist。
+    this.persistQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private async writeState(): Promise<void> {
     const target = this.deps.statePath;
-    const temp = `${target}.tmp-${process.pid}`;
+    this.persistSeq += 1;
+    const temp = `${target}.tmp-${process.pid}-${this.persistSeq}`;
     const body = `${JSON.stringify(this.state, null, 2)}\n`;
     try {
       await fs.mkdir(nodePath.dirname(target), { recursive: true });
@@ -306,5 +352,3 @@ export class TopicScheduler {
     }
   }
 }
-
-export const TOPIC_DAY_MS = DAY_MS;

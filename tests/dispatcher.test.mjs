@@ -483,6 +483,7 @@ test('DISPATCH-06: Prompt 矩阵彻底移除参数反馈并声明自评契约', 
     MODEL_OUTPUT_SKELETON,
     PATCHOULI_SYSTEM_PROMPT: fullPrompt,
     PATCHOULI_SYSTEM_PROMPT_CONCISE: concisePrompt,
+    TOPIC_CURATOR_SYSTEM_PROMPT: topicPrompt,
   } = await import('../lib/index.js');
 
   for (const prompt of [fullPrompt, concisePrompt]) {
@@ -495,6 +496,14 @@ test('DISPATCH-06: Prompt 矩阵彻底移除参数反馈并声明自评契约', 
     assert.ok(prompt.includes('LOW_DENSITY'));
     assert.ok(prompt.includes('FRAGMENTED'));
   }
+
+  // 署名双链契约：脱敏按 `[[昵称]]` 做字典精确替换，裸名只能吃兼容层。
+  // 精简预设与主题提示词都必须显式要求双链写法，否则这两条路径会退回裸名。
+  for (const prompt of [concisePrompt, topicPrompt]) {
+    assert.ok(prompt.includes('[['), '提示词必须给出 `[[昵称]]` 双链写法');
+    assert.ok(prompt.includes('双链'), '提示词必须显式声明双链契约');
+  }
+  assert.ok(fullPrompt.includes('双链'));
 
   assert.equal(MODEL_OUTPUT_SKELETON.includes('parameterFeedback'), false);
   assert.ok(MODEL_OUTPUT_SKELETON.includes('"qualityScore": 0.86'));

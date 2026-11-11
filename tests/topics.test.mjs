@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { LocalStore } from '../lib/wiki/storage.js';
 import { TopicCurator } from '../lib/wiki/topics.js';
 import { WikiEngine, renderEntryMarkdown } from '../lib/wiki/engine.js';
+import { ModelDispatcher } from '../lib/index.js';
 
 const TEST_ROOT = fileURLToPath(new URL('../tmp/test-topics', import.meta.url));
 
@@ -440,4 +441,114 @@ test('TOPIC-07: 主题 Markdown 输出 `## 主题综述` 与 `## 时间轴`，�
   assert.ok(markdown.includes('## 原始言论 / 金句采撷'));
   assert.ok(markdown.includes('第一段主题综述。\n\n第二段继续推进。'));
 
+});
+
+test('TOPIC-10: structured 模式下主题校准不复用词条 JSON Schema', async () => {
+  const dir = await freshDir('structured-format');
+  const { engine, store } = await seedFragments(dir);
+
+  const bodies = [];
+  const dispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'structured' },
+    {
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'resp_topic',
+            object: 'response',
+            status: 'completed',
+            output: [
+              {
+                type: 'message',
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'output_text',
+                    text: topicPayload([topicItem('group-1', ['frag-a', 'frag-b'])]),
+                  },
+                ],
+              },
+            ],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 10 },
+          }),
+          text: async () => '',
+        };
+      },
+    },
+  );
+
+  // 走真实调度器通道，复现插件里 `invoke: (messages) => dispatcher.invokeRaw(messages)` 的接线。
+  const curator = new TopicCurator({
+    engine,
+    store,
+    invoke: async (messages) => dispatcher.invokeRaw(messages),
+    now: () => NOW,
+  });
+
+  const result = await curator.runChannel(CHANNEL_ID, makeConfig());
+  assert.equal(result.skippedReason, undefined, `主题校准必须成功：${result.detail ?? ''}`);
+  assert.equal(result.createdTopicIds.length, 1);
+  assert.equal(bodies.length, 1, '主题校准只允许一次模型调用');
+
+  const body = bodies[0];
+  // 主题输出是 `{topics:[…]}`，与词条 JSON Schema 形状不同：structured 会让模型永远补不齐字段。
+  assert.deepEqual(body.text, { format: { type: 'json_object' } }, '主题校准必须走 json_object');
+  assert.equal('json_schema' in body.text.format, false);
+
+  // 词条契约字段一个都不能下发。
+  const serialized = JSON.stringify(body);
+  for (const field of ['shouldDiscard', 'debateMatrix', 'qualityScore', 'additionalProperties']) {
+    assert.equal(serialized.includes(field), false, `请求体不得携带词条字段 ${field}`);
+  }
+});
+
+test('TOPIC-11: 宿主关闭 JSON 模式时主题校准降级为 text，而不是硬发 json_object', async () => {
+  const dir = await freshDir('text-mode');
+  const { engine, store } = await seedFragments(dir);
+
+  const bodies = [];
+  const dispatcher = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'structured' },
+    {
+      jsonMode: false,
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: 'resp_topic_text',
+            object: 'response',
+            status: 'completed',
+            output: [
+              {
+                type: 'message',
+                role: 'assistant',
+                content: [
+                  { type: 'output_text', text: topicPayload([topicItem('group-1', ['frag-a', 'frag-b'])]) },
+                ],
+              },
+            ],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 10 },
+          }),
+          text: async () => '',
+        };
+      },
+    },
+  );
+
+  const curator = new TopicCurator({
+    engine,
+    store,
+    invoke: async (messages) => dispatcher.invokeRaw(messages),
+    now: () => NOW,
+  });
+
+  const result = await curator.runChannel(CHANNEL_ID, makeConfig());
+  assert.equal(result.skippedReason, undefined, `主题校准必须成功：${result.detail ?? ''}`);
+  assert.equal(bodies.length, 1);
+  assert.equal('text' in bodies[0], false, 'jsonMode=false 时必须退回纯文本输出');
 });

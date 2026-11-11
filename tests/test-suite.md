@@ -285,3 +285,88 @@
 7. **双轨数据自洽**：每次成功沉淀必须同时生成 `raw/sessions/<id>.json`（只读可信源）与 `wiki/debates/<id>.md`（双链词条），二者消息 ID 与时间戳严格对齐。
 8. **索引增量闭环**：`data/llmwiki/index.md` 必须增量写入单行摘要，`data/llmwiki/log.md` 必须追加流水，且不破坏存量格式。
 9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），并在 `.patchouli/discards/` 留下该轮消息全集与判定依据（`kind` 区分 `MODEL` / `FLOOR` / `FAILURE`），不得静默吞没。
+
+---
+
+## 补充登记：2026-11-11 全量审计补齐的用例
+
+> 本节收录此前只在测试文件里存在、未登记到规格表的用例（`本次审计发现 62 条 CDC 漂移`）。
+> 描述列取自测试标题，断言细节以测试文件为准；后续新增用例请直接并入对应模块表。
+
+| 用例 | 覆盖点 | 文件 |
+| :--- | :--- | :--- |
+| **ALBUM-09** | 隐藏 Bot（chatluna-sandbox 之类模拟实例）不参与探测，零动作调用 | `albums.test.mjs` |
+| **API-CARD-02** | 宿主没有 puppeteer 时返回 503 且不伪造图片 | `api-card.test.mjs` |
+| **API-CARD-03** | 有 puppeteer 时出 JPEG 长图，且渲染内容已脱敏 | `api-card.test.mjs` |
+| **API-TRAFFIC-01** | /api/status 与 /api/series 回传 traffic + sampleMs + serverTime | `api.test.mjs` |
+| **API-TOPIC-01** | 主题校准参数读写、夹紧与只读状态 | `api.test.mjs` |
+| **API-TOPIC-02** | 手动主题校准按白名单群扇出、force 透传并返回逐群结果 | `api.test.mjs` |
+| **CARD-07** | 每周相册总结一页列出主题，不复制正文，PNG 裁剪到实际高度 | `card-delivery.test.mjs` |
+| **DELIVERY-BATCH-02** | 服务只有 deliver、没有 broadcast → NO_BROADCAST，不退化逐个投递 | `delivery-batch.test.mjs` |
+| **DELIVERY-BATCH-03** | 无投递服务时结构化失败，不抛出 | `delivery-batch.test.mjs` |
+| **DELIVERY-BATCH-04** | 空目标表直接成功返回，不发任何请求 | `delivery-batch.test.mjs` |
+| **PROTOCOL-05** | 流式读取超时归类为可重试传输失败，而不是「响应不可解析」 | `dispatcher.test.mjs` |
+| **ENTRY-DELIVER-02** | 配置改道后只发该群聊天，相册列表被忽略 | `entry-delivery.test.mjs` |
+| **ENTRY-DELIVER-03** | 改道目标允许带平台前缀，且不会重复加前缀 | `entry-delivery.test.mjs` |
+| **ENTRY-DELIVER-04** | 非法与重复的相册目标被丢弃 | `entry-delivery.test.mjs` |
+| **ENTRY-DELIVER-05** | 既无相册也未改道时返回空表（调用方据此告警） | `entry-delivery.test.mjs` |
+| **GATE-01-PLUGIN** | 低概率时跳过云端调度并落 MODEL/LOW_DENSITY 留证 | `judge-gate.test.mjs` |
+| **GATE-01-PLUGIN** | 高概率与不可用都必须照常调度云端大模型 | `judge-gate.test.mjs` |
+| **MASK-11** | 单字中文名在提及语境里必须替换（结构化字段同样） | `mask.test.mjs` |
+| **MEDIA-IDLE** | upstream headers do not disable response-body idle timeout | `media-proxy.test.mjs` |
+| **MEDIA-IPV6** | public literal is pinned without DNS and streams bytes unchanged | `media-proxy.test.mjs` |
+| **QQ-VIDEO-CARD** | mini-app detail_1 qqdocurl is retained as a navigation link | `qq-video-card.test.mjs` |
+| **QUOTE-FAILURE** | 真正的通道故障仍然告警并标记解析失败 | `quote-unavailable.test.mjs` |
+| **FORWARD-FAILURE** | 真正的合并转发通道故障仍然告警并标记解析失败 | `quote-unavailable.test.mjs` |
+| **RICH-10** | OneBot reply 后面自动附加的被回复内容镜像文本不被重复渲染 | `rich-message.test.mjs` |
+| **SCRIBE-STORE-02** | 并发 10 次 append 不丢行、不互相覆盖 | `scribe.test.mjs` |
+| **SCRIBE-STORE-03** | 启动恢复 15 条会话，不足 2 条的残留被删除 | `scribe.test.mjs` |
+| **SCRIBE-STORE-04** | 解析失败的记录保留文件、告警且不恢复 | `scribe.test.mjs` |
+| **SCRIBE-STORE-05** | 删除幂等，记录目录缺失时恢复不抛错 | `scribe.test.mjs` |
+| **SCRIBE-STORE-06** | 管理员白名单默认 fail closed，未登记用户一律拒绝 | `scribe.test.mjs` |
+| **SCRIBE-STORE-08** | 已交付水位随消息行落盘、只进不退，删除时一并清理 | `scribe.test.mjs` |
+| **SCRIBE-STORE-09** | 恢复只装载未交付部分，水位写回 lastSettledTime | `scribe.test.mjs` |
+| **SCRIBE-STORE-10** | logon 范围校验——插件停用 / 非白名单群明确拒绝 | `scribe.test.mjs` |
+| **TELEMETRY-10** | potential 模式闸门读 Θ_burst 与 ρ_min（不退回速率门限） | `telemetry.test.mjs` |
+| **TOPIC-SCHED-02** | 未到 04:00 不触发，过点后补跑 | `topic-scheduler.test.mjs` |
+| **TOPIC-SCHED-03** | 模型失败当天按 30 分钟退避重试，成功后封盘 | `topic-scheduler.test.mjs` |
+| **TOPIC-SCHED-04** | runNow(force) 无视日切水位，force 透传给聚合器 | `topic-scheduler.test.mjs` |
+| **FILTER-01** | 物理层剥离 Satori/CQ 码并过滤纯表情/单字/标点刷屏 | `trigger.test.mjs` |
+| **FILTER-02** | 有效速率按窗口折算，信息熵率暴露复读 | `trigger.test.mjs` |
+| **DYNQ-01** | computeDynamicQuiescence 四类语义信号按 1.2~2.2 倍延长 | `trigger.test.mjs` |
+| **DYNQ-02** | BURSTING 接近平息时按末尾语义延长 quiescence | `trigger.test.mjs` |
+| **FREEZE-01** | 突发期基线绝对冻结，结算后解冻 | `trigger.test.mjs` |
+| **SLICE-01** | 缓冲区达到 120 条触发软切片且相位不变 | `trigger.test.mjs` |
+| **TUNING-04** | 高价值讨论才放宽，且舍弃判定优先于评分 | `tuning.test.mjs` |
+| **TUNING-05** | 硬限幅恒成立（minBurstRate 3~8 / minDiscussionMessages 6~16 / thetaMin 10~60） | `tuning.test.mjs` |
+| **TUNING-06** | 初始状态与非法输入收敛到锚点/默认值 | `tuning.test.mjs` |
+| **WEBUI-24** | 主题校准 / 沉淀下限 / 主题提示词三块设置能力双端同源 | `webui.test.mjs` |
+| **WEBUI-25** | 设置页大纲 / 单栏折叠 / 紫色辅助标签 / 表格无底色（双端同源） | `webui.test.mjs` |
+| **WIKI-EDIT-01** | removeIndexEntry 删除全部同标题托管行并保留脚手架与用户分区 | `wiki-edit-delete.test.mjs` |
+| **WIKI-EDIT-02** | removeLogEntry 删除全部同标题流水行并保留标题脚手架 | `wiki-edit-delete.test.mjs` |
+| **WIKI-DELETE-01** | deleteEntry 精确删除单个词条的文件/原始 dump/索引/流水，且幂等 | `wiki-edit-delete.test.mjs` |
+| **WIKI-DELETE-02** | deleteEntry 省略 title 时从词条 H1 反推标题 | `wiki-edit-delete.test.mjs` |
+| **WIKI-DELETE-03** | 删除不存在的词条不创建 index.md / log.md / 目录 | `wiki-edit-delete.test.mjs` |
+| **WIKI-DELETE-04** | 并发删除与写入走同一串行队列，索引不丢更新 | `wiki-edit-delete.test.mjs` |
+| **WIKI-DELETE-05** | 标题漂移时同时清理新旧标题的索引 / 流水行 | `wiki-edit-delete.test.mjs` |
+| **WIKI-CLEAR-01** | clearAllEntries 清空词条与 raw，重置索引/流水，保留目录与非托管文件 | `wiki-edit-delete.test.mjs` |
+| **WIKI-CLEAR-02** | 空目录 clearAllEntries 会建全骨架并返回 0 | `wiki-edit-delete.test.mjs` |
+| **WIKI-UPDATE-01** | updateEntryMarkdown 写正文并按元数据同步索引（含标题迁移） | `wiki-edit-delete.test.mjs` |
+| **STORE-DELETE-01** | deleteEntry 删除单条元数据并持久化，保留 cadence 与其他词条 | `wiki-edit-delete.test.mjs` |
+| **STORE-UPDATE-01** | updateEntry 局部更新字段、刷新 updatedAt 并原子持久化 | `wiki-edit-delete.test.mjs` |
+| **STORE-UPDATE-02** | 并发 update / delete 在串行队列内不互相覆盖 | `wiki-edit-delete.test.mjs` |
+| **STORE-CLEAR-01** | clearEntries 清空词条但完整保留 cadence 调优参数 | `wiki-edit-delete.test.mjs` |
+| **SYSTEM-DELETE-01** | PatchouliKnowledgeSystem.deleteEntry / clearKnowledgeBase 编排全链路 | `wiki-edit-delete.test.mjs` |
+
+### 管理面来源校验 / 路由守卫回归 (AUTH-18 ~ 21 / API-AUTH / API-OBS / API-TUNE-04)
+
+| 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
+| :--- | :--- | :--- | :--- |
+| **AUTH-18** | 直连对端非 loopback 时 XFF 不可采信 | 公网对端自填 `X-Forwarded-For: 127.0.0.1` 仍 423，内存与磁盘都不落定密钥；内网直连忽略 XFF 只判对端；对端为 loopback 时取最右一跳（左侧伪造值无效） | `allowsBootstrapFrom` + `handleBootstrap` |
+| **AUTH-19** | `/session` 不回显长期令牌 | `via==='token'`（`x-api-token` / `Bearer <apiToken>` 直连）时 `session` 与 `expiresAt` 均为 `null`；`via==='session'` 仍回显短票据 | `handleSession` |
+| **AUTH-20** | 并发首次初始化 | 断言 20：只有第一个请求成功，第二个 409 `already-initialized`，落盘文件保持第一个请求的密钥，不被覆写 | `handleBootstrap` 占位顺序 |
+| **AUTH-21** | 落盘失败回滚占位 | 写入不可用路径时 500 `persist-failed` 且 `authority.configured === false`，换合法路径可重新初始化 | `TokenAuthority.revertConfiguration` |
+| **API-AUTH-01** | 宿主 router 缺少 `use` | 不注册任何 `/api/*` 路由（逐一核对 entries / status / channels / prompt / tune / clear / topics），并发出含路径与 `use` 的告警；页面壳 / `/session` / `/login` / `/bootstrap` 照常注册 | `registerWebUi` 注册闸门 |
+| **API-AUTH-02** | 守卫真实参与请求链 | 替身 router 记录 `use('/patchouli/api', guard)`；无凭据请求被中间件拦成 401 `{error:'unauthorized',reason:'missing'}`，带 `x-api-token` 才穿透到业务处理器 | 中间件链 + `createApiGuard` |
+| **API-OBS-01** | `/api/status` 可观测性能力探测 | 宿主缺 `shadowLedger` 时 `observability` 回 `{written:0,failed:0,lastWriteAt:null}` 且整体仍 200；有台账时透传真实计数 | `readLedgerStats` |
+| **API-TUNE-04** | `/api/tune` 异常归类 | 宿主抛 `RangeError`（非法取值）回 400；其余 `Error` 仍回 500，且响应体 `ok:false` 带错误信息 | `POST /api/tune` 错误映射 |

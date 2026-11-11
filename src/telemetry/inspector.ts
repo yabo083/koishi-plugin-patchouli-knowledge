@@ -104,8 +104,10 @@ interface ChannelRuntime {
   decisionKey: string | null;
   /** 当前小时的标定摘要累加器（无消息时为 null，跨小时即落盘重置）。 */
   digest: DigestAccumulator | null;
-  /** 本进程是否已为该群记过参数快照（避免每小时重复一条）。 */
+  /** 本进程是否已为该群记过参数快照（每群一条，与 `triggerMode` 无关；AIMD 另记）。 */
   configSeen: boolean;
+  /** 本轮的事件链 ID 是否已由 `recordJudgement` 提前轮换（避免 `observePhase` 再生成一个）。 */
+  episodeFresh: boolean;
   momentum: MomentumTracker;
   ledger: BaselineLedger;
   traces: RingBuffer<TelemetryTrace>;
@@ -123,6 +125,7 @@ interface DigestAccumulator {
   rateReady: number;
   potentialReady: number;
   disagreed: number;
+  /** 满足 NEAR_MISS **原始判定**的消息条数（未经频控；判据侧随 `triggerMode`）。 */
   nearMiss: number;
 }
 
@@ -544,11 +547,31 @@ export class PatchouliInspector {
       runtime.counters.observedMessages += 1;
       runtime.momentum.observe(gate.rate, gate.lastMessageTime);
       this.classifyBaselineRejection(runtime, state, gate, sampleCountBefore, baselineBefore);
+      // 参数快照与判据模式无关：`rate` 群同样需要门限快照，否则跨天比较时那些样本连
+      // 「当时的参数」都无从核对。原先只在 digest 跨小时分支里记，而 `rate` 在
+      // `recordJudgement` 就被提前 return，连一条都落不下来。
+      if (!runtime.configSeen) {
+        runtime.configSeen = true;
+        this.persistConfig(channelId, state, gate.lastMessageTime, 'startup', null);
+      }
     }
 
     runtime.gate = gate;
     this.observeNearMiss(runtime, gate, processed);
     if (processed) {
+      // 进新突发时先轮换事件链：否则本轮最关键的裁决点会挂到上一轮的 episodeId 上，
+      // 事后 decision → session → dispatch 三段就 join 不上。
+      // `runtime.phase !== 'BURSTING'` 保证只轮换一次：`startBurst` 的补丁可能已经
+      // 先调用过 `observePhase` 完成迁移并生成事件链，这里再换一个 ID 就会让
+      // decision 与本轮 session/dispatch 分属两条链。
+      if (
+        state.phase === 'BURSTING' &&
+        runtime.phase !== 'BURSTING' &&
+        (before?.phase === 'IDLE' || before?.phase === 'SUMMARIZING')
+      ) {
+        runtime.episodeTraceId = randomUUID();
+        runtime.episodeFresh = true;
+      }
       this.recordJudgement(
         channelId,
         before,
@@ -702,7 +725,7 @@ export class PatchouliInspector {
       const verdicts = system.detector.evaluateVerdicts(channelId, at);
       if (verdicts === null) return;
       const runtime = this.channel(channelId);
-      this.accumulateDigest(channelId, state, at, verdicts, nearMiss, runtime);
+      this.accumulateDigest(channelId, at, verdicts, nearMiss, runtime);
       this.persistDecision(channelId, before, state, at, buffered, verdicts, runtime, sink);
     } catch {
       this.errorCount += 1;
@@ -714,10 +737,12 @@ export class PatchouliInspector {
    *
    * 只保存每群每小时的极值与计数，不保存每条消息——三天后据此判断
    * `Θ_min` / `ρ_min` 是否定得过高，而台账体积与消息量无关。
+   *
+   * `nearMiss` 是**判据侧**的原始判定（`gate.nearMiss`：IDLE 且判据越过擦肩阈值），
+   * 不是上报侧口径——它未经 NEAR_MISS 频控，也不等于 trace 里的 `NEAR_MISS` 条数。
    */
   private accumulateDigest(
     channelId: string,
-    state: GroupCadenceState,
     at: number,
     verdicts: TriggerVerdicts,
     nearMiss: boolean,
@@ -740,11 +765,6 @@ export class PatchouliInspector {
         nearMiss: 0,
       };
       runtime.digest = acc;
-      // 参数快照每进程每群只记一次（AIMD 调参时另记）：门限是标定前提，但不必每小时重复。
-      if (!runtime.configSeen) {
-        runtime.configSeen = true;
-        this.persistConfig(channelId, state, at, 'startup', null);
-      }
     }
     acc.messages += 1;
     acc.maxQuality = Math.max(acc.maxQuality, verdicts.potential.quality);
@@ -978,7 +998,9 @@ export class PatchouliInspector {
     runtime.phase = next;
 
     if (next === 'BURSTING' && (previous === 'IDLE' || previous === 'SUMMARIZING')) {
-      runtime.episodeTraceId = randomUUID();
+      // `recordJudgement` 已在同一轮迁移前轮换过则沿用，保证两处写的是同一个 episodeId。
+      if (!runtime.episodeFresh) runtime.episodeTraceId = randomUUID();
+      runtime.episodeFresh = false;
     }
     const traceId = this.ensureEpisode(runtime);
 
@@ -1337,6 +1359,7 @@ export class PatchouliInspector {
       decisionKey: null,
       digest: null,
       configSeen: false,
+      episodeFresh: false,
       momentum: new MomentumTracker(),
       ledger: new BaselineLedger(channelId),
       traces: new RingBuffer<TelemetryTrace>(this.channelTraceCapacity),

@@ -264,3 +264,114 @@ test('AUTH-17: 首次初始化只允许本机/内网；公网或透传公网一�
 
   await rm(dir, { recursive: true, force: true });
 });
+
+test('AUTH-18: 直连对端非 loopback 时 XFF 不可采信（自填 127.0.0.1 不能换到密钥）', async () => {
+  // 公网直连 + 伪造 XFF：XFF 一律不看
+  assert.equal(
+    allowsBootstrapFrom({ ip: '203.0.113.9', headers: { 'x-forwarded-for': '127.0.0.1' } }),
+    false,
+    '公网直连自填 XFF 不得放行',
+  );
+  // 内网直连（反代在别的机器上）：XFF 不采信，只按直连对端判定
+  assert.equal(
+    allowsBootstrapFrom({ ip: '192.168.0.10', headers: { 'x-forwarded-for': '8.8.8.8' } }),
+    true,
+    '内网直连只判定对端；XFF 由客户端掌控，不参与决策',
+  );
+  // 同机反代（对端 loopback）：采信**最右**一跳，左侧伪造值不生效
+  assert.equal(
+    allowsBootstrapFrom({ ip: '127.0.0.1', headers: { 'x-forwarded-for': '127.0.0.1, 203.0.113.9' } }),
+    false,
+    '伪造在最左跳、真实客户端在最右跳时必须拒绝',
+  );
+  assert.equal(
+    allowsBootstrapFrom({ ip: '127.0.0.1', headers: { 'x-forwarded-for': '8.8.8.8, 192.168.0.9' } }),
+    true,
+    '最右一跳为内网时放行',
+  );
+  assert.equal(
+    allowsBootstrapFrom({ ip: '::1', headers: { 'x-forwarded-for': '203.0.113.9' } }),
+    false,
+    'IPv6 loopback 对端同样采信最右一跳',
+  );
+
+  // 端到端：伪造 XFF 的远程请求拿到 423，且内存里不得落定任何密钥
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const authority = new TokenAuthority('');
+  const spoofed = {
+    status: 0,
+    ip: '203.0.113.9',
+    headers: { 'x-forwarded-for': '127.0.0.1' },
+    set: () => {},
+  };
+  assert.equal(await handleBootstrap(spoofed, authority, {}, { file }), 'blocked-remote');
+  assert.equal(spoofed.status, 423);
+  assert.equal(authority.configured, false, '被拒时绝不能把密钥落定');
+  assert.equal(await readApiTokenFile(file), undefined, '被拒时连文件都不该出现');
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-19: 长期令牌直连的 /session 不回显令牌，会话路径照常回显短票据', () => {
+  const authority = new TokenAuthority(TOKEN);
+
+  const direct = { headers: { 'x-api-token': TOKEN }, status: 0, set: () => {} };
+  handleSession(direct, authority);
+  assert.equal(direct.body.authenticated, true);
+  assert.equal(direct.body.via, 'token');
+  assert.equal(direct.body.session, null, '运维凭据不得被回显给调用方');
+  assert.equal(direct.body.expiresAt, null);
+
+  const bearer = { headers: { authorization: `Bearer ${TOKEN}` }, status: 0, set: () => {} };
+  handleSession(bearer, authority);
+  assert.equal(bearer.body.via, 'token');
+  assert.equal(bearer.body.session, null);
+
+  const session = authority.login(TOKEN);
+  const viaSession = { headers: { cookie: `${SESSION_COOKIE_NAME}=${session.id}` }, status: 0, set: () => {} };
+  handleSession(viaSession, authority);
+  assert.equal(viaSession.body.via, 'session');
+  assert.equal(viaSession.body.session, session.id, '短票据仍要回显，供前端续用');
+});
+
+test('AUTH-20: 并发初始化只有第一个请求生效，后来者 409 且不覆写已落盘密钥', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const authority = new TokenAuthority('');
+  const makeCtx = () => ({ status: 0, ip: '127.0.0.1', headers: {}, set: () => {} });
+  const first = makeCtx();
+  const second = makeCtx();
+
+  const [firstResult, secondResult] = await Promise.all([
+    handleBootstrap(first, authority, { token: 'first-sufficiently-long-token' }, { file }),
+    handleBootstrap(second, authority, { token: 'second-sufficiently-long-token' }, { file }),
+  ]);
+
+  assert.equal(firstResult, 'ok');
+  assert.equal(secondResult, 'already-configured');
+  assert.equal(second.status, 409);
+  assert.deepEqual(second.body, { error: 'already-initialized' });
+  assert.equal(
+    await readApiTokenFile(file),
+    'first-sufficiently-long-token',
+    '第二个请求不得覆写第一个请求写下的密钥文件',
+  );
+  assert.equal(authority.authorize({ headers: { 'x-api-token': 'second-sufficiently-long-token' } }).ok, false);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-21: 落盘失败时退回占位，面板仍可再次初始化', async () => {
+  const authority = new TokenAuthority('');
+  const ctx = { status: 0, ip: '127.0.0.1', headers: {}, set: () => {} };
+
+  // 空路径必然写不进去 → 500，且内存里的占位必须撤销
+  assert.equal(await handleBootstrap(ctx, authority, { token: 'a-sufficiently-long-token' }, { file: '' }), 'persist-failed');
+  assert.equal(ctx.status, 500);
+  assert.equal(authority.configured, false, '落盘失败不得留下「已配置」的幽灵状态');
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'pk-token-'));
+  const file = path.join(dir, 'api-token.txt');
+  const retry = { status: 0, ip: '127.0.0.1', headers: {}, set: () => {} };
+  assert.equal(await handleBootstrap(retry, authority, { token: 'a-sufficiently-long-token' }, { file }), 'ok');
+  await rm(dir, { recursive: true, force: true });
+});

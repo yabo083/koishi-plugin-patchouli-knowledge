@@ -61,7 +61,10 @@ function message(overrides = {}) {
 /** 注册路由并返回处理器映射（含媒体代理路由）。 */
 function mountRoutes(system, options = {}, base = '/patchouli') {
   const routes = new Map();
+  const middlewares = [];
   const router = {
+    // 管理面守卫挂在 `use` 上；缺了它插件会 fail closed 跳过全部 /api 路由，这里照实记录。
+    use: (route, middleware) => middlewares.push({ route, middleware }),
     get: (route, handler) => routes.set(`GET ${route}`, handler),
     post: (route, handler) => routes.set(`POST ${route}`, handler),
   };

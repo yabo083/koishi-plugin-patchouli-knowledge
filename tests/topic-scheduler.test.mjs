@@ -143,3 +143,62 @@ test('TOPIC-SCHED-05: 水位文件损坏时按空状态启动并告警，不阻�
   assert.equal(calls, 1);
   assert.equal(warnings.length, 1);
 });
+
+test('TOPIC-SCHED-06: 并发 runNow 同群只真正执行一次（单群锁）', async () => {
+  await fs.rm(TEST_DIR, { recursive: true, force: true });
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { scheduler } = makeScheduler({
+    now: at(3, 0),
+    run: async (channelId) => {
+      calls += 1;
+      await gate;
+      return ok(channelId);
+    },
+  });
+
+  const first = scheduler.runNow(true);
+  const second = scheduler.runNow(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 1, '并发 runNow 不得对同一个群双跑');
+
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 1);
+  assert.equal(a[0].channelId, b[0].channelId);
+  assert.deepEqual(a[0].createdTopicIds, b[0].createdTopicIds);
+});
+
+test('TOPIC-SCHED-07: 并发写水位后文件仍是完整 JSON（临时名递增 + 串行落盘）', async () => {
+  await fs.rm(TEST_DIR, { recursive: true, force: true });
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { scheduler } = makeScheduler({
+    now: at(3, 0),
+    channels: ['g1', 'g2'],
+    run: async (channelId) => {
+      await gate;
+      return ok(channelId);
+    },
+  });
+
+  const runs = [scheduler.runChannelNow('g1'), scheduler.runChannelNow('g2')];
+  release();
+  const results = await Promise.all(runs);
+  assert.equal(results.length, 2);
+
+  const text = await fs.readFile(STATE_PATH, 'utf8');
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.version, 1);
+  assert.deepEqual(Object.keys(parsed.channels).sort(), ['g1', 'g2']);
+
+  const leftovers = (await fs.readdir(TEST_DIR)).filter((name) => name.includes('.tmp-'));
+  assert.deepEqual(leftovers, [], '临时文件必须被 rename 消费干净');
+});

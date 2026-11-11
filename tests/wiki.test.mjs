@@ -227,3 +227,98 @@ test('WIKI-01 & STORE-01: llmwiki 文件生成、索引单行维护与本地持�
   // 清理临时文件
   await fs.rm(TEST_WIKI_DIR, { recursive: true, force: true });
 });
+
+test('STORE-02: 首次加载与首次 commit 并发时不得用旧快照覆盖新写入', async () => {
+  const dir = path.resolve('tmp/store-race');
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { recursive: true });
+
+  const entry = (id, title) => ({
+    id,
+    title,
+    channelId: 'g1',
+    date: '2026-01-01',
+    status: 'verified',
+    tags: [],
+    summary: '摘要',
+    participants: [],
+    metadata: {},
+  });
+
+  const bootstrap = new LocalStore({ wikiDir: dir });
+  await bootstrap.saveEntry(entry('entry-a', '甲'));
+
+  // 全新实例：snapshot 为空，第一次读盘就是竞态现场。
+  const store = new LocalStore({ wikiDir: dir });
+  assert.equal(bootstrap.path, store.path);
+
+  // 把第一次读盘做成「内容早已读出、恢复却晚于 commit」：这正是丢写入的时序。
+  const original = fs.readFile;
+  let captured;
+  let release;
+  const capturedOnce = new Promise((resolve) => {
+    captured = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let first = true;
+  fs.readFile = async (...args) => {
+    const text = await original(...args);
+    if (first) {
+      first = false;
+      captured();
+      await gate;
+    }
+    return text;
+  };
+
+  try {
+    const staleRead = store.listEntriesByStatus('verified');
+    await capturedOnce;
+    // 并发的首次 commit：写入 entry-b 并落盘。
+    await store.saveEntry(entry('entry-b', '乙'));
+    release();
+
+    const raced = await staleRead;
+    assert.deepEqual(
+      raced.map((record) => record.id).sort(),
+      ['entry-a', 'entry-b'],
+      '读路径恢复后不得丢掉 commit 刚写入的词条',
+    );
+    const recent = await store.getRecentEntries('g1', 10);
+    assert.ok(
+      recent.some((record) => record.id === 'entry-b'),
+      '内存快照不得被读盘拿到的旧内容覆盖',
+    );
+  } finally {
+    fs.readFile = original;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('STORE-03: 加载时清理崩溃残留的陈旧 .tmp，但不误删新鲜写入', async () => {
+  const dir = path.resolve('tmp/store-tmp-sweep');
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { recursive: true });
+
+  const store = new LocalStore({ wikiDir: dir });
+  const dbDir = path.dirname(store.path);
+  await fs.mkdir(dbDir, { recursive: true });
+  const base = path.basename(store.path);
+  const stale = path.join(dbDir, `${base}.111.1700000000000.tmp`);
+  const fresh = path.join(dbDir, `${base}.222.${Date.now()}.tmp`);
+  await fs.writeFile(stale, '{"half":', 'utf8');
+  await fs.writeFile(fresh, '{"half":', 'utf8');
+  const oldSeconds = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+  await fs.utimes(stale, oldSeconds, oldSeconds);
+
+  try {
+    await store.getRecentEntries('g1');
+    const names = await fs.readdir(dbDir);
+    assert.ok(!names.includes(path.basename(stale)), '超过 1 小时的孤儿临时文件必须被清掉');
+    assert.ok(names.includes(path.basename(fresh)), '新鲜临时文件可能是活跃写入，不得误删');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

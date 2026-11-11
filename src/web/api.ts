@@ -374,6 +374,41 @@ function readTuningSnapshot(
   };
 }
 
+/** 判据台账落盘健康度（`/api/status.observability`）。 */
+interface LedgerStats {
+  written: number;
+  failed: number;
+  lastWriteAt: number | null;
+}
+
+/** 宿主没有台账能力时的恒定默认形状（每次返回副本，调用方改不坏共享常量）。 */
+const EMPTY_LEDGER_STATS: Readonly<LedgerStats> = { written: 0, failed: 0, lastWriteAt: null };
+
+/**
+ * 读取判据台账的落盘统计。
+ *
+ * `shadowLedger` 属于可观测性切片，旧宿主 / 测试替身可能整块缺失或没有 `stats`。
+ * 这时回零值而不是让 `/api/status` 抛 `TypeError` 变 500——监控页其余指标仍然可用，
+ * 响应形状也保持恒定。
+ */
+function readLedgerStats(system: PatchouliKnowledgeSystem): LedgerStats {
+  const ledger: unknown = system.shadowLedger;
+  const stats = readCapability<[], unknown>(ledger, 'stats');
+  if (stats === undefined) return { ...EMPTY_LEDGER_STATS };
+  try {
+    const value = stats();
+    if (typeof value !== 'object' || value === null) return { ...EMPTY_LEDGER_STATS };
+    const record: Record<string, unknown> = value as Record<string, unknown>;
+    return {
+      written: typeof record.written === 'number' ? record.written : 0,
+      failed: typeof record.failed === 'number' ? record.failed : 0,
+      lastWriteAt: typeof record.lastWriteAt === 'number' ? record.lastWriteAt : null,
+    };
+  } catch {
+    return { ...EMPTY_LEDGER_STATS };
+  }
+}
+
 /**
  * 管理员手调参数的下发前处理。
  *
@@ -656,6 +691,51 @@ function readApiTokenFileSync(file: string): string | undefined {
   }
 }
 
+/** 最小日志面：`warn` 缺失的宿主视为没有日志服务。 */
+interface HostWarnLogger {
+  warn?: (text: string) => void;
+}
+
+/**
+ * 探测宿主的 `ctx.logger` 工厂。
+ *
+ * `ctx.logger` 由 logger 服务注入，测试替身 / 极简宿主没有它；逐层 `typeof` 收窄，
+ * 不做「形状断言后就信任」的读取。
+ */
+function loggerWarn(ctx: Context): ((text: string) => void) | undefined {
+  if (typeof ctx !== 'object' || ctx === null || !('logger' in ctx)) return undefined;
+  try {
+    const factory: unknown = ctx.logger;
+    if (typeof factory !== 'function') return undefined;
+    // 已知这是 `(name: string) => Logger`；这里只需要 warn，故按最小面调用。
+    const logger = (factory as (name: string) => unknown)('patchouli');
+    if (typeof logger !== 'object' || logger === null) return undefined;
+    const warn: unknown = (logger as HostWarnLogger).warn;
+    if (typeof warn !== 'function') return undefined;
+    return (text: string): void => {
+      (warn as (value: string) => void).call(logger, text);
+    };
+  } catch {
+    // 宿主没有 logger 服务（或 cordis 拒绝未注册服务访问）：交给控制台兜底。
+    return undefined;
+  }
+}
+
+/**
+ * 向宿主日志发一条告警。
+ *
+ * 宿主可能是没有 logger 服务的测试替身 / 极简宿主，这时退回控制台——
+ * 这次降级关系到「守卫没装上」，绝不允许静默。
+ */
+function warnHost(ctx: Context, message: string): void {
+  const warn = loggerWarn(ctx);
+  if (warn !== undefined) {
+    warn(message);
+    return;
+  }
+  console.warn(message);
+}
+
 export function registerWebUi(
   ctx: Context,
   system: PatchouliKnowledgeSystem,
@@ -672,8 +752,8 @@ export function registerWebUi(
   // 只在测试替身 / 旧宿主显式持有 `router` 自有属性时回退；
   // 直接读取未注册属性会触发 Koishi 的 "not registered" 警告。
   const legacyRouter = Object.prototype.hasOwnProperty.call(rawCtx, 'router') ? rawCtx.router : undefined;
-  const router = rawCtx.server ?? legacyRouter;
-  if (!router || typeof router.get !== 'function') {
+  const hostRouter = rawCtx.server ?? legacyRouter;
+  if (!hostRouter || typeof hostRouter.get !== 'function') {
     return;
   }
 
@@ -689,10 +769,48 @@ export function registerWebUi(
   const authority = new TokenAuthority(configuredToken.trim() === '' ? (fileToken ?? '') : configuredToken);
 
   // Koishi Router 类型没有暴露 `use`，但运行时就是 Koa Router（支持路径前缀中间件）。
-  const routerWithUse = router as unknown as {
+  const routerWithUse = hostRouter as unknown as {
     use?: (path: string, middleware: (kCtx: never, next: () => Promise<unknown>) => Promise<unknown>) => unknown;
   };
-  routerWithUse.use?.(`${cleanBase}/api`, createApiGuard(authority));
+  const installGuard = routerWithUse.use;
+  const apiGuardMounted = typeof installGuard === 'function';
+  if (apiGuardMounted) {
+    installGuard.call(hostRouter, `${cleanBase}/api`, createApiGuard(authority));
+  } else {
+    // 守卫挂不上就没有第二道闸门：此时注册 `/api/*` 等于零鉴权（fail open），
+    // 因此宁可不注册，面板只剩登录 / 自检与静态壳。
+    warnHost(
+      ctx,
+      `[Patchouli] 宿主 router 不支持 use，无法挂载管理面守卫：已跳过全部 ${cleanBase}/api/* 路由注册（fail closed）。`,
+    );
+  }
+
+  const isApiPath = (path: string): boolean => path === `${cleanBase}/api` || path.startsWith(`${cleanBase}/api/`);
+
+  /**
+   * 受保护路由的注册闸门。
+   *
+   * 守卫缺席时这里直接丢弃 `/api/*`；其余路径（登录 / 登出 / 初始化 / 自检 / 页面壳）
+   * 自带鉴权或只返回静态外壳，照常注册。
+   */
+  const registerGuarded = (verb: 'get' | 'post' | 'put' | 'delete', path: string, handler: RouteHandler): void => {
+    if (!apiGuardMounted && isApiPath(path)) return;
+    const register = hostRouter[verb];
+    if (typeof register !== 'function') return;
+    register.call(hostRouter, path, handler);
+  };
+
+  const router: KoishiRouter = {
+    get: (path, handler) => registerGuarded('get', path, handler),
+    post: (path, handler) => registerGuarded('post', path, handler),
+  };
+  // 与旧行为一致：宿主没有 `put` / `delete` 时不伪造能力，`registerVerb` 仍会跳过。
+  if (typeof hostRouter.put === 'function') {
+    router.put = (path, handler) => registerGuarded('put', path, handler);
+  }
+  if (typeof hostRouter.delete === 'function') {
+    router.delete = (path, handler) => registerGuarded('delete', path, handler);
+  }
 
   // 登录：`POST <base>/login {token}` → 签发会话（Cookie + JSON 双通道）。
   if (typeof router.post === 'function') {
@@ -1141,7 +1259,7 @@ export function registerWebUi(
       },
       topics: system.lastTopicRun,
       // 判据台账落盘健康度：`failed > 0` 或 `lastWriteAt` 停滞 = 三天对照会缺数据。
-      observability: system.shadowLedger.stats(),
+      observability: readLedgerStats(system),
       // 当前群最新一条被接受消息的只读预览（浏览器就绪副本）；该群尚无被接受消息时为 null。
       latestMessage: toBrowserLatestMessage(system, channelId, cleanBase),
     };
@@ -1225,9 +1343,8 @@ export function registerWebUi(
       return;
     }
 
-    const { options: tuned, clamped } = clampManualTuning(body.options);
-
     try {
+      const { options: tuned, clamped } = clampManualTuning(body.options);
       system.detector.updateOptions(body.channelId, tuned);
       const updated = system.detector.getOptions(body.channelId);
       const persisted = await system.localStore.saveCadenceState({
@@ -1249,8 +1366,10 @@ export function registerWebUi(
         clamped,
       };
     } catch (err: unknown) {
-      kCtx.status = 500;
-      kCtx.body = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      // `RangeError` 是宿主对非法取值的输入校验（例如越界数字 / 枚举外参数），
+      // 归 400 让面板提示「参数不合法」；其余异常才是服务端故障。
+      kCtx.status = err instanceof RangeError ? 400 : 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
     }
   });
 }

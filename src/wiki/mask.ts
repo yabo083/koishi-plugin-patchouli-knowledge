@@ -93,7 +93,12 @@ export const FANTASY_NAME_POOL: readonly string[] = Object.freeze([
 export interface Masker {
   /** 真实名 → 假名；同一 masker 内稳定，空串 / 纯空白原样返回。 */
   maskName(real: string): string;
-  /** 正文脱敏：`@提及` 与独立 5~12 位数字；其余字符原样保留。 */
+  /**
+   * 正文脱敏：`@提及` → 假名、双链内已登记人名 → 假名、已登记名的裸提 → 假名、
+   * 独立 5~12 位数字 → 伪号；其余字符（含未登记的概念双链）原样保留。
+   *
+   * 裸名与双链的替换都只在**原文**上跑一遍：假名不会被后续规则再次改写。
+   */
   maskText(text: string): string;
   /**
    * 预先登记整份材料里的真实号码。
@@ -137,6 +142,10 @@ function hash32(text: string): number {
 const BLANK_NAME = /^\s*$/u;
 /** 独立数字：前后都不是数字，长度 5~12（QQ 号 5~11 位、群号 6~10 位均在射程内）。 */
 const STANDALONE_NUMBER = String.raw`(?<!\d)(\d{5,12})(?!\d)`;
+/** 独立数字的全局替换式（`replace` 跑完自动归零 `lastIndex`，可复用同一份）。 */
+const STANDALONE_NUMBER_ALL = new RegExp(STANDALONE_NUMBER, 'gu');
+/** llmwiki 双链：`[[昵称]]` 是人名，`[[概念]]` 是词条内引用。 */
+const WIKI_LINK = /\[\[([^\[\]\n]{1,64})\]\]/gu;
 /** 假名边界：后接字母 / 数字 / 下划线视为「更长的名字」，交给未知提及分支整体处理。 */
 const NAME_CHAR = /[\p{L}\p{N}_]/u;
 /** 邮箱 / 标识符里的 `@` 不是提及。 */
@@ -159,19 +168,24 @@ const ASCII_NAME = /^[A-Za-z0-9_]{1,32}$/u;
 /** 单字符且非 ASCII 的名字（`夜` / `明`）：正文裸提必须靠上下文才能判定。 */
 const SINGLE_CHAR_CJK = /^[^\x00-\x7f]$/u;
 
-/** 左线索：串首 / 空白 / 标点 / 引号括号 / 连词 / 顿号逗号。 */
-const NAME_LEFT_CUE = '(?<=^|[\\s「『“\"（(【\\[、,，:：·\\-—]|[与和跟同])';
+/**
+ * 单字名的线索字符集。**左右必须镜像补齐**——线索集只补一侧时，
+ * 「句号后点名」（`他走了。夜说这不合理。`）与「句尾点名」（`晚安，夜`）
+ * 就是整类漏判：判据本是「名字两侧都是文本边界」，而不是「恰好只有某几种标点算边界」。
+ */
+const NAME_CUE_CHARS = "\\s「」『』“”\"'‘’（）()【】\\[\\]、,，:：;；。.!！?？…·\\-—";
 
-/** 右线索：说话动词 / 连词 / 顿号逗号 / 句读与收引号括号。 */
+/** 左线索：串首 / 空白 / 标点 / 引号括号 / 连词。 */
+const NAME_LEFT_CUE = `(?<=^|[${NAME_CUE_CHARS}]|[与和跟同])`;
+
+/** 右线索：说话动词 / 连词 / 标点 / 句尾 EOS（句末点名的最后一个字也要算提及）。 */
 const NAME_RIGHT_CUE =
-  '(?=[\\s」』”\"）)】\\]、,，。.!！?？:：]|说|称|表示|认为|指出|补充|反驳|质疑|问|答|道|讲|吐槽|提议|强调|调侃|附和|与|和|跟|同)';
+  `(?=[${NAME_CUE_CHARS}]|$|说|称|表示|认为|指出|补充|反驳|质疑|问|答|道|讲|吐槽|提议|强调|调侃|附和|与|和|跟|同)`;
 
-/** 单字名的正文匹配式：左右线索同时成立才算指名提及。 */
-function singleCharNamePattern(name: string): RegExp {
-  return new RegExp(`${NAME_LEFT_CUE}${escapeRegExp(name)}${NAME_RIGHT_CUE}`, 'gu');
-}
-
-/** 正则元字符转义：昵称可以是 `念。` 这种带标点的形态。 */
+/**
+ * 正则元字符转义。保留而非删除：裸名交替正则的「多字中文」分支直接拼原文，
+ * 而昵称可以是 `念。` / `千聆(小号)` 这种带标点的形态——放宽字符集时这里是唯一防线。
+ */
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
@@ -309,6 +323,8 @@ export function createMasker(seed = ''): Masker {
 
   /** 已登记的真实昵称，按长度降序（整词替换时必须长者优先）。 */
   const reservedNames = new Set<string>();
+  /** 裸名交替正则的缓存：名单只增不减，一旦增长就置空重建。 */
+  let bareNamePattern: RegExp | undefined;
   const reserveRealNames = (names: readonly string[]): void => {
     for (const name of names) {
       const trimmed = name.trim();
@@ -320,24 +336,11 @@ export function createMasker(seed = ''): Masker {
       const base = canonicalNameKey(trimmed);
       if (base !== trimmed && base !== '') reservedNames.add(base);
     }
+    // 名单变了，旧的交替正则缺分支（同一 masker 复用脱敏多篇视图时会漏名）。
+    bareNamePattern = undefined;
   };
   const orderedReserved = (): string[] => Array.from(reservedNames).sort((left, right) => right.length - left.length);
 
-  /**
-   * 裸昵称替换：`@` 提及已在 `replaceMentions` 处理，这里只处理正文里直接出现的名字。
-   *
-   * 纯 ASCII 名（`7` / `Vader` / `VMNXD`）要按「词边界」命中：左边不能是字母数字，
-   * 否则 `1527` 里的 `7`、`Vaderx` 里的 `Vader` 会被误伤；右边放宽到 ASCII 之外即可，
-   * 因为中文常把名字直接接在动词前（`Vader指出`）。
-   * 多字中文名直接整串替换——中文没有词分隔符，`与千聆进一步` 这种紧贴汉字才是常态。
-   *
-   * **单字中文名**（`夜` / `明`）单独处理：整串替换会把「深夜」「夜晚」全部改写。
-   * 改判上下文——必须**左右都有线索**才认定为指名提及：
-   *   左线索：串首 / 空白 / 标点 / 引号括号 / 连词（与和跟同）/ 顿号逗号；
-   *   右线索：说话动词（说称表示认为指出补充反驳质疑问答讲吐槽提议强调调侃附和）/
-   *           连词或顿号逗号 / 句读或收引号括号。
-   * `夜说这不合理`（左串首 + 右「说」）⇒ 命中；`深夜的牌池`（左「深」+ 右「的」）⇒ 不动。
-   */
   /**
    * 双链里的名字：`[[昵称]]` 是**结构信号**，不是文本猜测。
    *
@@ -345,40 +348,61 @@ export function createMasker(seed = ''): Masker {
    * 字典查表：任意长度、单字也不再需要上下文判定，`深夜` 这种同形词天然不可能被误伤。
    * 双链内未登记的名字（概念链接如 `[[数值膨胀]]`）原样保留。
    */
-  const replaceLinkedNames = (text: string): string =>
-    text.replace(/\[\[([^\[\]\n]{1,64})\]\]/gu, (whole, inner: string) => {
-      const name = inner.trim();
-      if (name === '' || !reservedNames.has(name)) return whole;
-      return `[[${maskName(name)}]]`;
-    });
+  const replaceLink = (whole: string, inner: string): string => {
+    const name = inner.trim();
+    if (name === '' || !reservedNames.has(name)) return whole;
+    return `[[${maskName(name)}]]`;
+  };
 
+  /**
+   * 裸名交替正则：所有保留名按长度降序拼成**一个**匹配式，一次 `replace` 完成全部替换。
+   *
+   * 为什么必须一次扫描：逐名 `split/join` 时，先处理的 `张三 → 魂魄妖梦` 把假名写回了文本，
+   * 后处理的保留名 `妖梦` 于是命中这个假名，产出「魂魄铃仙」——一个不存在的角色名。
+   * 单个正则的 `replace` 只在**原文**上从左往右推进（`lastIndex` 只增不减），
+   * 替换结果永远不会回流给下一次匹配，别名也就没有「二次替换」的可能。
+   *
+   * 三种形态各带自己的条件（长度降序保证长者优先）：
+   *   - 纯 ASCII 名（`7` / `Vader` / `VMNXD`）：左右 ASCII 词边界，`1527` 里的 `7` 不动；
+   *   - 单字中文名（`夜` / `明`）：左右线索同时成立才算指名提及（见 NAME_LEFT_CUE）；
+   *   - 多字中文名：整串命中——中文没有词分隔符，`与千聆进一步` 这种紧贴汉字才是常态。
+   */
+  const bareNameMatcher = (): RegExp | undefined => {
+    if (bareNamePattern !== undefined) return bareNamePattern;
+    const ordered = orderedReserved();
+    if (ordered.length === 0) return undefined;
+    const branches = ordered.map((name) => {
+      const escaped = escapeRegExp(name);
+      if (SINGLE_CHAR_CJK.test(name)) return `${NAME_LEFT_CUE}${escaped}${NAME_RIGHT_CUE}`;
+      if (ASCII_NAME.test(name)) return `(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`;
+      return escaped;
+    });
+    bareNamePattern = new RegExp(branches.join('|'), 'gu');
+    return bareNamePattern;
+  };
+
+  /** 裸昵称替换：`@` 提及已在 `replaceMentions` 处理，这里只处理正文里直接出现的名字。 */
   const replaceReservedNames = (text: string): string => {
-    const names = orderedReserved();
-    if (names.length === 0) return text;
-    let output = text;
-    for (const name of names) {
-      if (!output.includes(name)) continue;
-      const alias = maskName(name);
-      if (SINGLE_CHAR_CJK.test(name)) {
-        output = output.replace(singleCharNamePattern(name), alias);
-        continue;
-      }
-      if (!ASCII_NAME.test(name)) {
-        output = output.split(name).join(alias);
-        continue;
-      }
-      output = output.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'gu'), alias);
-    }
-    return output;
+    const pattern = bareNameMatcher();
+    if (pattern === undefined) return text;
+    // 交替分支都带上「名字本身」的零宽断言，因此 `match` 就是命中的真名。
+    return text.replace(pattern, (name) => maskName(name));
   };
 
   const maskText = (text: string): string => {
     if (text === '') return '';
     // 先登记本轮全部真实号码，保证伪号不会撞上同段正文里的另一个真实号。
     reserveRealNumbers([text]);
-    // 顺序即优先级：双链（结构信号，精确）→ @ 提及 → 裸名兜底（旧词条 / 模型漏写链接）。
-    const mentioned = replaceReservedNames(replaceMentions(replaceLinkedNames(text)));
-    return mentioned.replace(new RegExp(STANDALONE_NUMBER, 'gu'), (digits) => maskNumber(digits));
+    // 双链切流：链内只做字典替换，链外才做 @ 提及与裸名兜底。
+    // 整段一起跑裸名规则的话，`[[魂魄妖梦]]` 会被当成普通文本，链里被塞进第二个假名。
+    // `split` 的捕获组只留下链内容（奇数位），括号在回填时补回。
+    const output = text
+      .split(WIKI_LINK)
+      .map((part, index) =>
+        index % 2 === 0 ? replaceReservedNames(replaceMentions(part)) : replaceLink(`[[${part}]]`, part),
+      )
+      .join('');
+    return output.replace(STANDALONE_NUMBER_ALL, (digits) => maskNumber(digits));
   };
 
   return { maskName, maskText, reserveRealNumbers, reserveRealNames };
@@ -482,7 +506,8 @@ export function maskPublicView(
     consensus: source.consensus.map((item) => active.maskText(item)),
     divergence: source.divergence.map((item) => active.maskText(item)),
     quotes,
-    sources: [...source.sources],
+    // 来源路径也要过脱敏：`maskText` 只替换已登记的真实号码，字母与普通数字原样保留。
+    sources: source.sources.map((item) => active.maskText(item)),
   };
 
   if (source.kind !== undefined) next.kind = source.kind;

@@ -48,8 +48,6 @@ import { maskPublicView } from '../wiki/mask';
 import { toPublicView } from '../wiki/public-view';
 import { TopicScheduler } from './topic-scheduler';
 
-/** 投递实测群：允许跨群读取全库，仅用于验证投递链路。 */
-const TEST_CHANNEL_ID = '836510950';
 const WEEK_MS = 7 * 86_400_000;
 import {
   collectMediaUrls,
@@ -548,6 +546,11 @@ export class PatchouliKnowledgeSystem {
    * 调度（每日 04:00 / 失败重试）由 `apply()` 层的 `TopicScheduler` 负责。
    */
   private readonly topicCurator: TopicCurator;
+  /**
+   * `apply()` 挂入的主题校准调度器。挂入后 `runTopics()`（管理入口）也走它，
+   * 手动触发同样写日切水位，避免当天 04:00 再白跑一次模型。
+   */
+  private topicScheduler: TopicScheduler | undefined;
   /** 最近一次主题校准结果（只读状态面；进程重启后归零）。 */
   public lastTopicRun: TopicRunResult | null = null;
   /**
@@ -967,12 +970,19 @@ export class PatchouliKnowledgeSystem {
     try {
       const snapshots = await this.localStore.listCadenceStates();
       for (const snap of snapshots) {
-        if (snap.options && Object.keys(snap.options).length > 0) {
-          this.detector.updateOptions(snap.channelId, snap.options);
-        }
-        // 快照时间即 AIMD 的上次校准时刻：重启不重置时间衰减，也不重复叠加步进。
-        if (Number.isFinite(snap.updatedAt)) {
-          this.tuningClocks.set(snap.channelId, snap.updatedAt);
+        // 逐群隔离：某群快照里的参数非法（如历史遗留的 `thetaMin: 0` 现在会被
+        // `normalizeTriggerOptions` 拒绝）时只跳过该群，不能让其余群的校准全部丢失。
+        try {
+          if (snap.options && Object.keys(snap.options).length > 0) {
+            this.detector.updateOptions(snap.channelId, snap.options);
+          }
+          // 快照时间即 AIMD 的上次校准时刻：重启不重置时间衰减，也不重复叠加步进。
+          if (Number.isFinite(snap.updatedAt)) {
+            this.tuningClocks.set(snap.channelId, snap.updatedAt);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger?.warn(`[Patchouli] 群 ${snap.channelId} 的节奏快照不可用，已按默认参数运行: ${msg}`);
         }
       }
     } catch (err: unknown) {
@@ -1271,13 +1281,36 @@ export class PatchouliKnowledgeSystem {
     this.tuningClocks.set(channelId, updatedAt);
   }
 
+  /** 由 `apply()` 挂入调度器实例；挂入后 `runTopics()` 经调度器执行并记水位。 */
+  public attachTopicScheduler(scheduler: TopicScheduler): void {
+    this.topicScheduler = scheduler;
+  }
+
   /**
    * 立即对指定群执行一次「主题校准」。
    *
    * 幂等由聚合器把守：已归入任何主题的词条不再参与，窗口内没有剩余条目时返回 `no-entries`；
-   * 模型失败返回 `model-failed` 且零写入。调度器与管理指令共用这一入口。
+   * 模型失败返回 `model-failed` 且零写入。
+   *
+   * 调度器就位后走它执行：与定时 tick 共用单群锁，并写入日切水位——
+   * 手动跑完当天 04:00 不会再跑一次。调度器未挂入（单测 / 裸 system）时直接执行。
    */
   public async runTopics(
+    channelId: string,
+    options: { force?: boolean; now?: number } = {},
+  ): Promise<TopicRunResult> {
+    if (this.topicScheduler !== undefined && options.now === undefined) {
+      return this.topicScheduler.runChannelNow(channelId, options.force ?? true);
+    }
+    return this.runTopicsDirect(channelId, options);
+  }
+
+  /**
+   * 直接执行一次主题校准、不写日切水位（调度器与需要绕过水位的场景使用）。
+   *
+   * 开关 / 幂等 / 零写入语义全部由聚合器把守，这里只透传。
+   */
+  public async runTopicsDirect(
     channelId: string,
     options: { force?: boolean; now?: number } = {},
   ): Promise<TopicRunResult> {
@@ -1286,7 +1319,6 @@ export class PatchouliKnowledgeSystem {
     return result;
   }
 
-  /** 主题校准日切水位文件（`<wikiDir>/.patchouli/topics-state.json`）。 */
   /** 主题校准日切水位文件（`<wikiDir>/.patchouli/topics-state.json`）。 */
   public get topicsStatePath(): string {
     return joinPath(this.wikiDir, '.patchouli', 'topics-state.json');
@@ -1330,7 +1362,8 @@ export class PatchouliKnowledgeSystem {
     this.mediaRegistry.clear();
     this.tuningClocks.clear();
     this.boundaryAnnotator.reset();
-    this.shadowLedger.close();
+    // 关闭并排空台账：`close()` 返回排空 Promise，已入队的 digest 残片 / 回执仍会落盘。
+    void this.shadowLedger.close().catch(() => undefined);
     this.detector.dispose();
   }
 }
@@ -1338,6 +1371,43 @@ export class PatchouliKnowledgeSystem {
 export const inject = {
   optional: ['chatluna', 'server', 'console', 'miyako-delivery', 'puppeteer'],
 };
+
+/**
+ * 宿主是否已有可挂路由的快照面。
+ *
+ * `registerWebUi` 在 `ctx.server` / 旧宿主自有 `ctx.router` 缺失时静默跳过；这里先判断，
+ * 避免把「其实没挂上」记成幂等成功，害得 `ready` 不再重试。
+ */
+function hasWebRouter(ctx: Context): boolean {
+  const host = ctx as unknown as {
+    server?: { get?: unknown } | null;
+    router?: { get?: unknown } | null;
+  };
+  const router = host.server ?? (Object.prototype.hasOwnProperty.call(host, 'router') ? host.router : undefined);
+  return router !== undefined && router !== null && typeof router.get === 'function';
+}
+
+/**
+ * 生成幂等的 WebUI 挂载闭包：`apply()` 与 `ready` 都会调用它，成功一次后不再重复注册，
+ * 避免路由与 `TokenAuthority` 双份。路由器未就绪或注册抛错时不标记，留给 `ready` 重试。
+ */
+export function createWebUiRegistrar(
+  ctx: Context,
+  register: () => void,
+  onError: (error: unknown) => void,
+): () => void {
+  let registered = false;
+  return () => {
+    if (registered || !hasWebRouter(ctx)) return;
+    try {
+      register();
+      registered = true;
+    } catch (error: unknown) {
+      onError(error);
+    }
+  };
+}
+
 export function apply(ctx: Context, config: PluginOptions): void {
   const logger = ctx.logger('patchouli');
 
@@ -1512,7 +1582,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
     if (deliveryHost['miyako-delivery'] && typeof (deliveryHost['miyako-delivery'] as { deliver?: unknown }).deliver === 'function') {
       logger.info("[Patchouli] 已接入 ctx['miyako-delivery']（主题推送与群相册上传可用）");
     } else {
-      logger.warn("[Patchouli] 未检测到 ctx['miyako-delivery']：主题推送与群相册上传不可用，频道消息将回退 bot 直发");
+      logger.warn("[Patchouli] 未检测到 ctx['miyako-delivery']：主题推送与群相册上传不可用，频道 / 相册投递将一律失败（NO_DELIVERY_SERVICE）");
     }
   });
 
@@ -1652,7 +1722,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
     channels: async () =>
       config.channels.length > 0 ? config.channels : await system.localStore.listChannels(),
     run: async (channelId, options) => {
-      const result = await system.runTopics(channelId, options);
+      // 绕过 `runTopics` 的调度器委派，否则会递归回本调度器。
+      const result = await system.runTopicsDirect(channelId, options);
       // 只有产生新 / 更新的主题词条时才重探相册：周报目标变化时才需要刷新候选。
       if (result.createdTopicIds.length > 0 || result.updatedTopicIds.length > 0) {
         void refreshAlbumSchema();
@@ -1662,6 +1733,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
     statePath: system.topicsStatePath,
     logger: { info: (message: string) => logger.info(message), warn: (message: string) => logger.warn(message) },
   });
+  // 管理入口（`/api/topics`）经 `system.runTopics` 也走调度器，手动触发同样写水位。
+  system.attachTopicScheduler(topicScheduler);
   void topicScheduler.start().catch((error: unknown) => {
     logger.warn(`[Patchouli] 主题校准调度启动失败: ${error instanceof Error ? error.message : String(error)}`);
   });
@@ -1683,13 +1756,12 @@ export function apply(ctx: Context, config: PluginOptions): void {
   });
 
   // 挂载「不动的大图书馆」WebUI：阅读页与全部管理 API 都在 `/patchouli` 前缀下（不注册任何公开端点）
-  const tryRegisterWeb = () => {
-    try {
-      registerWebUi(ctx, system, '/patchouli');
-    } catch (err: unknown) {
-      logger.warn(`[Patchouli] 挂载 WebUI 路由异常: ${String(err)}`);
-    }
-  };
+  // apply 与 ready 都会调用；幂等由 `createWebUiRegistrar` 保证（只成功注册一次）。
+  const tryRegisterWeb = createWebUiRegistrar(
+    ctx,
+    () => registerWebUi(ctx, system, '/patchouli'),
+    (err: unknown) => logger.warn(`[Patchouli] 挂载 WebUI 路由异常: ${String(err)}`),
+  );
   tryRegisterWeb();
   // 先用上一次的探测缓存填满下拉（直接读 wikiDir，不依赖 cwd），ready 后再真探测。
   void readAlbumCache(system.wikiDir)

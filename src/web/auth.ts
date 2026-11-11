@@ -135,6 +135,18 @@ export class TokenAuthority {
     return this.ttlMs;
   }
 
+  /**
+   * 回滚一次未完成的首次初始化（仅当当前令牌仍是 `token` 时生效）。
+   *
+   * `handleBootstrap` 先占位再落盘：落盘失败必须把占位退掉，否则进程内是「已配置」
+   * 而磁盘上没有密钥，重启后面板再也回不到初始化流程。
+   */
+  public revertConfiguration(token: string): boolean {
+    if (this.apiToken === '' || this.apiToken !== token.trim()) return false;
+    this.apiToken = '';
+    return true;
+  }
+
   /** 活跃会话数（观测用）。 */
   public get size(): number {
     this.sweep();
@@ -308,8 +320,35 @@ export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): 
     bootstrapRequired: false,
     expiresAt: result.session?.expiresAt ?? null,
     ttl: authority.ttl,
-    session: credential.session ?? credential.bearer ?? null,
+    // 长期令牌直连（`via === 'token'`）不签发会话，也绝不把令牌回显给调用方：
+    // 否则一份运维凭据会被原路写进浏览器或日志。
+    session: result.via === 'session' ? (credential.session ?? credential.bearer ?? null) : null,
   };
+}
+
+/**
+ * 归一化地址字面量：去掉 IPv6 方括号与首尾空白，`::ffff:a.b.c.d` 映射地址还原成 IPv4。
+ *
+ * 解析失败（空串 / 非 IP）返回 `undefined`，调用方一律按「不可信」处理。
+ */
+function normalizeAddress(raw: string | undefined): string | undefined {
+  const value = raw?.trim().replace(/^\[|\]$/gu, '');
+  if (value === undefined || value === '') return undefined;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/iu.exec(value);
+  return (mapped === null ? value : mapped[1]).toLowerCase();
+}
+
+/**
+ * 是否为 loopback（127.0.0.0/8、::1、映射后的 127.x）。
+ *
+ * 只有直连对端是 loopback 时，才**可能**存在一个与本进程同机的可信反代在写
+ * `x-forwarded-for`；这是采信该头的唯一前提。
+ */
+function isLoopbackAddress(raw: string | undefined): boolean {
+  const address = normalizeAddress(raw);
+  if (address === undefined) return false;
+  if (address === '::1') return true;
+  return /^127\./u.test(address);
 }
 
 /**
@@ -318,10 +357,8 @@ export function handleSession(ctx: AuthContextLike, authority: TokenAuthority): 
  * `::ffff:a.b.c.d` 这类映射地址先还原成 IPv4 再判；解析失败一律视为「不可信」。
  */
 export function isPrivateAddress(raw: string | undefined): boolean {
-  const value = raw?.trim().replace(/^\[|\]$/gu, '');
-  if (value === undefined || value === '') return false;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/iu.exec(value);
-  const address = mapped === null ? value : mapped[1];
+  const address = normalizeAddress(raw);
+  if (address === undefined) return false;
   if (address === '::1') return true;
   if (/^f[cd][0-9a-f]{2}:/iu.test(address)) return true; // fc00::/7 ULA
   if (/^fe[89ab][0-9a-f]:/iu.test(address)) return true; // fe80::/10
@@ -340,16 +377,26 @@ export function isPrivateAddress(raw: string | undefined): boolean {
 /**
  * 首次初始化是否允许来自该请求。
  *
- * 规则：对端必须是 loopback / 私网；若带 `x-forwarded-for`，其**最左一跳**也必须是私网
- * （反代透传的公网客户端在这里被挡掉）。非法或空地址一律拒绝。
+ * 规则：
+ * 1. 直连对端必须是 loopback / 私网，否则拒绝（连 XFF 都不看）；
+ * 2. 只有直连对端是 loopback（反代与本进程同机部署）时，`x-forwarded-for` 才可能出自
+ *    我们自己的反代，这时才采信它；否则整条链路对客户端都是可写字段，
+ *    自填 `X-Forwarded-For: 127.0.0.1` 就能骗过来源限制；
+ * 3. 采信时取**最右一跳**——可信反代把真实客户端追加在末尾，左侧各跳都是客户端可自填的。
+ *
+ * 取舍：反代若部署在另一台内网机器上（对端为私网但非 loopback），XFF 一律不采信，
+ * 只按直连对端放行。这意味着「同机反代 + 公网客户端」会被挡在 423 外，
+ * 需要远程初始化时请在配置里直接填写 `security.apiToken`。
  */
 export function allowsBootstrapFrom(ctx: AuthContextLike): boolean {
   const peer = ctx.ip ?? ctx.request?.ip;
   if (!isPrivateAddress(peer)) return false;
+  if (!isLoopbackAddress(peer)) return true;
   const forwarded = headerValue(ctx.headers, 'x-forwarded-for');
   if (forwarded === undefined) return true;
   const hops = forwarded.split(',').map((part) => part.trim()).filter((part) => part !== '');
-  return hops.length === 0 || isPrivateAddress(hops[0]);
+  if (hops.length === 0) return true;
+  return isPrivateAddress(hops[hops.length - 1]);
 }
 
 /** 生成一枚长期令牌：32 字节十六进制。 */
@@ -405,7 +452,7 @@ export async function handleBootstrap(
     return 'already-configured';
   }
   // 首次初始化只能在 loopback / 私网完成：避免公网首个请求就把密钥拿走。
-  // 反代透传的公网客户端（x-forwarded-for 最左跳）同样拒绝。
+  // 来源判定细节见 `allowsBootstrapFrom`（XFF 仅在直连对端是 loopback 时采信最右一跳）。
   if (!allowsBootstrapFrom(ctx)) {
     ctx.status = 423;
     ctx.type = 'application/json; charset=utf-8';
@@ -426,14 +473,25 @@ export async function handleBootstrap(
     return 'weak-token';
   }
   const token = requested === '' ? generateApiToken() : requested;
+
+  // 先原子占位、再落盘：并发初始化时只有第一个请求能通过 `configure`，
+  // 后来者在这里拿到 409，**绝不再覆写**已被第一个请求写下的密钥文件。
+  if (!authority.configure(token)) {
+    ctx.status = 409;
+    ctx.type = 'application/json; charset=utf-8';
+    ctx.body = { error: 'already-initialized' };
+    return 'already-configured';
+  }
+
   const persisted = await writeApiTokenFile(options.file, token);
   if (!persisted) {
+    // 落盘失败必须退回占位：否则内存里「已配置」而磁盘上没有密钥，重启后面板再也回不到初始化。
+    authority.revertConfiguration(token);
     ctx.status = 500;
     ctx.type = 'application/json; charset=utf-8';
     ctx.body = { error: 'persist-failed', message: `无法写入密钥文件：${options.file}` };
     return 'persist-failed';
   }
-  authority.configure(token);
   const session = authority.login(token);
   if (session === undefined) {
     ctx.status = 500;

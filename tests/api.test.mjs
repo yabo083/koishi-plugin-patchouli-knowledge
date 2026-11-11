@@ -21,6 +21,40 @@ import {
 
 const TEST_WIKI_DIR = path.resolve('tmp/test-api-wiki');
 
+/**
+ * Koa Router 替身：`use` 与 `get/post` 一样是真实注册入口。
+ *
+ * 插件把管理面守卫挂在 `<base>/api` 的 `use` 上；替身缺 `use` 时插件会按 fail closed
+ * 跳过全部 `/api/*` 路由。因此这里记录中间件，`request()` 把命中的中间件串进请求链，
+ * 守卫与线上一样真实生效——绝不在测试里旁路它。
+ */
+function createRouterDouble() {
+  const routes = new Map();
+  const middlewares = [];
+  const router = {
+    use: (prefix, middleware) => { middlewares.push({ prefix, middleware }); },
+    get: (route, handler) => routes.set(`GET ${route}`, handler),
+    post: (route, handler) => routes.set(`POST ${route}`, handler),
+  };
+
+  /** 按 `"GET /path"` 走完整中间件链；路由未注册（被闸门丢弃）时返回 undefined。 */
+  const request = async (key, kCtx) => {
+    const handler = routes.get(key);
+    if (handler === undefined) return undefined;
+    const path = key.slice(key.indexOf(' ') + 1);
+    const applicable = middlewares.filter(({ prefix }) => path === prefix || path.startsWith(`${prefix}/`));
+    let index = -1;
+    const dispatch = async () => {
+      index += 1;
+      if (index < applicable.length) return applicable[index].middleware(kCtx, dispatch);
+      return handler(kCtx);
+    };
+    return dispatch();
+  };
+
+  return { router, routes, middlewares, request };
+}
+
 test('API-ENTRY-01: 词条详情接口回传 participants 与反驳方发言人', async () => {
   await fs.rm(TEST_WIKI_DIR, { recursive: true, force: true });
   await fs.mkdir(TEST_WIKI_DIR, { recursive: true });
@@ -67,11 +101,7 @@ test('API-ENTRY-01: 词条详情接口回传 participants 与反驳方发言人'
     updatedAt: 2,
   };
 
-  const routes = new Map();
-  const router = {
-    get: (route, handler) => routes.set(`GET ${route}`, handler),
-    post: (route, handler) => routes.set(`POST ${route}`, handler),
-  };
+  const { router, routes } = createRouterDouble();
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: [] },
@@ -119,11 +149,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
     elements: [{ type: 'text', text: '[图片] 只读横条' }],
   };
 
-  const routes = new Map();
-  const router = {
-    get: (route, handler) => routes.set(`GET ${route}`, handler),
-    post: (route, handler) => routes.set(`POST ${route}`, handler),
-  };
+  const { router, routes } = createRouterDouble();
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: ['854365377'] },
@@ -200,11 +226,7 @@ async function createPromptHost() {
   await fs.mkdir(PROMPT_WIKI_DIR, { recursive: true });
 
   const dispatcherConfig = { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' };
-  const routes = new Map();
-  const router = {
-    get: (route, handler) => routes.set(`GET ${route}`, handler),
-    post: (route, handler) => routes.set(`POST ${route}`, handler),
-  };
+  const { router, routes } = createRouterDouble();
   const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
@@ -469,7 +491,7 @@ test('API-PROMPT-04: 服务重启后自动回灌 .patchouli/custom-prompt.txt，
 });
 
 test('API-TOPIC-02: 手动主题校准按白名单群扇出、force 透传并返回逐群结果', async () => {
-  const routes = new Map();
+  const { router, routes } = createRouterDouble();
   const calls = [];
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
@@ -481,16 +503,7 @@ test('API-TOPIC-02: 手动主题校准按白名单群扇出、force 透传并返
       return { channelId, dayKey: '2026-11-02', createdTopicIds: [], updatedTopicIds: [], assignedEntryIds: [] };
     },
   };
-  registerWebUi(
-    {
-      router: {
-        get: (route, handler) => routes.set(`GET ${route}`, handler),
-        post: (route, handler) => routes.set(`POST ${route}`, handler),
-      },
-    },
-    system,
-    '/patchouli',
-  );
+  registerWebUi({ router }, system, '/patchouli');
 
   const handler = routes.get('POST /patchouli/api/topics');
   assert.equal(typeof handler, 'function');
@@ -527,7 +540,7 @@ test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tu
     thetaMin: 20,
     rhoMin: 1.2,
   };
-  const routes = new Map();
+  const { router, routes } = createRouterDouble();
   const saves = [];
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
@@ -551,16 +564,7 @@ test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tu
     getLatestMessage: () => null,
     dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
   };
-  registerWebUi(
-    {
-      router: {
-        get: (route, handler) => routes.set(`GET ${route}`, handler),
-        post: (route, handler) => routes.set(`POST ${route}`, handler),
-      },
-    },
-    system,
-    '/patchouli',
-  );
+  registerWebUi({ router }, system, '/patchouli');
 
   const tune = routes.get('POST /patchouli/api/tune');
   assert.equal(typeof tune, 'function', '/api/tune 必须注册');
@@ -602,4 +606,137 @@ test('TUNE-API-03: /api/tune 夹紧 thetaMin（[10,60]，3 位小数）并在 tu
   await routes.get('GET /patchouli/api/status')(statusCtx);
   assert.equal(statusCtx.body.tuning.parameters.thetaMin, 21.235);
   assert.deepEqual(statusCtx.body.tuning.limits.thetaMin, [10, 60]);
+});
+
+/** 最小可用的 `/api/status` 宿主：只提供状态接口真正读取的字段。 */
+function statusHost(extra = {}) {
+  return {
+    media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
+    config: { channels: [] },
+    localStore: { listChannels: async () => [] },
+    detector: { getStatus: () => ({ phase: 'IDLE' }), getOptions: () => ({}) },
+    dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+    getTraffic: () => [],
+    getLatestMessage: () => null,
+    ...extra,
+  };
+}
+
+function statusCtx(query = {}) {
+  return { params: {}, query, request: {}, status: 200, body: null, set: () => {} };
+}
+
+test('API-AUTH-01: 宿主 router 没有 use 时不注册任何 /api/* 路由（fail closed）', () => {
+  const routes = new Map();
+  const noUseRouter = {
+    get: (route, handler) => routes.set(`GET ${route}`, handler),
+    post: (route, handler) => routes.set(`POST ${route}`, handler),
+  };
+
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => { warnings.push(String(message)); };
+  try {
+    registerWebUi({ router: noUseRouter }, statusHost(), '/patchouli');
+  } finally {
+    console.warn = originalWarn;
+  }
+
+  for (const key of [
+    'GET /patchouli/api/status',
+    'GET /patchouli/api/entries',
+    'GET /patchouli/api/channels',
+    'GET /patchouli/api/prompt',
+    'POST /patchouli/api/tune',
+    'POST /patchouli/api/clear',
+    'POST /patchouli/api/topics',
+  ]) {
+    assert.equal(routes.has(key), false, `${key} 在守卫挂不上时绝不能注册`);
+  }
+
+  // 非 /api 入口只返回静态壳或自带鉴权，照常注册（否则面板连登录框都打不开）
+  assert.equal(routes.has('GET /patchouli'), true, '页面壳照常注册');
+  assert.equal(routes.has('GET /patchouli/session'), true, '会话自检照常注册');
+  assert.equal(routes.has('POST /patchouli/login'), true, '登录照常注册');
+  assert.equal(routes.has('POST /patchouli/bootstrap'), true, '首次初始化照常注册');
+
+  assert.ok(
+    warnings.some((message) => message.includes('/patchouli/api') && message.includes('use')),
+    '跳过硬保护路由必须留下告警，不能静默降级',
+  );
+});
+
+test('API-AUTH-02: 守卫真实参与请求链——无凭据 401，带令牌放行', async () => {
+  const { router, middlewares, request } = createRouterDouble();
+  const API_TOKEN = 'router-guard-test-token';
+  registerWebUi({ router }, statusHost({ config: { channels: [], security: { apiToken: API_TOKEN } } }), '/patchouli');
+
+  assert.equal(middlewares.length, 1, '守卫必须以 use 中间件挂载一次');
+  assert.equal(middlewares[0].prefix, '/patchouli/api');
+
+  const anonymous = statusCtx();
+  await request('GET /patchouli/api/channels', anonymous);
+  assert.equal(anonymous.status, 401, '未认证请求必须在中间件层被拦下');
+  assert.deepEqual(anonymous.body, { error: 'unauthorized', reason: 'missing' });
+
+  const authorized = { ...statusCtx(), headers: { 'x-api-token': API_TOKEN } };
+  await request('GET /patchouli/api/channels', authorized);
+  assert.deepEqual(authorized.body, { channels: [], configured: [] }, '带令牌必须穿透守卫到业务处理器');
+});
+
+test('API-OBS-01: 宿主缺 shadowLedger 时 /api/status 回零值而不是 500', async () => {
+  const { router, routes } = createRouterDouble();
+  registerWebUi({ router }, statusHost(), '/patchouli');
+
+  const ctx = statusCtx({ channelId: '854365377' });
+  await routes.get('GET /patchouli/api/status')(ctx);
+
+  assert.equal(ctx.status, 200, '缺可观测性切片不得把监控页打成 500');
+  assert.deepEqual(ctx.body.observability, { written: 0, failed: 0, lastWriteAt: null });
+
+  // 有台账时照旧透传真实计数（探测不得把真实值抹平成零）
+  const withLedger = createRouterDouble();
+  registerWebUi(
+    { router: withLedger.router },
+    statusHost({ shadowLedger: { stats: () => ({ written: 7, failed: 1, lastWriteAt: 1234 }) } }),
+    '/patchouli',
+  );
+  const realCtx = statusCtx({ channelId: '854365377' });
+  await withLedger.routes.get('GET /patchouli/api/status')(realCtx);
+  assert.deepEqual(realCtx.body.observability, { written: 7, failed: 1, lastWriteAt: 1234 });
+});
+
+test('API-TUNE-04: /api/tune 把宿主抛出的 RangeError 归为 400，其余异常仍是 500', async () => {
+  const build = (updateOptions) => {
+    const { router, routes } = createRouterDouble();
+    registerWebUi(
+      { router },
+      {
+        config: { channels: ['tune-channel'] },
+        detector: {
+          getStatus: () => ({ phase: 'IDLE' }),
+          getOptions: () => ({ thetaMin: 20 }),
+          updateOptions,
+        },
+        localStore: { saveCadenceState: async (snapshot) => snapshot },
+      },
+      '/patchouli',
+    );
+    return routes.get('POST /patchouli/api/tune');
+  };
+
+  const submit = async (handler) => {
+    const ctx = { params: {}, query: {}, request: { body: { channelId: 'tune-channel', options: { thetaMin: 22 } } }, status: 200, body: null, set: () => {} };
+    await handler(ctx);
+    return ctx;
+  };
+
+  const invalid = await submit(build(() => { throw new RangeError('thetaMin out of range'); }));
+  assert.equal(invalid.status, 400, '非法取值属于请求错误');
+  assert.equal(invalid.body.ok, false);
+  assert.match(invalid.body.error, /out of range/u);
+
+  const failure = await submit(build(() => { throw new Error('磁盘写失败'); }));
+  assert.equal(failure.status, 500, '真正的服务端故障仍是 500');
+  assert.equal(failure.body.ok, false);
 });

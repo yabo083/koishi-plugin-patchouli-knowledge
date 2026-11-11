@@ -36,7 +36,10 @@ function makeSystem(wikiDir, channels = ['group-a'], enabled = true) {
 /** 注册路由并返回 `GET <base><route>` 处理器。 */
 function mountRoutes(system, base = '/patchouli') {
   const routes = new Map();
+  const middlewares = [];
   const router = {
+    // 管理面守卫挂在 `use` 上；缺了它插件会 fail closed 跳过全部 /api 路由，这里照实记录。
+    use: (route, middleware) => middlewares.push({ route, middleware }),
     get: (route, handler) => routes.set(`GET ${route}`, handler),
     post: (route, handler) => routes.set(`POST ${route}`, handler),
   };

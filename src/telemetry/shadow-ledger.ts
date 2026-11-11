@@ -17,7 +17,8 @@
  *  4. **绝不拖垮主流程**：写入 / 清扫失败一律降级为告警回调，异常绝不外溢到消息与结算路径。
  *
  * 时间基准：记录里的 `at` 一律是触发器**逻辑时间**（与遥测同一口径），`iso` 由它派生；
- * 只有文件分片名与保留期清扫使用该逻辑时间，不掺墙钟，保证离线回放产物可分片归档。
+ * 分片名也按逻辑时间的 UTC 日期切分。唯一的例外是 `sweep()` —— 启动时尚无消息、
+ * 也就没有逻辑时间可用，保留期清扫以墙钟 cutover（14 天）为准，这是刻意的取舍。
  */
 
 import { promises as fs } from 'node:fs';
@@ -75,7 +76,10 @@ export interface ShadowDecisionRecord {
   /** 由 `at` 派生的 ISO 时间（UTC），便于人读与跨群对齐。 */
   iso: string;
   channelId: string;
-  /** 该群当前配置的判据模式：`shadow` 才有对照意义，`potential` / `rate` 也会落（单侧结论）。 */
+  /**
+   * 该群当前配置的判据模式：`shadow` 才是对照期，`potential` 为单侧结论。
+   * `rate` 模式不落裁决点（`recordJudgement` 提前返回），只落参数快照与会话 / 调度回执。
+   */
   triggerMode: TriggerMode;
   /** 裁决时的相位（迁移前）。 */
   phase: CadencePhase;
@@ -140,7 +144,8 @@ export interface ShadowDispatchRecord {
 /**
  * 参数快照：判据门限会随 AIMD 漂移，三天后拿现在的数据反推参数会得到错的结论。
  *
- * 启动时记一条（`reason:'startup'`），每次 AIMD 调参后再记一条（`reason:'aimd'` 带前后值）。
+ * 每群每进程记一条（`reason:'startup'`，该群第一条被处理的消息触发，**与 `triggerMode`
+ * 无关**——`rate` 群同样需要门限快照）；每次 AIMD 调参后再记一条（`reason:'aimd'` 带前后值）。
  */
 export interface ShadowConfigRecord {
   kind: 'config';
@@ -187,7 +192,11 @@ export interface ShadowDigestRecord {
   potentialReadyMessages: number;
   /** 该小时内两套判据结论不一致的消息条数。 */
   disagreed: number;
-  /** 该小时内的 NEAR_MISS 次数（速率侧）。 */
+  /**
+   * 满足 NEAR_MISS **原始判定**的消息条数（未经频控；判据侧随 `triggerMode`）。
+   *
+   * 不是上报侧口径：`NEAR_MISS` trace 受 `nearMissCooldownMs` 频控，两者数字不必相等。
+   */
   nearMiss: number;
 }
 
@@ -282,15 +291,21 @@ export class ShadowLedger {
     await this.queue;
   }
 
-  /** 停止接收新记录（`dispose` 前调用）。 */
-  close(): void {
+  /**
+   * 停止接收**新**记录，并返回队列排空的 Promise。
+   *
+   * 关键：`closed` 只在 `append()` 入口拦截。已入队的记录必须照常落盘——
+   * 卸载瞬间队列里通常还有 digest 残片与会话/调度回执，`write()` 里再查一次
+   * `closed` 会把它们静默吞掉（且不计入 failed）。
+   */
+  close(): Promise<void> {
     this.closed = true;
+    return this.flush();
   }
 
   private async write(record: ShadowRecord): Promise<void> {
-    if (this.closed) return;
-    // `close()` 可能发生在队列调度与真正写盘之间：入队后、落盘前各查一次，缩小窗口。
-    if (this.closed) return;
+    // 不在这里检查 `closed`：能进入队列就代表调用方已经通过了 `append()` 的门禁，
+    // 丢弃它等于「关闭时静默丢数据」。
     const line = `${JSON.stringify(record)}\n`;
     try {
       await this.appendOnce(record.at, line);

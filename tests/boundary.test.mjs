@@ -187,3 +187,27 @@ test('BOUNDARY-06: 2000 条交替话题 push 总耗时 < 500ms（锁死增量复
   }
   assert.deepEqual(streamed, detectBoundaries(messages));
 });
+
+test('BOUNDARY-07: 同一 at 只上报一次（容量受限的去重窗口与批量等价）', () => {
+  // 所有消息共享同一时间戳：每次话题切换都定格在同一个 `at` 上。
+  // 去重窗口是有界数组（`REPORTED_AT_WINDOW`），这里锁死它的判定语义与批量一致。
+  const messages = [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `a-${i}`, text: topicAMessage(i), at: BASE_TIME })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `b-${i}`, text: topicBMessage(i), at: BASE_TIME })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: `c-${i}`, text: topicAMessage(i + 100), at: BASE_TIME })),
+  ];
+
+  const batch = detectBoundaries(messages);
+  assert.deepEqual(batch.map((candidate) => candidate.at), [BASE_TIME], '同一个 at 不得重复上报');
+
+  const detector = new LexicalBoundaryDetector();
+  const streamed = [];
+  for (const message of messages) {
+    const candidate = detector.push(message);
+    if (candidate !== null) {
+      streamed.push(candidate);
+    }
+  }
+  assert.equal(detector.size, messages.length);
+  assert.deepEqual(streamed, batch, '流式去重结果必须与批量逐位一致');
+});

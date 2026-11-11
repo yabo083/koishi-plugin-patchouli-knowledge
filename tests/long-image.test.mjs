@@ -214,3 +214,22 @@ test('LONGIMAGE-09: 人名双链渲染成 chip，概念双链保留原文', () =
   assert.ok(html.includes('>红美铃</span>'), '剥掉括号后必须包成 chip');
   assert.ok(html.includes('[[数值膨胀]]'), '概念双链不是人名，必须原样保留');
 });
+
+test('LONGIMAGE-10: chipify 只在文本片段上替换——不吃自己的 chip 标记，也不进概念双链', () => {
+  // 现场一：名单里的 `nm` 会命中 `class="nm"` 与 `--nm-bg`，chip 套 chip。
+  const view = makeView({ narrative: 'Vader 说了话。', participants: ['Vader', 'nm'], quotes: [] });
+  const html = renderEntryLongImageHtml(view, { masked: false, mascot: false });
+
+  assert.equal(/class="[^"]*<span/u.test(html), false, '属性值里不得被塞进 chip');
+  assert.equal((html.match(/class="nm"/gu) ?? []).length, 1, '`nm` 只能当人名用，不得命中 class="nm"');
+  assert.equal((html.match(/--nm-bg:hsl\(/gu) ?? []).length, 1, '--nm-bg 同理（CSS 里的 var(--nm-bg) 不计）');
+  assert.ok(html.includes('>Vader</span>'), '正文里的人名仍必须 chip 化');
+
+  // 现场二：保留名 `膨胀` 钻进概念双链，把 `[[数值膨胀]]` 换成 `[[数值<nm>]]`。
+  const concept = renderEntryLongImageHtml(
+    makeView({ narrative: '关于 [[数值膨胀]] 的讨论。', quotes: [] }),
+    { masked: false, knownNames: ['膨胀'], mascot: false },
+  );
+  assert.ok(concept.includes('[[数值膨胀]]'), '概念双链必须原样保留');
+  assert.equal((concept.match(/class="nm"/gu) ?? []).length, 0, '保留名不得改写概念链内部');
+});

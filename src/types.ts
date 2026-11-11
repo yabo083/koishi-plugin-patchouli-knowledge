@@ -506,7 +506,8 @@ export interface PatchouliPluginConfig {
 /** 管理面鉴权配置。 */
 export interface SecurityConfig {
   /**
-   * 管理面 `/patchouli/api/*` 的访问令牌。**未配置时所有 API 一律 403**（fail closed），
+   * 管理面 `/patchouli/api/*` 的访问令牌。**未配置时所有 API 一律 401**（fail closed；
+   * 守卫对任何成因都只回 401 `{error:'unauthorized', reason}`，从不区分 403），
    * 公网部署前必须填写。页面可通过 `?token=` 或一次 `POST /login` 换取 Cookie。
    */
   apiToken: string;

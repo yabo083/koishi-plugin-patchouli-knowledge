@@ -1316,12 +1316,18 @@ export class ModelDispatcher {
    * 供主题聚合等外挂归约流程复用同一通道与重试 / 降级策略：
    * chatluna 与 standalone 双轨、输出格式降级、SSE 流式解析、可重试传输错误全部由 `complete()` 承担。
    * 失败原样向上抛（由调用方决定是否降级为 `model-failed`），绝不吞异常。
+   *
+   * 输出格式固定为 `json_object`（宿主关闭 JSON 模式时才是 `text`），刻意不复用 `responseFormat`：
+   * `structured` 下发的是**词条** `MODEL_OUTPUT_JSON_SCHEMA`（required 15 个词条字段、`additionalProperties: false`），
+   * 而主题校准要的是 `{ topics: [...] }`——形状对不上，模型只能补出词条字段或被迫报错，主题校准必然失败。
+   * 主题输出改由提示词骨架 + 本地校验兜底，词条主路径（`dispatch()`）才继续用 structured 严格契约。
    */
   async invokeRaw(
     messages: readonly PromptMessage[],
     signal?: AbortSignal,
   ): Promise<{ text: string; tokensUsed?: number }> {
-    const completion = await this.complete(messages, signal);
+    const format: ResponseFormatMode = this.responseFormat === 'text' ? 'text' : 'json_object';
+    const completion = await this.complete(messages, signal, format);
     return completion.tokensUsed === undefined
       ? { text: completion.text }
       : { text: completion.text, tokensUsed: completion.tokensUsed };

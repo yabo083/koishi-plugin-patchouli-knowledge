@@ -134,8 +134,14 @@ function channelSnapshotOf(system, channelId = CHANNEL) {
 /** 造一个只登记 get / post 的宿主路由替身（与既有 WebUI 测试同构）。 */
 function createRouter() {
   const routes = new Map();
+  const middlewares = [];
   return {
     routes,
+    middlewares,
+    // 管理面守卫挂在 `use` 上；缺了它插件会 fail closed 跳过全部 /api 路由，这里照实记录。
+    use(prefix, middleware) {
+      middlewares.push({ prefix, middleware });
+    },
     get(pathname, handler) {
       routes.set(pathname, handler);
     },

@@ -139,7 +139,7 @@
 - 编辑与治理：`PUT /api/entries/:id` 接受 `{ title?, summary?, status?, tags?, markdown? }`（`status` 仅 verified / tentative / open），正文按需落盘并触发 `index.md` 单行索引同步，响应回传与 `GET /api/entries/:id` 完全同构的详情（含解析出的观点矩阵 / 共识 / 分歧 / 金句）；`DELETE /api/entries/:id` 删除词条正文、原始会话与元数据；`POST /api/clear` 清空知识库并保留目录骨架与群聊节奏快照。宿主缺少对应能力时按 `LocalStore` / `WikiEngine` 逐级回退，绝不伪造成功；
 - 面板设置：侧栏底部齿轮进入独立设置页，集中控制闲置自动收纳、最新词条轮播条数（默认6，范围1–20）与间隔（默认5秒，范围3–60秒）；修改立即生效并保存到当前站点的 `patchouli.panel-settings`。设置页左栏提供「大纲」快捷跳转，每个分区可单独折叠；另设「触发器门限」分区，就地校准当前群聊的突发倍率、平息等待与沉淀下限 `minDiscussionMessages`；Console 不再展示 `trigger.*` 与 `topics.*`，其余触发参数全部内部常量（走 `POST /api/tune`，保存即热生效）；「主题校准」分区可调每日触发时刻、回看天数、聚类门限与最少词条（`GET/POST /api/topics/settings`，落盘 `.patchouli/topics-settings.json`，保存即热生效），并用只读状态行展示 provider / protocol / model 与上轮创建 / 更新 / 归入计数；凭据、模型路由、库路径、投递目标与白名单仍只在 Console。监控页只做观测，不再承载调参控件。可拖动窗口四边与四角调整尺寸，最小尺寸随视口缩小。
 - 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher` 的 ChatLuna 分支只保留 provider / model（standalone 分支另留 baseURL / apiKey），temperature / maxTokens / responseFormat / enableAutoTuning / protocol 全部内部常量），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；同端点以 `customTopicPrompt` 独立管理「主题聚合提示词」（落盘 `.patchouli/custom-topic-prompt.txt`），两套提示词互不覆盖；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
-- 管理端：群聊频率监控、AIMD 门限与触发器参数校准全部就地完成，绝不跳转外部页面；监控页呈现实时流量、四项检测指标与当前两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻（`/api/status` 的 `tuning` 字段），门限本身在设置页「触发器门限」区校准，`POST /api/tune` 的两个闸门按键自动夹进硬限幅并刷新时间基准，响应回传夹紧字段；
+- 管理端：群聊频率监控、AIMD 门限与触发器参数校准全部就地完成，绝不跳转外部页面；监控页呈现实时流量、四项检测指标与当前两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻（`/api/status` 的 `tuning` 字段），门限本身在设置页「触发器门限」区校准，`POST /api/tune` 的两个闸门按键自动夹进硬限幅并刷新时间基准，响应回传夹紧字段；非法取值（宿主抛 `RangeError`）归 400，不伪装成服务端故障；`/api/status` 的 `observability` 对缺台账能力的宿主回 `{written:0,failed:0,lastWriteAt:null}`，不让监控页整页 500；
 - 实时流量图：位于监控页上方，四项指标位于其下。横轴为真实本地时间（服务器墙钟对齐），持续滚动显示最近5分钟；纵轴为每个5秒周期接收到的消息条数，使用整数刻度。最多60个闭合周期，未监测历史留空，已监测静默周期为真实0；四项检测器指标仍分别使用条/分、倍率与缓存条数。
 - 无闪烁局部更新：首次进入监控页才创建 DOM；后续轮询、手动刷新与分群切换只修改指标文本、坐标标签和同一个 SVG path，不重建面板。最新消息根据消息 ID 与富消息元素指纹更新，仅新消息才重建预览节点。正在播放/展开内容得以保留；后台回前台立即获取快照，不按请求次数追加历史。缺失周期不补造 0。
 - 采样接口：`/api/status` 与 `GET /api/series?channelId=<群号>&limit=<1..60>`（缺省 60，上限 60）均回传 `traffic: { timestamp, count }[]`（`timestamp` 为该 5 秒桶起始的服务器墙钟毫秒、严格对齐 5 秒刻度，`count` 为该闭合桶内被 `onIncomingMessage` 接受的消息条数）、`sampleMs: 5000` 与 `serverTime`（响应生成时刻）；已监测但无消息的桶为真实 0，未监测区间不产出数据点。
@@ -153,7 +153,7 @@
 - 主题词条正文为 `## 主题综述` + `## 时间轴`（`- YYYY-MM-DD 《标题》 — 贡献`），网页端用竖向时间轴渲染（圆点 + 竖线 + 可点击来源词条）；
 - 来源词条**不标 superseded、不改写**，仍出现在词条页；主题沿用已有 id 追加时间轴，新主题 id 为 `<日期>-topic-<hash>`；
 - 幂等：已进入时间轴的条目不再参与；模型失败 / JSON 不可解析零写入；日切水位在 `.patchouli/topics-state.json`；
-- 手动触发：`POST /patchouli/api/topics`，body `{ "channelId"?: "...", "force"?: true }`。
+- 手动触发：`POST /patchouli/api/topics`，body `{ "channelId"?: "...", "force"?: true }`；**手动触发同样写日切水位**，当天 04:00 不会再把同一群跑一遍。
 
 ### 2.8 群内查询与投递
 - 每日主题校准只写库，不做频道推送；**知识周报**按 `topicDelivery.cron` 的 cron 表达式（默认每周一 04:30，`Asia/Shanghai`）向所选群相册上传一张近 7 天主题总结卡，不逐主题日常灌相册；
@@ -163,8 +163,8 @@
 - 测试群可发 `patchouli.deliver-test` 一次验证文本、静默文本、PNG 卡片与相册四种形态；
 - `patchouli.ask <问题>`：**检索前置、零幻觉**——先查本地真实词条，0 条直接答「馆里未曾记载过此事」，绝不唤醒模型编造；1 条直接命中，多条按编号选择（TTL 5 分钟，只有持选择态的问询者发纯数字才会被消费），同一问询者最小间隔 3 秒 / 每分钟 8 次；
 - 命中优先输出卡片图（宿主提供 puppeteer 时），否则回 1~3 行纯文本；卡片为自包含 PNG（米白底、720px 宽、无脚本无外链），超长按底部截断；不再输出任何公开链接；
-- 不提供公开只读网页 / JSON 端点；知识只在群内以文字或卡片图交付，管理面仍是鉴权的 `/patchouli`；
-- 投递优先桥接宿主 `ctx['miyako-delivery']`（koishi-plugin-miyako-delivery **>= 0.3.1**，从 0.3.1 起跳过 `hidden` 的模拟 Bot），服务缺失时返回 `NO_DELIVERY_SERVICE`（不降级为 `bot.sendMessage`），批量投递另要求 `broadcast`。
+- 不提供公开只读网页 / JSON 端点；知识只在群内以文字或卡片图交付，管理面仍是鉴权的 `/patchouli`（守卫以 `use` 中间件挂在 `<base>/api`；宿主 router 没有 `use` 时不注册任何 `/api/*` 路由并告警，绝不 fail open）；
+- 投递优先桥接宿主 `ctx['miyako-delivery']`（koishi-plugin-miyako-delivery **>= 0.3.1**，从 0.3.1 起跳过 `hidden` 的模拟 Bot）；服务缺失时**频道 / 相册投递一律失败**（`NO_DELIVERY_SERVICE`，不降级为 `bot.sendMessage`，自 0.8.15 起没有 bot 直发路径），批量投递另要求 `broadcast`。
 
 ---
 

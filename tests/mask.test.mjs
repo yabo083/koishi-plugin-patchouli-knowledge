@@ -259,3 +259,70 @@ test('MASK-12: 双链内人名精确替换（单字/复合皆可，概念链不�
     `[[${masker.maskName('VMNXD')}]] 与 [[${masker.maskName('VMNXD 1606987772')}]]`,
   );
 });
+
+test('MASK-13: 别名不参与二次替换——固定 seed 下每句话只出现各自的假名', () => {
+  // 回归现场：seed-55 下 `张三 → 魂魄妖梦`、`妖梦 → 铃仙`。逐名 split/join 时，
+  // 先写入的假名「魂魄妖梦」会被后处理的真名「妖梦」再切一刀，产出「魂魄铃仙」。
+  const masker = createMasker('seed-55');
+  masker.reserveRealNames(['张三', '妖梦']);
+  const aliasA = masker.maskName('张三');
+  const aliasB = masker.maskName('妖梦');
+  assert.equal(aliasA, '魂魄妖梦', '该 seed 必须复现「假名里含另一个真名」的现场');
+  assert.equal(aliasB, '铃仙');
+  assert.notEqual(aliasA, aliasB, '两个真名不得共用假名');
+
+  const masked = masker.maskText('张三 与 妖梦 都在。');
+  assert.equal(masked, `${aliasA} 与 ${aliasB} 都在。`, '两个真名各换一次，顺序与原文一致');
+  assert.ok(!masked.includes(`魂魄${aliasB}`), '假名内部不得再被切成混合体');
+  // 独立复算：句中恰好两个假名，且互不相同。
+  const pseudonyms = masked.match(/魂魄妖梦|铃仙/gu) ?? [];
+  assert.deepEqual(pseudonyms, [aliasA, aliasB], '整句只应出现两个不同的假名');
+});
+
+test('MASK-14: 双链只做字典替换，链内文字不会被裸名规则打穿', () => {
+  const masker = createMasker('seed-55');
+  masker.reserveRealNames(['张三', '妖梦', '膨胀']);
+
+  // 链内人名 + 链外裸名：同一个人在两处必须是同一个假名。
+  const mixed = masker.maskText('张三 与 [[妖梦]] 都在。');
+  assert.equal(mixed, `${masker.maskName('张三')} 与 [[${masker.maskName('妖梦')}]] 都在。`);
+  const inner = mixed.slice(mixed.indexOf('[[') + 2, mixed.indexOf(']]'));
+  assert.equal(inner, masker.maskName('妖梦'), '链内只允许一个假名');
+
+  // 现场复原：`张三` 的假名恰是「魂魄妖梦」，链里的假名不得被真名「妖梦」二次改写。
+  const once = masker.maskText('[[张三]]');
+  assert.equal(once, `[[${masker.maskName('张三')}]]`);
+  assert.ok(!once.includes(masker.maskName('妖梦')), '链内别名不得再被第二个真名切一次');
+
+  // 未登记的概念链：括号与内容都原样保留，哪怕里面含保留名 `膨胀`。
+  assert.equal(masker.maskText('关于 [[数值膨胀]] 的讨论'), '关于 [[数值膨胀]] 的讨论');
+  // 链内直接写成「魂魄妖梦」（未登记）时，也不得被真名「妖梦」切成两个假名。
+  assert.equal(masker.maskText('[[魂魄妖梦]]'), '[[魂魄妖梦]]');
+});
+
+test('MASK-15: 单字名线索左右镜像——句号/问号后与句尾点名都算提及', () => {
+  const masker = createMasker('single-char');
+  masker.reserveRealNames(['夜']);
+  const alias = masker.maskName('夜');
+
+  assert.equal(masker.maskText('他走了。夜说这不合理。'), `他走了。${alias}说这不合理。`, '句号后点名');
+  assert.equal(masker.maskText('结果呢？夜补充了几句'), `结果呢？${alias}补充了几句`, '问号后点名');
+  assert.equal(masker.maskText('他停了；夜道：好。'), `他停了；${alias}道：好。`, '分号后点名');
+  assert.equal(masker.maskText('晚安，夜'), `晚安，${alias}`, '句尾点名（右线索 = EOS）');
+  assert.equal(masker.maskText('晚安！夜'), `晚安！${alias}`, '感叹号后 + 句尾');
+  assert.equal(masker.maskText('「夜」'), `「${alias}」`, '引号包裹');
+  // 对称补齐不等于放宽：普通词里的同形字仍不动（MASK-10 的反向守卫）。
+  assert.equal(masker.maskText('深夜的牌池讨论。'), '深夜的牌池讨论。');
+});
+
+test('MASK-16: 来源路径并入脱敏流——真实号码替换，普通路径原样', () => {
+  const view = makeView({
+    quotes: [],
+    sources: ['raw/sessions/123456789.json', 'raw/sessions/2026-11-10-mask.json'],
+  });
+  const masked = maskPublicView(view, createMasker('source-seed'));
+
+  assert.ok(!masked.sources[0].includes('123456789'), '来源里的真实号码必须脱敏');
+  assert.ok(/^raw\/sessions\/10\d{6}\.json$/u.test(masked.sources[0]), `伪号形态不变：${masked.sources[0]}`);
+  assert.equal(masked.sources[1], 'raw/sessions/2026-11-10-mask.json', '字母与普通数字原样保留');
+});

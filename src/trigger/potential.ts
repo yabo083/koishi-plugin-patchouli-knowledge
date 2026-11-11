@@ -572,7 +572,11 @@ export class PotentialTracker {
   /** 非破坏性快照：按 `at` 对当前残余势能与计数做闭式衰减，不改变后续 push 的结果。 */
   peek(at: number): PotentialSnapshot {
     assertFiniteNumber(at, 'at');
-    return this.snapshotAt(at);
+    // 回看必须夹紧到 `lastAt`：衰减因子是 `2^(-(at-lastAt)/τ)`，`at < lastAt` 时会 > 1，
+    // 于是「问过去」反而把残余势能、计数与密度全部放大（虚高）。与 push 同口径：
+    // 快照时间只前进，时间不倒流。
+    const clamped = this.lastAt === null ? at : Math.max(at, this.lastAt);
+    return this.snapshotAt(clamped);
   }
 
   /**

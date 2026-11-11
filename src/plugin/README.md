@@ -257,15 +257,21 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
   校验后签发 **32 字节会话票据**（默认 12h、过半滑动续期、最多 64 个、登出即吊销、进程重启全失效），
   同时写 HttpOnly Cookie 并在响应体返回 `{session, expiresAt}`。守卫覆盖 `/patchouli/api/*`：
   未认证一律 **401**（`{error:'unauthorized', reason}`），运维直连可用 `Bearer <apiToken>` / `x-api-token` / `?token=`。
-  另有 `GET <base>/session` 自检与 `POST <base>/logout`。
+  另有 `GET <base>/session` 自检与 `POST <base>/logout`。守卫以 `use` 中间件挂在 `<base>/api` 上；
+  **宿主 router 不支持 `use` 时插件不注册任何 `/api/*` 路由并告警**——守卫装不上就宁可不提供接口，
+  绝不 fail open 成零鉴权（登录 / 自检 / 页面壳不受影响）。`/session` 在长期令牌直连（`via === 'token'`）
+  时 `session` 恒为 `null`：短票据才会回显，长期令牌绝不经由响应头 / 响应体回传。
 - **前端门禁**：页面与 Console 浮窗共用 `src/web/auth-bootstrap.ts`——**打开即弹模态**（本地无未过期票据时
   不发起任何业务请求）；每个 `/api` 请求自动带 `Authorization: Bearer <sid>`，401 即清票据重新弹。
   浏览器**永不保存 apiToken**，只存 12h 会话票据。
 - **首次初始化**：`security.apiToken` 留空且没有已落盘密钥时，`/session` 返回 `bootstrapRequired: true`，
   面板弹「首次初始化」——留空由服务端生成 32 字节随机串，或自定义（≥16 字符）；密钥**只显示一次**
-  并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录。已初始化后 `/bootstrap` 恒 409，
-  不会被第二个请求顶掉。**初始化只接受本机 / 内网来源**（对端与 `x-forwarded-for` 最左跳都必须是私网），
-  公网直接 423 并提示改为在配置里填 `security.apiToken`。
+  并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录。初始化**先占位再落盘**：
+  并发请求里只有第一个生效，其余拿 409，**绝不覆写**已写下的密钥文件；落盘失败会退回占位（500），
+  面板可重试。`/bootstrap` 不会被第二个请求顶掉。**初始化只接受本机 / 内网来源**：对端必须是
+  loopback / 私网；`x-forwarded-for` 只在直连对端为 loopback（反代与本进程同机）时才采信，
+  并取**最右一跳**（可信反代追加的位置）——其他情况下该头完全由客户端掌控，自填 `127.0.0.1` 无效。
+  公网来源直接 423 并提示改为在配置里填 `security.apiToken`。
 - **素材池遥测**：`GET /api/status` 的 `media` 字段给出两侧 `pending`/`used` 水位与进程内计数
   `{ produced, failed, consumed, swept }`——`failed` 是上游抖动唯一可见的信号。
 
@@ -291,8 +297,8 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - `{"kind":"decision",…}`：相位裁决点。`rate` 与 `potential` 两侧各自给出 `ready` 与全部门限（`threshold` / `burstThreshold` / `coolThreshold` / `rhoMin`），`agree` 直接标出两套判据是否一致；只在**结论跳变**（`相位|rateReady|potentialReady` 变化）或相位迁移时记一条，避免每条消息灌满台账。
 - `{"kind":"session",…}`：一轮讨论结算，含 `messages` / `peakRate` / `delivered` / `reason`——这是「两套判据各沉淀多少」的唯一口径。
 - `{"kind":"dispatch",…}`：调度回执（`success` / `qualityScore` / `discardReason` / `failureReason` / `durationMs`）。`session` 只说「触发了几轮」，`dispatch` 才说「真产出几篇」；`failureReason` 压平换行并截到 200 字符，只留可定位前缀。
-- `{"kind":"config",…}`：参数快照（`thetaMin` / `burstMultiplier` / `rhoMin` / `minDiscussionMessages`，AIMD 时带改前值）。判据门限会漂移，跨天比较必须先按参数分段，否则会把不同门限下的样本混在一起。
-- `{"kind":"digest",…}`：**每小时**一条标定摘要（最大 Q / 最大 ρ / 最大速率 / 两侧 ready 消息数 / NEAR_MISS 次数）。这是判断 `Θ_min`（20）与 `ρ_min`（1.2）定高还是定低的唯一分布数据，体积与消息量无关。
+- `{"kind":"config",…}`：参数快照（`thetaMin` / `burstMultiplier` / `rhoMin` / `minDiscussionMessages`，AIMD 时带改前值）。每群每进程记一条（`reason:'startup'`，**与 `triggerMode` 无关**——`rate` 群同样落，否则跨天比较时那些样本连当时的参数都无从核对）。判据门限会漂移，跨天比较必须先按参数分段，否则会把不同门限下的样本混在一起。
+- `{"kind":"digest",…}`：**每小时**一条标定摘要（最大 Q / 最大 ρ / 最大速率 / 两侧 ready 消息数 / 满足 NEAR_MISS 原始判定的消息条数）。其中 `nearMiss` 是**判据侧**口径（未经 NEAR_MISS 频控，判据侧随 `triggerMode`），因此不等于 trace 里的 `NEAR_MISS` 条数。这是判断 `Θ_min`（20）与 `ρ_min`（1.2）定高还是定低的唯一分布数据，体积与消息量无关。
 - 三张表用 `episodeId`（与内存 trace 的 `traceId` 同源）可以 join 起来：一次突发 → 一轮结算 → 一次调度。
 - 健康度：`/patchouli/api/status.observability` 回 `{written, failed, lastWriteAt}`；`failed > 0` 或时间停滞说明台账断流。
 - 两侧取值一律来自 `detector.evaluateVerdicts()`，与状态机共用 `burstThreshold` / `evaluateWindowEntries` / `potentialMetricsThreshold` 等同批函数，**不存在第二套公式**（`SHADOW-LEDGER-07` 锁定）。

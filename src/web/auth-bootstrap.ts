@@ -223,4 +223,3 @@ export function authBootstrap(basePath: string): string {
 }
 
 /** localStorage 里会话票据与到期时间的键（测试与文档引用）。 */
-export const AUTH_STORAGE_KEYS = { session: SESSION_KEY, expiry: EXPIRY_KEY } as const;

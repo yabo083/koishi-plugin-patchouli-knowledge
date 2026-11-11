@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BurstQuiescenceDetector,
   DEFAULT_POTENTIAL_CONSTANTS,
   PotentialTracker,
   effectiveMessageCount,
   messageInformation,
   normalizePotentialText,
+  normalizeTriggerOptions,
+  potentialBurstThreshold,
+  potentialCoolThreshold,
   potentialCrossingAt,
 } from '../lib/index.js';
 
@@ -366,4 +370,172 @@ test('POTENTIAL-09: recentTexts 返回人类可读文本', () => {
   assert.equal(capped.recentTexts(1)[0], CLASSIC_LINES[4], '纯文本消息的可读文本与归一化文本一致');
   assert.equal(capped.recentTexts(2).length, 2, '返回条数受 limit 约束');
   assert.deepEqual(capped.recentTexts(0), [], 'limit 非正时返回空数组');
+});
+
+test('POTENTIAL-10: peek 回看夹紧到 lastAt，势能与密度不得虚高', () => {
+  const tracker = new PotentialTracker();
+  tracker.push({ userId: 'u1', text: LONG_MESSAGE, at: T0 });
+  tracker.push({ userId: 'u2', text: SENTENCE10, at: T0 + 2 * MINUTE });
+
+  const now = tracker.peek(T0 + 2 * MINUTE);
+  const past = tracker.peek(T0 + MINUTE);
+  closeTo(past.energy, now.energy, '回看 1 分钟不得把残余势能放大（衰减因子 > 1）');
+  closeTo(past.density, now.density, '回看不得把信息密度放大');
+  closeTo(past.count, now.count, '回看不得把同核计数放大');
+  assert.equal(past.at, T0 + 2 * MINUTE, '快照时间夹紧到 lastAt');
+
+  const future = tracker.peek(T0 + 6 * MINUTE);
+  assert.ok(future.energy < now.energy, '前瞻仍然正常衰减');
+});
+
+test('POTENTIAL-11: thetaMin 下限为正（0 被拒 ⇒ 冷启动 Θ_cool 恒正，不会楔死冷却）', () => {
+  assert.throws(
+    () => normalizeTriggerOptions({ thetaMin: 0 }),
+    RangeError,
+    'thetaMin=0 必须被拒：冷启动 b_Q=0 时 Θ_cool=max(0,0)×1.1=0，闭式解恒 null ⇒ 永不冷却',
+  );
+  assert.throws(
+    () => new BurstQuiescenceDetector({ options: { thetaMin: 0 }, onQuiescence: () => {} }),
+    RangeError,
+    '构造函数走同一套参数校验，同样不得接受 thetaMin=0',
+  );
+  assert.throws(() => normalizeTriggerOptions({ thetaMin: -1 }), RangeError, '负值同样越界');
+
+  const minimal = normalizeTriggerOptions({ thetaMin: 1e-3, burstMultiplier: 2 });
+  const cool = potentialCoolThreshold(minimal, 0);
+  assert.ok(cool > 0, `冷启动 b_Q=0 时 Θ_cool 必须为正，实际 ${cool}`);
+  assert.ok(potentialBurstThreshold(minimal, 0) > 0, 'Θ_burst 同样恒正（thetaMin 就是它的下限）');
+  assert.notEqual(potentialCrossingAt(10, cool, T0), null, '正阈值必须解得回落时刻');
+  assert.equal(potentialCrossingAt(10, 0, T0), null, '阈值非正时闭式解为 null —— 这正是 thetaMin=0 的楔子');
+});
+
+// ---------------------------------------------------------------------------
+// 建仓回溯环的时基（detector ↔ potential 的接缝）
+// ---------------------------------------------------------------------------
+
+/** 假时钟 + 假调度器 + 收件箱（与 tests/trigger-entropy.test.mjs 同构）。 */
+function createHarness(options, channelId = 'potential-channel') {
+  const state = { clock: T0 };
+  const timers = [];
+  const deliveries = [];
+  const discards = [];
+  const detector = new BurstQuiescenceDetector({
+    options,
+    now: () => state.clock,
+    scheduler: (callback, delayMs) => {
+      const timer = { at: state.clock + delayMs, callback };
+      timers.push(timer);
+      return () => {
+        const index = timers.indexOf(timer);
+        if (index >= 0) timers.splice(index, 1);
+      };
+    },
+    onQuiescence: (session) => {
+      deliveries.push(session);
+    },
+    onDiscard: (info) => {
+      discards.push(info);
+    },
+  });
+
+  const drain = () => {
+    timers.sort((left, right) => left.at - right.at);
+    while (timers.length > 0 && timers[0].at <= state.clock) {
+      timers.shift().callback();
+    }
+  };
+
+  /** 墙钟与原始时间戳分离：模拟「逻辑时间已领先、原始戳仍旧」的投递滞后消息。 */
+  const sayApart = (userId, content, timestamp, wallClock) => {
+    state.clock = wallClock;
+    drain();
+    return detector.onMessage({
+      id: `${userId}-${timestamp}-${wallClock}`,
+      channelId,
+      userId,
+      userName: userId,
+      content,
+      timestamp,
+    });
+  };
+
+  const say = (userId, content, at) => sayApart(userId, content, at, at);
+
+  return { detector, deliveries, discards, say, sayApart, drain, state, channelId };
+}
+
+/** 第一轮讨论：双人轮换的长文，Q 迅速越过 thetaMin=1。 */
+const DEBATE_ROUND_A = [
+  '写入路径拆成两段之后，前段只做校验与排序，后段才落盘并广播，这样后段抖动不会拖慢前段，每一段还要各自限流，避免阻塞沿调用链向上传播。',
+  '监控面板上真正有用的是排队深度与拒绝计数，而不是平均延迟；平均值会把长尾藏起来，事故发生时根本看不出瓶颈卡在哪一级队列。',
+  '配置热更新比想象中难，难点不在推送而在校验：一旦某个非法阈值被推下去，整套限流会在几分钟内雪崩，所以要先做影子校验再切换。',
+  '灰度发布要按调用方切而不是按机器切，因为同一台机器上不同租户的流量特征差别很大，按机器切会让灰度样本失去代表性。',
+  '回滚预案必须先于上线写好，并且真的演练一次；没演练过的预案在凌晨三点通常跑不通，脚本里的路径与环境变量早就变了。',
+  '数据一致性方面我倾向于最终一致，但要求补偿任务幂等；补偿任务一旦不幂等，重试就会把账目翻倍，排查成本远高于加一个去重键。',
+];
+
+/** 第二轮讨论：与第一轮完全不同的词域，便于断言缓冲里到底是哪几条。 */
+const DEBATE_ROUND_B = [
+  '客户端缓存失效策略要按资源类型分开，静态图走强缓存，接口响应只做协商缓存，否则新旧版本会在同一台设备上互相覆盖。',
+  '分页游标比偏移量可靠，偏移量在写入并发时会跳过或重复记录，游标把位置编码进令牌，翻页期间新增数据也不会打乱顺序。',
+  '重试要带抖动与上限，固定间隔的指数退避会在故障恢复瞬间把所有客户端同时打回服务端，把一次抖动放大成雪崩。',
+];
+
+test('POTENTIAL-12: 未来戳之后突发仍能从回溯环建仓（环与种子不得混用时基）', () => {
+  const harness = createHarness({
+    triggerMode: 'potential',
+    thetaMin: 1,
+    rhoMin: 0,
+    burstMultiplier: 1.5,
+    quiescenceSeconds: 10,
+    minDiscussionMessages: 4,
+  });
+  try {
+    const FUTURE = T0 + 2 * HOUR;
+
+    // ① 一条未来戳消息把逻辑时间永久抬到 FUTURE（单人、低信息量 ⇒ 不触发）。
+    harness.say('u0', '先占个位置，晚点补上具体方案。', FUTURE);
+
+    // ② 诚实原始戳（停在 T0 附近）的讨论：归一化后的逻辑时间仍是 FUTURE 之后。
+    let phase = '';
+    for (const [index, text] of DEBATE_ROUND_A.entries()) {
+      phase = harness.say(index % 2 === 0 ? 'u1' : 'u2', text, T0 + index * 1000).phase;
+      if (index === 3) {
+        assert.equal(phase, 'BURSTING', '第一轮必须成立，才能把 lastSettledTime 推到逻辑时间');
+      }
+    }
+
+    // ③ 静默结算：lastSettledTime 变成逻辑结束时刻，远高于任何诚实的原始时间戳。
+    harness.state.clock = FUTURE + 3 * HOUR;
+    harness.detector.tick();
+    harness.drain();
+    assert.equal(harness.deliveries.length + harness.discards.length, 1, '第一轮必须结算一次');
+    const settled = harness.detector.getState(harness.channelId).lastSettledTime;
+    assert.ok(settled >= FUTURE, `lastSettledTime 必须是逻辑时间，实际 ${settled} < ${FUTURE}`);
+
+    // ④ 第二轮：原始戳仍是旧值（T0 + 5s 起），墙钟已到 FUTURE + 3h。
+    //    修前：环用逻辑 at 算 cutoff 却比较原始 timestamp ⇒ 环被自剪空；
+    //          seed 用原始 timestamp 比 lastSettledTime ⇒ 恒为空。突发成立时缓冲里一条都没有。
+    let burstIndex = -1;
+    for (const [index, text] of DEBATE_ROUND_B.entries()) {
+      const metrics = harness.sayApart(
+        index % 2 === 0 ? 'u3' : 'u4',
+        text,
+        T0 + 5000 + index * 1000,
+        FUTURE + 3 * HOUR + index * 1000,
+      );
+      if (metrics.phase === 'BURSTING') {
+        burstIndex = index;
+        break;
+      }
+    }
+    assert.ok(burstIndex >= 0, '第二轮必须成立');
+
+    const buffer = harness.detector.getState(harness.channelId).buffer;
+    assert.ok(buffer.length > 0, `建仓缓冲不得为空，实际 ${buffer.length} 条`);
+    assert.equal(buffer[0].content, DEBATE_ROUND_B[0], '缓冲首条必须是本轮讨论的第一条消息');
+    assert.equal(buffer.length, burstIndex + 1, '缓冲恰好是本轮触发前的消息（不含上一轮残留）');
+  } finally {
+    harness.detector.dispose();
+  }
 });

@@ -664,12 +664,8 @@ function collectKnownNames(view: PublicWikiView, extra: readonly string[] = []):
 }
 
 /**
- * 把正文里裸写的人名包成 chip（长者优先，避免短名先命中把长名切碎）。
- *
- * 输入必须是**已转义**的 HTML 片段；只用于我们自己生成的文本节点，
- * 绝不作用于属性或标签结构。
+ * 只剥掉**人名**双链的括号（`[[昵称]]` → `昵称`）；概念双链 `[[数值膨胀]]` 原样保留。
  */
-/** 只剥掉**人名**双链的括号（`[[昵称]]` → `昵称`）；概念双链 `[[数值膨胀]]` 原样保留。 */
 function stripPersonLinks(text: string, names: readonly string[]): string {
   if (names.length === 0) return text;
   const known = new Set(names);
@@ -680,27 +676,56 @@ function stripPersonLinks(text: string, names: readonly string[]): string {
 }
 
 const REGEXP_ESCAPE = /[.*+?^${}()|[\]\\]/g;
+/** chip 与英文单词相邻时用来「断开」的词字符判定（补发丝空格，不参与 justify 拉伸）。 */
+const ASCII_WORD_CHAR = /[A-Za-z0-9_]/u;
 
+/**
+ * chip 化的切分点：标签 / HTML 实体 / 概念双链各算一个不可改写的 token。
+ *
+ * 为什么必须切：`chipify` 曾在整段 HTML 上做字符串替换，名单里出现 `nm` 就会改写
+ * 自己刚生成的 `class="nm"` 与 `--nm-bg`，出现 `膨胀` 就会钻进 `[[数值膨胀]]` 的括号里。
+ * 只在文本 token 上替换，标签 / 实体 / 概念链原样输出，chip 标记与类名保持不变。
+ */
+const CHIP_TOKEN = /(<[^>]*>|&[^;]{1,8};|\[\[[^\[\]\n]{1,64}\]\])/gu;
+
+/**
+ * 把正文里裸写的人名包成 chip（长者优先，避免短名先命中把长名切碎）。
+ *
+ * 输入是**已转义**的 HTML 片段：替换只发生在文本 token 上，绝不作用于属性或标签结构。
+ * 已知代价：名字本身若含 `&` / `<` / `>`，转义后会被实体 token 切断而不再 chip 化——
+ * 名单来自角色池与群昵称，实际不会出现这些字符；真要支持需先还原实体再匹配，收益为零。
+ */
 function chipify(html: string, names: readonly string[]): string {
-  // 限制：替换发生在整个 HTML 流上，纯 ASCII 短名（`amp`、`228`）理论可命中
-  // 实体或 style 属性值；线上假名池为 ≥2 字符纯汉字，触发面为零。需要放宽
-  // 名单时先按 `<[^>]*>` / `&[^;]+;` 切 token 只在文本节点上替换。
   if (names.length === 0 || html === '') return html;
-  let output = html;
+  // 名字按长度降序（collectKnownNames 已排序）；转义形态 → 原名，回填时不再反推。
+  const byEscaped = new Map<string, string>();
+  const alternatives: string[] = [];
   for (const name of names) {
     const escaped = escapeHtml(name);
-    if (!output.includes(escaped)) continue;
-    // LLM 原文常在人名两侧打字面空格（"A 与 B"）；chip 化时必须一并吃掉，
-    // 否则 text-align:justify 会把这些空格拉伸成一个字宽的缺口。
-    // 左右邻居是 ASCII 字母数字时补 &#8202;（发丝空格，不参与 justify 拉伸），
-    // 避免 chip 与英文单词黏连。
-    const pattern = new RegExp(`[ \\t]*${escaped.replace(REGEXP_ESCAPE, '\\$&')}[ \\t]*`, 'g');
-    output = output.replace(pattern, (match, offset: number, whole: string) => {
-      const pad = (c: string | undefined): string => (c !== undefined && /[A-Za-z0-9_]/.test(c) ? '&#8202;' : '');
-      return pad(whole[offset - 1]) + chip(name) + pad(whole[offset + match.length]);
-    });
+    if (byEscaped.has(escaped)) continue;
+    byEscaped.set(escaped, name);
+    alternatives.push(escaped.replace(REGEXP_ESCAPE, '\\$&'));
   }
-  return output;
+  if (alternatives.length === 0) return html;
+  // 一次交替匹配完成全部名字：后一个名字不可能命中前一个名字生成的 chip 标记
+  // （与 `mask.ts` 裸名替换同一个教训）。
+  // LLM 原文常在人名两侧打字面空格（"A 与 B"）；chip 化时必须一并吃掉，
+  // 否则 text-align:justify 会把这些空格拉伸成一个字宽的缺口。
+  const pattern = new RegExp(`[ \\t]*(?:${alternatives.join('|')})[ \\t]*`, 'g');
+  // split 带捕获组：奇数位是分隔 token，偶数位才是可改写的文本。
+  return html
+    .split(CHIP_TOKEN)
+    .map((part, index) => {
+      if (index % 2 === 1 || part === '') return part;
+      return part.replace(pattern, (match, offset: number, whole: string) => {
+        const name = byEscaped.get(match.trim());
+        if (name === undefined) return match;
+        const before = ASCII_WORD_CHAR.test(whole.charAt(offset - 1)) ? '&#8202;' : '';
+        const after = ASCII_WORD_CHAR.test(whole.charAt(offset + match.length)) ? '&#8202;' : '';
+        return `${before}${chip(name)}${after}`;
+      });
+    })
+    .join('');
 }
 
 export interface LongImageOptions {

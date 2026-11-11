@@ -13,7 +13,7 @@
  * 一切失败（网络、解析、磁盘）都不抛：素材池是增强项，缺料时调用方回退到无图卡片。
  */
 
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -65,8 +65,12 @@ const IMAGE_MIME: Record<string, string> = {
 };
 
 /** 文件名排序即 FIFO：固定 13 位毫秒时间戳前缀。 */
-function stamp(): string {
-  return String(Date.now()).padStart(13, '0');
+function stamp(at = Date.now()): string {
+  return String(at).padStart(13, '0');
+}
+
+function noop(): void {
+  /* intentionally empty */
 }
 
 function nonce(): string {
@@ -104,6 +108,18 @@ export class MediaPool {
   private readonly counters = { produced: 0, failed: 0, consumed: 0, swept: 0 };
   /** 正在补货的种类：同一时刻只允许一个填充任务。 */
   private readonly filling = new Set<MediaKind>();
+  /**
+   * 每种素材的消费队列：`take` 的「列目录 → 读 → 出队」三步必须整体互斥。
+   *
+   * 两个群同时结算时若各自 list 到同一个文件，后到者的出队失败被吞，两张卡就会
+   * 共用同一张图、`consumed` 还双记。这里与 `LocalStore.serialize` 同构：串行排队。
+   *
+   * 作用域是**进程内**：素材目录按实例配置，跨实例共享同一目录不在保证范围内。
+   */
+  private readonly takeQueue: Record<MediaKind, Promise<void>> = {
+    image: Promise.resolve(),
+    saying: Promise.resolve(),
+  };
 
   public constructor(config: MediaPoolConfig) {
     this.config = config;
@@ -181,6 +197,8 @@ export class MediaPool {
       const from = join(usedDir, name);
       try {
         const info = await stat(from);
+        // 冷却以**消费时刻**为锚：`take` 落 `used/` 前会用 `utimes` 刷新 mtime。
+        // 素材的生产时刻通常早于消费好几小时，按它判冷却等于刚消费就能立刻回收。
         if (now - info.mtimeMs < this.config.cooldownMs) continue;
         const ext = name.slice(name.lastIndexOf('.'));
         await rename(from, join(pendingDir, `${stamp()}-${nonce()}${ext}`));
@@ -204,6 +222,21 @@ export class MediaPool {
    */
   public async take(kind: MediaKind): Promise<string | undefined> {
     if (!this.enabled) return undefined;
+    // 消费必须整体串行：`list` 到出队之间并发，会让两个消费者看到同一个文件。
+    return this.serializeTake(kind, () => this.takePending(kind));
+  }
+
+  /** 把一次消费排进该种类的队列；前一次失败不影响后续。 */
+  private serializeTake(
+    kind: MediaKind,
+    task: () => Promise<string | undefined>,
+  ): Promise<string | undefined> {
+    const run = this.takeQueue[kind].then(task, task);
+    this.takeQueue[kind] = run.then(noop, noop);
+    return run;
+  }
+
+  private async takePending(kind: MediaKind): Promise<string | undefined> {
     await this.sweep(kind);
     const pendingDir = this.kindDir(kind, 'pending');
     const names = await this.list(kind, 'pending');
@@ -213,36 +246,42 @@ export class MediaPool {
     }
     const name = names[0];
     const path = join(pendingDir, name);
-    let payload: string | undefined;
-    try {
-      if (kind === 'image') {
-        const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
-        const mime = IMAGE_MIME[ext];
-        if (mime === undefined) payload = undefined;
-        else payload = `data:${mime};base64,${(await readFile(path)).toString('base64')}`;
-      } else {
-        payload = (await readFile(path, 'utf8')).trim();
-      }
-    } catch {
-      payload = undefined;
-    }
-
-    // 读失败的文件同样要出队，否则会永久堵在最前面。
+    const payload = await this.readPayload(kind, path, name);
+    const consumedAt = Date.now();
     try {
       if (this.config.offline) {
         const usedDir = this.kindDir(kind, 'used');
         await this.ensureDir(usedDir);
-        await rename(path, join(usedDir, name));
+        const ext = name.slice(name.lastIndexOf('.'));
+        // 冷却锚点是**消费时刻**：改名沿用生产 mtime，所以文件名与 mtime 都要刷新。
+        const target = join(usedDir, `${stamp(consumedAt)}-${nonce()}${ext}`);
+        await rename(path, target);
+        await utimes(target, consumedAt / 1000, consumedAt / 1000);
       } else {
         await unlink(path);
       }
     } catch {
-      // 出队失败不影响本次返回。
+      // 出队失败不影响本次返回（读失败的文件同样要出队，否则会永久堵在最前面）。
     }
 
     if (payload !== undefined && payload !== '') this.counters.consumed += 1;
     void this.ensureFilled(kind);
     return payload === '' ? undefined : payload;
+  }
+
+  /** 读出素材内容（图片转 data URI，一言取裁剪文本）；不可读返回 `undefined`。 */
+  private async readPayload(kind: MediaKind, path: string, name: string): Promise<string | undefined> {
+    try {
+      if (kind === 'image') {
+        const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+        const mime = IMAGE_MIME[ext];
+        if (mime === undefined) return undefined;
+        return `data:${mime};base64,${(await readFile(path)).toString('base64')}`;
+      }
+      return (await readFile(path, 'utf8')).trim();
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -254,12 +293,14 @@ export class MediaPool {
   public async ensureFilled(kind: MediaKind): Promise<number> {
     if (!this.enabled || this.config.offline) return 0;
     if ((kind === 'image' ? this.config.imageSource : this.config.sayingSource).trim() === '') return 0;
+    // 单飞必须在**任何 await 之前**置位：`take` 的后台补货、定时器与显式调用可能同时到达，
+    // 放到 `list()` 之后就会双双通过闸门，各抓一整批。
     if (this.filling.has(kind)) return 0;
-    const pending = await this.list(kind, 'pending');
-    if (pending.length >= this.config.lowWater) return 0;
-
     this.filling.add(kind);
     try {
+      const pending = await this.list(kind, 'pending');
+      if (pending.length >= this.config.lowWater) return 0;
+
       const target = Math.max(this.config.batch, this.config.lowWater - pending.length);
       const pendingDir = this.kindDir(kind, 'pending');
       if (!(await this.ensureDir(pendingDir))) return 0;

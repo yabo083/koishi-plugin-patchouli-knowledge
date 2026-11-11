@@ -12,7 +12,7 @@
  * 不为历史格式留迁移分支——只有消息记录本身值得保。
  */
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /** 单个群的序号序列。 */
@@ -34,6 +34,9 @@ export interface CardSequenceOptions {
 }
 
 const EMPTY_FILE: SequenceFile = { version: 2, channels: {} };
+
+/** 崩溃残留临时文件的年龄阈值：正常写盘是毫秒级，1 小时前的不可能是活跃写入。 */
+const STALE_TEMP_MS = 60 * 60 * 1000;
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1;
@@ -156,8 +159,26 @@ export class CardSequence {
   }
 
   private async load(): Promise<SequenceFile> {
-    this.loaded ??= readSequence(this.file);
+    this.loaded ??= this.loadOnce();
     return this.loaded;
+  }
+
+  /**
+   * 首次读取：先回收崩溃残留的 `.tmp`，再读（失败一律当空表）。
+   *
+   * `writeSequence` 是先写 `${file}.tmp` 再改名；进程死在两步之间会留下孤儿文件。
+   * 以**年龄**而不是存在性判断：本进程正在写的临时文件年龄必然是毫秒级。
+   */
+  private async loadOnce(): Promise<SequenceFile> {
+    if (this.file !== '') {
+      const temp = `${this.file}.tmp`;
+      try {
+        if (Date.now() - (await stat(temp)).mtimeMs >= STALE_TEMP_MS) await rm(temp, { force: true });
+      } catch {
+        // 不存在或不可读：无需清理。
+      }
+    }
+    return readSequence(this.file);
   }
 }
 
