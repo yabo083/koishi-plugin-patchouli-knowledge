@@ -273,27 +273,27 @@ export function renderEntryLongImageHtml(
     w: number,
     h: number,
     focus: { cx: number; cy: number; r: number },
-    blur: number,
+    tune: { blur: number; hem: number; coreMid: number; coreOuter: number; outerOp: number; haloOp: number },
   ): string =>
     `<svg class="mascot mascot-${key}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">` +
     `<defs>` +
     `<image id="art-${key}" href="${href}" width="${w}" height="${h}"/>` +
     `<filter id="blur-${key}" x="-40%" y="-40%" width="180%" height="180%">` +
-    `<feGaussianBlur stdDeviation="${blur}"/></filter>` +
+    `<feGaussianBlur stdDeviation="${tune.blur}"/></filter>` +
     `<radialGradient id="halo-${key}" gradientUnits="userSpaceOnUse" cx="${focus.cx}" cy="${focus.cy}" r="${focus.r}">` +
-    `<stop offset="0" stop-color="#fff" stop-opacity=".26"/>` +
-    `<stop offset=".5" stop-color="#fff" stop-opacity=".09"/>` +
+    `<stop offset="0" stop-color="#fff" stop-opacity="${tune.haloOp}"/>` +
+    `<stop offset=".5" stop-color="#fff" stop-opacity="${(tune.haloOp * 0.35).toFixed(3)}"/>` +
     `<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
     `<mask id="m-halo-${key}" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}">` +
     `<rect x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}" fill="url(#halo-${key})"/></mask>` +
     `<radialGradient id="core-${key}" gradientUnits="userSpaceOnUse" cx="${focus.cx}" cy="${focus.cy}" r="${focus.r}">` +
     `<stop offset=".22" stop-color="#fff"/>` +
-    `<stop offset=".54" stop-color="#fff" stop-opacity=".72"/>` +
-    `<stop offset=".82" stop-color="#fff" stop-opacity=".2"/>` +
+    `<stop offset="${tune.coreMid}" stop-color="#fff" stop-opacity=".72"/>` +
+    `<stop offset="${tune.coreOuter}" stop-color="#fff" stop-opacity="${tune.outerOp}"/>` +
     `<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
     `<mask id="m-core-${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
     `<rect width="${w}" height="${h}" fill="url(#core-${key})"/></mask>` +
-    `<linearGradient id="hem-${key}" gradientUnits="userSpaceOnUse" x1="0" y1="${h}" x2="0" y2="${Math.round(h * 0.5)}">` +
+    `<linearGradient id="hem-${key}" gradientUnits="userSpaceOnUse" x1="0" y1="${h}" x2="0" y2="${Math.round(h * tune.hem)}">` +
     `<stop offset="0" stop-color="#fff" stop-opacity="0"/>` +
     `<stop offset=".2" stop-color="#fff" stop-opacity=".45"/>` +
     `<stop offset=".48" stop-color="#fff" stop-opacity="1"/></linearGradient>` +
@@ -308,8 +308,10 @@ export function renderEntryLongImageHtml(
   const mascotMarkup = options.mascot === false
     ? ''
     : `<div class="mascots" aria-hidden="true">` +
-      mascotLayer('bust', MASCOT_BUST, 680, 453, { cx: 408, cy: 196, r: 292 }, 14) +
-      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 300, cy: 352, r: 268 }, 13) +
+      mascotLayer('bust', MASCOT_BUST, 880, 876, { cx: 419, cy: 420, r: 420 },
+        { blur: 30, hem: 0.84, coreMid: 0.65, coreOuter: 0.79, outerOp: 0.39, haloOp: 0.27 }) +
+      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 132, cy: 452, r: 269 },
+        { blur: 18.5, hem: 0.63, coreMid: 0.57, coreOuter: 0.83, outerOp: 0.2, haloOp: 0.26 }) +
       `</div>`;
 
   const names = collectKnownNames(source);
@@ -461,15 +463,13 @@ body{
 }
 .content{position:relative;padding:44px 48px 38px;z-index:1}
 /* 看板娘：两层内联 SVG（内部 <image> 是 WebP data URI）。
-   半身像压标题右侧、读书图沉页尾左侧；矩形边由径向遮罩收掉，不留硬边。 */
+   半身像压标题右侧、读书图沉页尾左侧；矩形边由径向遮罩收掉，不留硬边。
+   位置/尺寸/渐隐参数由 docs/mascot-tuner.html 调定后固化。 */
 .mascots{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
-/* 页脚压暗：读书图与末节正文同处一带，靠这层渐变保住文字对比度。 */
-.mascots::after{content:"";position:absolute;left:0;right:0;bottom:0;height:300px;
-  background:linear-gradient(to top,rgba(8,11,20,.5),rgba(8,11,20,0))}
 .mascot{position:absolute;display:block;height:auto}
 .mascot image{display:block}
-.mascot-bust{top:-58px;right:-66px;width:430px;opacity:.97}
-.mascot-reading{bottom:-118px;left:-74px;width:344px;opacity:.7}
+.mascot-bust{top:-41px;right:-96px;width:543px;opacity:.87}
+.mascot-reading{bottom:-52px;left:-43px;width:505px;opacity:.52}
 .masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:300px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}

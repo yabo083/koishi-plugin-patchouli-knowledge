@@ -190,17 +190,18 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 
 ### 3.5.1 看板娘底图（`src/plugin/mascot-assets.ts`）
 
-单个内联 SVG 里叠**两层同一张位图**（`<use href="#art-…">` 复用，data URI 只出现一次）：
+单个内联 SVG 里叠**两层同一张位图**（`<use href="#art-…">` 复用，data URI 只出现一次）；两张图的位置、尺寸、
+遮罩参数由 `docs/mascot-tuner.html`（`scripts/build-mascot-tuner.mjs` 生成）实时调定后固化。
 
 | 图层 | 做法 |
 | :--- | :--- |
-| 光晕（halo） | 同一张图 + `feGaussianBlur(13~12)`，套径向遮罩把不透明度压到 0.26 → 0，只留自身色彩的模糊外溢 |
-| 本体（core） | 锐利图层，套两道遮罩相乘：径向（r=292/268，`.22` 实、`.82` 收至 0.2）贴着人物收圆，**把源图那块不透明补丁的直边挡在遮罩外**；纵向（底边 0 → 0.5h 全实）把被裁断的胸线 / 下缘化进卡面 |
+| 光晕（halo） | 同一张图 + `feGaussianBlur(30/18.5)`，套径向遮罩把不透明度压到 `haloOp` → 0，只留自身色彩的模糊外溢 |
+| 本体（core） | 锐利图层，套两道遮罩相乘：径向（focus cx/cy/r 贴人物，`coreMid`→`coreOuter` 三段渐隐）贴着人物收圆；纵向（底边 0 → `hem·h` 全实）把被裁断的胸线 / 下缘化进卡面 |
 
 | 位置 | 尺寸与锚点 |
 | :--- | :--- |
-| `.mascot-bust` | `top:-58px; right:-66px; width:430px`（贴右上角，顶边与右边出血，与卡片圆角互相裁切） |
-| `.mascot-reading` | `bottom:-118px; left:-74px; width:344px`，另有 300px 页脚压暗带 `.mascots::after` 保证名词注可读 |
+| `.mascot-bust`（4K 方图版） | `top:-41px; right:-96px; width:543px; opacity:.87` |
+| `.mascot-reading` | `bottom:-52px; left:-43px; width:505px; opacity:.52` |
 
 为什么内联：长图由 puppeteer `setContent()` 渲染，HTML 字符串里没有 baseURL，任何外部 `src` 截图时都是空白。
 为什么不描摹：位图保留原画质感与渐变，描摹会掉细节且体积不可控。
@@ -208,7 +209,7 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 `renderEntryLongImageHtml(view, { mascot: false })` 可整层关闭（无图版式 / 排障）。
 预览页生成：`node scripts/build-card-preview.mjs <entriesDir> <backdrop.jpg>`（按文件名排序取前 3 篇，逐卡取色）。
 
-生成：`node scripts/build-mascot-assets.mjs <reading.png> <bust.png>` —— 裁内容框 → 2× 显示宽度缩放 → alpha 重映射（丢掉 <26 的幽灵像素）+ `GaussianBlur(22)` 羽化（源图补丁的直切线必须摊成渐变，3.2px 不够）→ WebP q82。原始 PNG 不入库，仓库只留生成物（约 97 KB base64）。
+生成：`node scripts/build-mascot-assets.mjs <reading.png> <bust.png>` —— 裁内容框 → 按显示宽度×2 缩放（bust 880px / reading 620px）→ alpha 重映射（丢掉 <26 的幽灵像素）+ `GaussianBlur(22)` 羽化（源图补丁的直切线必须摊成渐变，3.2px 不够）→ WebP q82。原始 PNG 不入库，仓库只留生成物（约 238 KB base64，gzip 后 ≈185 KB）。
 
 材质：底图只当色场用（`blur(14px) saturate(1.5) brightness(.86)` + 12% 放大吃掉模糊羽化），
 图与文字之间垫三层——`.veil`（柔纱）/ `.tint`（分区压暗：顶部 190px 内 `.46` 让页眉透出画面、

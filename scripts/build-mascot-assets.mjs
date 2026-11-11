@@ -23,7 +23,7 @@ const repo = resolve(here, '..');
 /** 显示尺寸（CSS px）；导出倍率是 2，故位图宽度取两倍。 */
 const SPECS = [
   { key: 'MASCOT_READING', file: process.argv[2], width: 620, quality: 82 },
-  { key: 'MASCOT_BUST', file: process.argv[3], width: 680, quality: 82 },
+  { key: 'MASCOT_BUST', file: process.argv[3], width: 880, quality: 82 },
 ];
 
 if (SPECS.some((spec) => typeof spec.file !== 'string' || spec.file === '')) {
