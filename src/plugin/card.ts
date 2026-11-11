@@ -264,15 +264,52 @@ export function renderEntryLongImageHtml(
     ? ''
     : `<div class="backdrop" aria-hidden="true"><img class="backdrop-img" src="${backdropSrc}" alt=""></div>` +
       `<div class="veil" aria-hidden="true"></div>`;
-  // 看板娘：两层内联 SVG（内部 <image> 是 WebP data URI）。用 SVG 而不是 <img>，
-  // 是为了让位图与渐变/遮罩同处一层，边缘能按版面软收；不用路径描摹，保留原图质感。
+  // 看板娘：单个内联 SVG，同一张位图叠两层——外层是自身色彩的模糊外溢（halo），
+  // 内层是锐利本体，套「径向 + 纵向」双遮罩。于是边缘是渐变过渡而不是一条切线；
+  // `<use>` 复用同一 data URI，位图只出现一次。不做路径描摹，保留原画质感。
+  const mascotLayer = (
+    key: 'bust' | 'reading',
+    href: string,
+    w: number,
+    h: number,
+    focus: { cx: number; cy: number; r: number },
+    blur: number,
+  ): string =>
+    `<svg class="mascot mascot-${key}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet">` +
+    `<defs>` +
+    `<image id="art-${key}" href="${href}" width="${w}" height="${h}"/>` +
+    `<filter id="blur-${key}" x="-40%" y="-40%" width="180%" height="180%">` +
+    `<feGaussianBlur stdDeviation="${blur}"/></filter>` +
+    `<radialGradient id="halo-${key}" gradientUnits="userSpaceOnUse" cx="${focus.cx}" cy="${focus.cy}" r="${focus.r}">` +
+    `<stop offset="0" stop-color="#fff" stop-opacity=".26"/>` +
+    `<stop offset=".5" stop-color="#fff" stop-opacity=".09"/>` +
+    `<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
+    `<mask id="m-halo-${key}" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}">` +
+    `<rect x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}" fill="url(#halo-${key})"/></mask>` +
+    `<radialGradient id="core-${key}" gradientUnits="userSpaceOnUse" cx="${focus.cx}" cy="${focus.cy}" r="${focus.r}">` +
+    `<stop offset=".28" stop-color="#fff"/>` +
+    `<stop offset=".6" stop-color="#fff" stop-opacity=".8"/>` +
+    `<stop offset=".86" stop-color="#fff" stop-opacity=".28"/>` +
+    `<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
+    `<mask id="m-core-${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
+    `<rect width="${w}" height="${h}" fill="url(#core-${key})"/></mask>` +
+    `<linearGradient id="hem-${key}" gradientUnits="userSpaceOnUse" x1="0" y1="${h}" x2="0" y2="${Math.round(h * 0.42)}">` +
+    `<stop offset="0" stop-color="#fff" stop-opacity="0"/>` +
+    `<stop offset=".18" stop-color="#fff" stop-opacity=".5"/>` +
+    `<stop offset=".48" stop-color="#fff" stop-opacity="1"/></linearGradient>` +
+    `<mask id="m-hem-${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
+    `<rect width="${w}" height="${h}" fill="url(#hem-${key})"/></mask>` +
+    `</defs>` +
+    `<use href="#art-${key}" filter="url(#blur-${key})" mask="url(#m-halo-${key})"/>` +
+    `<g mask="url(#m-core-${key})"><g mask="url(#m-hem-${key})">` +
+    `<use href="#art-${key}"/></g></g>` +
+    `</svg>`;
+
   const mascotMarkup = options.mascot === false
     ? ''
     : `<div class="mascots" aria-hidden="true">` +
-      `<svg class="mascot mascot-bust" viewBox="0 0 680 453" preserveAspectRatio="xMidYMid meet">` +
-      `<image href="${MASCOT_BUST}" width="680" height="453"/></svg>` +
-      `<svg class="mascot mascot-reading" viewBox="0 0 620 669" preserveAspectRatio="xMidYMid meet">` +
-      `<image href="${MASCOT_READING}" width="620" height="669"/></svg>` +
+      mascotLayer('bust', MASCOT_BUST, 680, 453, { cx: 390, cy: 190, r: 370 }, 13) +
+      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 300, cy: 340, r: 350 }, 12) +
       `</div>`;
 
   const names = collectKnownNames(source);
@@ -427,27 +464,18 @@ body{
    半身像压标题右侧、读书图沉页尾左侧；矩形边由径向遮罩收掉，不留硬边。 */
 .mascots{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
 /* 页脚压暗：读书图与末节正文同处一带，靠这层渐变保住文字对比度。 */
-.mascots::after{content:"";position:absolute;left:0;right:0;bottom:0;height:260px;
-  background:linear-gradient(to top,rgba(8,11,20,.44),rgba(8,11,20,0))}
+.mascots::after{content:"";position:absolute;left:0;right:0;bottom:0;height:300px;
+  background:linear-gradient(to top,rgba(8,11,20,.5),rgba(8,11,20,0))}
 .mascot{position:absolute;display:block;height:auto}
 .mascot image{display:block}
-.mascot-bust{
-  top:12px;right:-96px;width:404px;opacity:.97;
-  filter:saturate(1.18) brightness(1.05) contrast(1.03);
-  -webkit-mask-image:radial-gradient(72% 72% at 48% 50%,#000 46%,rgba(0,0,0,.6) 74%,transparent 100%);
-  mask-image:radial-gradient(72% 72% at 48% 50%,#000 46%,rgba(0,0,0,.6) 74%,transparent 100%);
-}
-.mascot-reading{
-  bottom:-92px;left:-78px;width:336px;opacity:.62;
-  -webkit-mask-image:linear-gradient(to top,#000 34%,rgba(0,0,0,.62) 68%,transparent 96%);
-  mask-image:linear-gradient(to top,#000 34%,rgba(0,0,0,.62) 68%,transparent 96%);
-}
-.masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:286px;padding-bottom:20px;
+.mascot-bust{top:-24px;right:-56px;width:436px;opacity:.97}
+.mascot-reading{bottom:-96px;left:-56px;width:358px;opacity:.72}
+.masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:300px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}
 .masthead .folio{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:9.5px;letter-spacing:.2em;
   color:rgba(233,236,244,.44);font-variant-numeric:tabular-nums}
-h1{max-width:63%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:.015em;color:#f4f6fc;
+h1{max-width:57%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:.015em;color:#f4f6fc;
   text-wrap:balance;text-shadow:0 1px 2px rgba(4,6,14,.45)}
 .byline{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px}
 .state{font-size:11px;font-weight:600;letter-spacing:.04em;

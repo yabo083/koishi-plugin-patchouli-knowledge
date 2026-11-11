@@ -169,7 +169,9 @@ test('LONGIMAGE-07: 看板娘底图内联为 SVG 位图，可整层关闭且不�
 
   assert.equal((html.match(/class="mascot mascot-bust"/gu) ?? []).length, 1, '标题区必须有半身像一层');
   assert.equal((html.match(/class="mascot mascot-reading"/gu) ?? []).length, 1, '页尾必须有读书图一层');
-  assert.equal((html.match(/<image href="data:image\/webp;base64,/gu) ?? []).length, 2, '位图必须是内联 data URI');
+  assert.equal((html.match(/data:image\/webp;base64,/gu) ?? []).length, 2, '两张位图各内联一次（<use> 复用同一份）');
+  assert.equal((html.match(/<use href="#art-/gu) ?? []).length, 4, '每张图两层：模糊光晕 + 锐利本体');
+  assert.equal((html.match(/<feGaussianBlur/gu) ?? []).length, 2, '光晕层靠高斯模糊做边缘虚化');
   assert.equal(html.includes('<script'), false, '长图永不带脚本');
   assert.equal(/https?:\/\//u.test(html), false, '长图永不带外链（数据 URI 不算）');
   // SVG 只做容器，不是描摹路径：不应出现 path 图层。
