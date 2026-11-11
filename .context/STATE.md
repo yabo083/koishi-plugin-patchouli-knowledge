@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **协作红线：非测试群只读（2026-11-11）**：AGENTS.md §2 新增红线第 0 条——agent 出站动作（消息 / 相册 / @ / 点赞）只允许发测试群 `836510950`；`966138163` / `635492503` / `854365377` 及机器人新加入的任何群一律只读。起因：为验证 shadow 遥测向生产群连发 10 条探针，既打扰群友又无效（自发消息走 `message_sent`，不进 `on('message')`）。真实数据改用离线回放 / 服务端日志。决策记录见 ADR-018。
 - **0.8.25 判据持久化（2026-11-11）**：内存遥测重启即清零，无法支撑「三天后两套判据对照」。新增 `src/telemetry/shadow-ledger.ts`——`<wikiDir>/.patchouli/observability/shadow-YYYY-MM-DD.jsonl` 追加式台账：①`decision` 记录每个裁决点的双判据结论（`rate.ready` / `potential.ready` 与全部阈值、`agree`），只在结论跳变或相位迁移时写一条；②`session` 记录每轮结算的 `messages` / `peakRate` / `delivered` / `reason`，是「各沉淀多少」的唯一口径。两侧取值统一走新增的 `detector.evaluateVerdicts()`（与状态机共用 `burstThreshold` / `evaluateWindowEntries` / `potentialMetricsOf`，`SHADOW-LEDGER-07` 锁死单公式）。分片 8MB 续写、保留 14 天、启动 `sweep`、串行队列、目录懒创建、ENOENT 重建重试一次；落点经 `attachTelemetry(system,{onRecord})` 注入，异常只计 `inspector.errors`。对照报告：`node scripts/shadow-report.mjs [--dir] [--days N] [--channel id] [--json]`。测试 297→298（`SHADOW-LEDGER-01..07` / `TELEMETRY-12`）。
 - **0.8.21~0.8.24 卡片版式与脱敏增量（2026-11-11）**：
   - 0.8.21（MASK-07/08/09）：真名名单改 `participants ∪ raw/sessions userName`（权威来源，补齐模型归纳漏掉的人）；ASCII 昵称按词边界命中（`1527` 的 `7` 不动），中文昵称整串替换（`与千聆进一步` 这类紧贴汉字的常态必须命中）；单字符守卫防误伤。
