@@ -44,10 +44,10 @@ for spec in specs:
     ratio = spec['width'] / im.width
     im = im.resize((spec['width'], max(1, round(im.height * ratio))), Image.LANCZOS)
     # 抠图残留：边缘一圈极低 alpha 的品红/紫，直接放在深色卡上就是一道硬边。
-    # 先把 alpha 重映射到 [0,255]（丢掉 <LO 的幽灵像素），再高斯羽化 1.4px —— 真正的虚化在像素层完成，
-    # 模板里的遮罩只负责把矩形边收进版面。
+    # 原始素材里有一块「不透明的背景补丁」，其左/上边界是直线剪切。羽化 22px 把这条切线摊成渐变，
+    # 模板里的径向遮罩再负责把整块收进版面。
     alpha = im.getchannel('A').point(lambda v: 0 if v < 26 else (255 if v > 214 else round((v - 26) * 255 / 188)))
-    alpha = alpha.filter(ImageFilter.GaussianBlur(3.2))
+    alpha = alpha.filter(ImageFilter.GaussianBlur(22))
     im.putalpha(alpha)
     buf = io.BytesIO()
     im.save(buf, format='WEBP', quality=spec['quality'], method=6)
