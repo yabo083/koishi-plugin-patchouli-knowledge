@@ -281,6 +281,20 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - 删除：`patchouli.logoff`、2h 熔断（`onManualSessionEnd` 回调）后删除文件与水位元数据。
 - 权限：`adminUsers` 白名单，空 = fail closed；非白名单 / 私聊 / 未开启监听 / 不在群白名单一律拒绝开启。
 
+### 3.7 判据持久化（`src/telemetry/shadow-ledger.ts`）
+
+内存遥测（`/patchouli/api/telemetry` 的环形缓冲）重启即清零，回答不了「三天里哪套判据更准」。
+本台账把裁决点与会话结算**追加落盘**，供事后 shadow 对照：
+
+- 路径 `<wikiDir>/.patchouli/observability/shadow-YYYY-MM-DD.jsonl`（按**逻辑时间**的 UTC 日期分片，单文件超 8MB 续 `-2`，保留 14 天，启动时 `sweep`），**只追加**、串行写、目录懒创建。
+- `{"kind":"decision",…}`：相位裁决点。`rate` 与 `potential` 两侧各自给出 `ready` 与全部门限（`threshold` / `burstThreshold` / `coolThreshold` / `rhoMin`），`agree` 直接标出两套判据是否一致；只在**结论跳变**（`相位|rateReady|potentialReady` 变化）或相位迁移时记一条，避免每条消息灌满台账。
+- `{"kind":"session",…}`：一轮讨论结算，含 `messages` / `peakRate` / `delivered` / `reason`——这是「两套判据各沉淀多少」的唯一口径。
+- 两侧取值一律来自 `detector.evaluateVerdicts()`，与状态机共用 `burstThreshold` / `evaluateWindowEntries` / `potentialMetricsThreshold` 等同批函数，**不存在第二套公式**（`SHADOW-LEDGER-07` 锁定）。
+- 落点注入：`attachTelemetry(system, { onRecord })`，回调异常只计 `inspector.errors`，绝不外溢到消息 / 结算路径。
+- 报告：`node scripts/shadow-report.mjs [--dir …] [--days N] [--channel <id>] [--json]`，输出总览 / 分歧明细 / 会话分布三段。
+
+---
+
 ---
 
 ## 4. 宿主服务接入契约（Koishi 4.18 实测）

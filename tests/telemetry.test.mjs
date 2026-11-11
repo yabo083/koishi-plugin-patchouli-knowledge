@@ -863,3 +863,62 @@ test('TELEMETRY-10: potential 模式闸门读 Θ_burst 与 ρ_min（不退回速
   system.dispose();
   await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
 });
+
+test('TELEMETRY-12: shadow 模式下裁决点与会话结算落盘（两套判据并列 + 沉淀口径）', async () => {
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+  await fs.mkdir(TELEMETRY_WIKI_DIR, { recursive: true });
+
+  const config = baseConfig({
+    trigger: {
+      windowSizeSeconds: 60,
+      burstMultiplier: 2.5,
+      minBurstRate: 6,
+      quiescenceSeconds: 60,
+      coolingRatioThreshold: 1.1,
+      minDiscussionMessages: 5,
+      maxBufferMessages: 200,
+      baselineEwmaAlpha: 0.1,
+      triggerMode: 'shadow',
+    },
+  });
+  const system = new PatchouliKnowledgeSystem(config, silentLogger(), undefined, { fetch: mockFetch });
+  system.inspector.dispose();
+
+  const records = [];
+  const inspector = attachTelemetry(system, { onRecord: (record) => records.push(record) });
+
+  // 三个发言人、密集到足以让频率判据 ready：两条判据的结论都要落同一条 decision。
+  const users = ['u1', 'u2', 'u3'];
+  for (let index = 0; index < 24; index += 1) {
+    await system.onIncomingMessage(
+      makeMessage({
+        id: `shadow-${index}`,
+        userId: users[index % 3],
+        userName: users[index % 3],
+        content: `第 ${index} 条：不同发言人给出异质论据，用于判据对照`,
+        timestamp: BASE_TIME + index * 1200,
+      }),
+    );
+  }
+
+  const decisions = records.filter((record) => record.kind === 'decision');
+  assert.ok(decisions.length > 0, 'shadow 模式必须落决策记录');
+  for (const record of decisions) {
+    assert.equal(record.triggerMode, 'shadow');
+    assert.equal(typeof record.agree, 'boolean');
+    assert.ok(Number.isFinite(record.rate.threshold), '频率侧门限必须是数值');
+    assert.ok(Number.isFinite(record.potential.burstThreshold), '势能侧门限必须是数值');
+    assert.ok(Number.isFinite(record.potential.quality), '势能侧必须带 Q');
+  }
+  assert.ok(
+    decisions.some((record) => record.rate.ready),
+    '密集三发言人消息必须让频率判据 ready 并被记录',
+  );
+  // 结论跳变才记：同一次 ready 不能每条消息刷一条。
+  const readyKeys = decisions.map((record) => `${record.phase}|${record.rate.ready}|${record.potential.ready}`);
+  assert.equal(new Set(readyKeys).size, readyKeys.length, '同一结论不得重复落盘');
+
+  inspector.dispose();
+  system.dispose();
+  await fs.rm(TELEMETRY_WIKI_DIR, { recursive: true, force: true });
+});

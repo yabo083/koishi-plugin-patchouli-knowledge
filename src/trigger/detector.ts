@@ -316,6 +316,28 @@ const OPTION_RULES: Record<NumericTriggerOptionKey, OptionRule> = {
 const OPTION_KEYS = Object.keys(OPTION_RULES) as NumericTriggerOptionKey[];
 
 /** `triggerMode` 的合法取值（顺序即报错文案顺序）。 */
+/** 同一时刻两套判据的裁决结论（`evaluateVerdicts` 的返回值，shadow 对照用）。 */
+export interface TriggerVerdicts {
+  rate: {
+    ready: boolean;
+    rate: number;
+    threshold: number;
+    baseline: number;
+    speakers: number;
+    entropy: number;
+  };
+  potential: {
+    ready: boolean;
+    quality: number;
+    density: number;
+    rhoMin: number;
+    interaction: number;
+    baselineQuality: number;
+    burstThreshold: number;
+    coolThreshold: number;
+  };
+}
+
 const TRIGGER_MODES: readonly TriggerMode[] = ['rate', 'potential', 'shadow'];
 
 /**
@@ -889,6 +911,57 @@ export class BurstQuiescenceDetector {
     this.settleDue(state, at);
     this.rearm(state);
     return this.metrics(state, at);
+  }
+
+  /**
+   * 同一时刻两套判据的裁决输入与结论（shadow 对照的唯一取值口径）。
+   *
+   * 与状态机**共用**同一批辅助函数（`burstThreshold` / `evaluateWindowEntries` /
+   * `potentialBurstThreshold` / `potentialMetricsOf`），因此不会出现「遥测一套、裁决一套」
+   * 的双口径漂移。只读：不推进窗口、不学习基线、不改相位。
+   *
+   * `at` 缺省取该群最后一条消息的逻辑时间；群未知时返回 `null`。
+   */
+  evaluateVerdicts(channelId: string, at?: number): TriggerVerdicts | null {
+    const state = this.states.get(channelId);
+    if (state === undefined) return null;
+    const logicalAt = at ?? state.lastMessageTime;
+    const options = state.options;
+    const rate = this.currentRate(state, logicalAt);
+    const baselineRate = this.baseline.getRate(channelId);
+    const threshold = burstThreshold(options, baselineRate);
+    const evaluation = evaluateWindowEntries(state.window, options.windowSizeSeconds, logicalAt);
+    const rateReady =
+      evaluation.effectiveRate > threshold &&
+      evaluation.uniqueSpeakers >= MIN_UNIQUE_SPEAKERS &&
+      evaluation.entropyRatio >= MIN_ENTROPY_RATIO;
+
+    const potential = this.potentialMetricsOf(channelId, options, logicalAt);
+    const potentialReady =
+      options.triggerMode !== 'rate' &&
+      potential.quality > potential.burstThreshold &&
+      potential.density >= options.rhoMin;
+
+    return {
+      rate: {
+        ready: rateReady,
+        rate,
+        threshold,
+        baseline: baselineRate,
+        speakers: evaluation.uniqueSpeakers,
+        entropy: evaluation.entropyRatio,
+      },
+      potential: {
+        ready: potentialReady,
+        quality: potential.quality,
+        density: potential.density,
+        rhoMin: options.rhoMin,
+        interaction: potential.interaction,
+        baselineQuality: potential.baselineQuality,
+        burstThreshold: potential.burstThreshold,
+        coolThreshold: potential.coolThreshold,
+      },
+    };
   }
 
   /**

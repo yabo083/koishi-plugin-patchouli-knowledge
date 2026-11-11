@@ -80,6 +80,7 @@ import type { DiscardVerdict } from '../wiki/discard-dump';
 import { ScribeStore, isScribeAdmin, restoreScribeSessions, scribeScopeRefusal } from './scribe';
 import { registerWebUi, renderTacticalDockComponent } from '../web/api';
 import { attachTelemetry } from '../telemetry/inspector';
+import { ShadowLedger } from '../telemetry/shadow-ledger';
 import type { PatchouliInspector } from '../telemetry/inspector';
 import { CardSequence, cardSequencePath } from '../media/card-sequence';
 import { collectSessionNames, renderEntryCard } from './card-pipeline';
@@ -561,6 +562,13 @@ export class PatchouliKnowledgeSystem {
    * 写入只发生在 `manualRecording` 的群；目录首次写入才创建。
    */
   public readonly scribe: ScribeStore;
+  /**
+   * `.patchouli/observability/`：判据持久化台账（裁决点 + 会话结算，JSONL 追加写）。
+   *
+   * 内存遥测重启即清零，而 shadow 对照需要跨天的连续数据；两者互不替代：
+   * trace 供监控页实时看，本台账供三天后统计「两套判据各沉淀多少」。
+   */
+  public readonly shadowLedger: ShadowLedger;
   public readonly config: PluginOptions;
   /**
    * 卡片素材池：背景图与一言的预取 / 消费 / 离线复用。
@@ -651,6 +659,12 @@ export class PatchouliKnowledgeSystem {
         ? { info: (message: string) => loggerRef.info(message), warn: (message: string) => loggerRef.warn(message) }
         : undefined,
     });
+    this.shadowLedger = new ShadowLedger({
+      dir: patchouliLayout.observabilityDir,
+      logger: loggerRef
+        ? { info: (message: string) => loggerRef.info(message), warn: (message: string) => loggerRef.warn(message) }
+        : undefined,
+    });
     const dispatcherRuntimeWithLogger: DispatcherRuntimeOptions = { ...dispatcherRuntime };
     if (dispatcherRuntimeWithLogger.logger === undefined && loggerRef !== undefined) {
       dispatcherRuntimeWithLogger.logger = {
@@ -715,7 +729,9 @@ export class PatchouliKnowledgeSystem {
 
     // 可观测性挂载点：所有依赖（detector / dispatcher / config）就绪后才织入，
     // 早于任何异步恢复流程，确保启动期的调参 / 消息同样被观测到。
-    this.inspector = attachTelemetry(this);
+    this.inspector = attachTelemetry(this, {
+      onRecord: (record) => this.shadowLedger.append(record),
+    });
 
     // 目录骨架建好之后立刻回灌自定义提示词：调度器持有配置对象的实时引用，
     // 因此回灌完成即生效，且跨服务重启不丢失。
@@ -737,6 +753,8 @@ export class PatchouliKnowledgeSystem {
     await this.ensureStorageLayout();
     await this.restoreTopicSettings();
     await this.restoreCustomPrompt();
+    // 判据台账的保留期清扫：失败只告警，绝不阻塞启动。
+    void this.shadowLedger.sweep();
   }
 
   /**
@@ -1303,6 +1321,7 @@ export class PatchouliKnowledgeSystem {
     this.mediaRegistry.clear();
     this.tuningClocks.clear();
     this.boundaryAnnotator.reset();
+    this.shadowLedger.close();
     this.detector.dispose();
   }
 }

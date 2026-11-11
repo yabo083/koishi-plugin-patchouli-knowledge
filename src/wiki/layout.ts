@@ -7,7 +7,8 @@
  *  - 根下          `index.md`（导航层，单行索引）/ `log.md`（时间流水，追加式）；
  *  - `.patchouli/` 插件私有仓储：`store.json`（词条元数据 + 各群节奏快照）、
  *                  `discards/`（被判定不沉淀的轮次留证，可开关、有界轮转、懒创建）、
- *                  `scribe/`（主动书记员的追加式录制，懒创建，会话结束即删除）。
+ *                  `scribe/`（主动书记员的追加式录制，懒创建，会话结束即删除）、
+ *                  `observability/`（判据持久化，两套触发判据的对照日志，懒创建）。
  *
  * 本模块只负责路径推导与目录创建，不读写任何具体文件内容。
  */
@@ -33,6 +34,8 @@ export const DISCARDS_DIR_NAME = 'discards';
 export const SCRIBE_DIR_NAME = 'scribe';
 /** 卡片素材池目录名（相对 `.patchouli/`）：背景图与一言的预取队列。 */
 export const MEDIA_DIR_NAME = 'media';
+/** 判据持久化目录名（相对 `.patchouli/`）：shadow / potential 对照用的追加式 JSONL（懒创建）。 */
+export const OBSERVABILITY_DIR_NAME = 'observability';
 /** 首次初始化时生成的管理面密钥文件（相对 `.patchouli/`，仅存服务端）。 */
 export const API_TOKEN_FILE_NAME = 'api-token.txt';
 export const INDEX_FILE_NAME = 'index.md';
@@ -62,6 +65,8 @@ export interface WikiLayout {
   scribeDir: string;
   /** `.patchouli/media/`：卡片素材池（`image|saying/{pending,used}`，懒创建）。 */
   mediaDir: string;
+  /** `.patchouli/observability/`：判据持久化（`shadow-YYYY-MM-DD.jsonl`，懒创建）。 */
+  observabilityDir: string;
   /** `.patchouli/api-token.txt`：面板首次初始化生成的管理密钥（配置留空时的来源）。 */
   apiTokenPath: string;
   indexPath: string;
@@ -89,6 +94,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     discardsDir: nodePath.join(patchouliDir, DISCARDS_DIR_NAME),
     scribeDir: nodePath.join(patchouliDir, SCRIBE_DIR_NAME),
     mediaDir: nodePath.join(patchouliDir, MEDIA_DIR_NAME),
+    observabilityDir: nodePath.join(patchouliDir, OBSERVABILITY_DIR_NAME),
     apiTokenPath: nodePath.join(patchouliDir, API_TOKEN_FILE_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),

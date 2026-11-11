@@ -36,6 +36,7 @@ import type { TuningSignal, TuningTarget } from '../trigger/tuning';
 import { updateParameters } from '../trigger/tuning';
 import type { PatchouliKnowledgeSystem } from '../plugin/index';
 import { BaselineLedger, MomentumTracker } from './ledger';
+import type { ShadowDecisionRecord, ShadowRecord, ShadowSessionRecord } from './shadow-ledger';
 import { RingBuffer } from './ring-buffer';
 import type {
   ChannelTelemetrySnapshot,
@@ -71,6 +72,14 @@ export interface InspectorOptions {
   nearMissCooldownMs?: number;
   /** NEAR_MISS 速率比例，默认 `NEAR_MISS_RATE_RATIO`。 */
   nearMissRatio?: number;
+  /**
+   * 判据持久化落点（可选）：裁决点与会话结算的**可落盘**副本。
+   *
+   * 与内存 trace 的区别：trace 是给人看的流水（重启即失），这份记录是给三天后
+   * 两套判据对照用的台账（`shadow-ledger.ts` 追加 JSONL）。回调抛出的异常只计 `errors`，
+   * 绝不外溢到消息 / 结算路径。
+   */
+  onRecord?: (record: ShadowRecord) => void;
 }
 
 type AnyFunction = (...args: unknown[]) => unknown;
@@ -84,6 +93,8 @@ interface ChannelRuntime {
   episodeTraceId: string | null;
   /** 上次 NEAR_MISS 上报的逻辑时刻（频控）。 */
   nearMissAt: number | null;
+  /** 上次落盘裁决点的去重键（`phase|rateReady|potentialReady`）：只在结论跳变时记一条。 */
+  decisionKey: string | null;
   momentum: MomentumTracker;
   ledger: BaselineLedger;
   traces: RingBuffer<TelemetryTrace>;
@@ -181,6 +192,8 @@ export class PatchouliInspector {
   private readonly channelTraceCapacity: number;
   private readonly nearMissCooldownMs: number;
   private readonly nearMissRatio: number;
+  /** 判据持久化落点（未配置时只走内存 trace）。 */
+  private readonly onRecord: ((record: ShadowRecord) => void) | undefined;
   private readonly traces: RingBuffer<TelemetryTrace>;
   private readonly channels = new Map<string, ChannelRuntime>();
   /** 会话 → 事件链 traceId（会话交付时贴附，调度器回执据此回填）。 */
@@ -209,6 +222,7 @@ export class PatchouliInspector {
       isFiniteNumber(cooldownMs) && cooldownMs > 0 ? cooldownMs : NEAR_MISS_COOLDOWN_MS;
     const ratio = options.nearMissRatio;
     this.nearMissRatio = isFiniteNumber(ratio) && ratio > 0 ? ratio : NEAR_MISS_RATE_RATIO;
+    this.onRecord = options.onRecord;
     this.traces = new RingBuffer<TelemetryTrace>(this.traceCapacity);
   }
 
@@ -503,6 +517,9 @@ export class PatchouliInspector {
 
     runtime.gate = gate;
     this.observeNearMiss(runtime, gate, processed);
+    if (processed) {
+      this.recordDecision(channelId, before, state, gate.lastMessageTime, state.buffer.length);
+    }
     this.observePhase(channelId, gate, 'onMessage');
   }
 
@@ -627,6 +644,84 @@ export class PatchouliInspector {
     this.observePhase(channelId, gate, 'enterCooling');
   }
 
+  /**
+   * 判据落盘（派生副本）：裁决点只在「结论跳变」时记一条，避免每条消息刷满台账。
+   *
+   * 结论键 = `相位|速率判据ready|势能判据ready`；相位迁移本身也强制记一条
+   * （即便两侧 ready 未变，迁移点仍是事后复盘的关键锚点）。
+   */
+  private recordDecision(
+    channelId: string,
+    before: GroupCadenceState | undefined,
+    state: GroupCadenceState,
+    at: number,
+    buffered: number,
+  ): void {
+    const sink = this.onRecord;
+    const system = this.system;
+    if (sink === undefined || system === null) return;
+    if (state.options.triggerMode === 'rate') return;
+    try {
+      const verdicts = system.detector.evaluateVerdicts(channelId, at);
+      if (verdicts === null) return;
+      const phaseChanged = before !== undefined && before.phase !== state.phase;
+      const key = `${state.phase}|${verdicts.rate.ready}|${verdicts.potential.ready}`;
+      const runtime = this.channel(channelId);
+      if (!phaseChanged && runtime.decisionKey === key) return;
+      runtime.decisionKey = key;
+      const record: ShadowDecisionRecord = {
+        kind: 'decision',
+        at,
+        iso: new Date(at).toISOString(),
+        channelId,
+        triggerMode: state.options.triggerMode,
+        phase: state.phase,
+        rate: verdicts.rate,
+        potential: verdicts.potential,
+        agree: verdicts.rate.ready === verdicts.potential.ready,
+        buffered,
+      };
+      sink(record);
+    } catch (error) {
+      this.errorCount += 1;
+      void error;
+    }
+  }
+
+  /** 会话结算落盘：`messages` 与 `delivered` 是「两套判据各沉淀多少」的唯一口径。 */
+  private recordSession(
+    channelId: string,
+    state: GroupCadenceState,
+    at: number,
+    session: DiscussionSession | null,
+    buffered: number,
+    peakRate: number,
+  ): void {
+    const sink = this.onRecord;
+    if (sink === undefined) return;
+    try {
+      const record: ShadowSessionRecord = {
+        kind: 'session',
+        at,
+        iso: new Date(at).toISOString(),
+        channelId,
+        sessionId: session?.sessionId ?? `${channelId}@${at}`,
+        verdict: session === null ? 'discarded' : 'finalized',
+        messages: session === null ? buffered : session.messages.length,
+        peakRate: session === null ? peakRate : session.peakRate,
+        delivered: session !== null,
+        reason:
+          session === null
+            ? `below-min(${buffered}<${state.options.minDiscussionMessages})`
+            : null,
+      };
+      sink(record);
+    } catch (error) {
+      this.errorCount += 1;
+      void error;
+    }
+  }
+
   /** 平息结算：交付（`SESSION_FINALIZED`）或判定不足（`SESSION_DISCARDED`）。 */
   private observeFinalize(
     channelId: string,
@@ -681,6 +776,14 @@ export class PatchouliInspector {
       );
     }
 
+    this.recordSession(
+      channelId,
+      state,
+      at,
+      session,
+      before?.buffer.length ?? 0,
+      before?.peakRate ?? 0,
+    );
     this.observePhase(channelId, gate, 'finalize');
   }
 
@@ -1002,6 +1105,7 @@ export class PatchouliInspector {
       gate: createEmptyGate(),
       episodeTraceId: null,
       nearMissAt: null,
+      decisionKey: null,
       momentum: new MomentumTracker(),
       ledger: new BaselineLedger(channelId),
       traces: new RingBuffer<TelemetryTrace>(this.channelTraceCapacity),
