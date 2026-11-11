@@ -256,6 +256,7 @@
 | **SHADOW-LEDGER-06** | 目录外部删除 | 重建后重试一次仍能落盘，不抛 | 可观测性不阻塞主流程 |
 | **SHADOW-LEDGER-07** | 双判据同口径 | `evaluateVerdicts` 的门限与状态机同一函数（ρ_min / Θ_burst），未知群返回 null | 禁止两套公式 |
 | **TELEMETRY-12** | shadow 裁决落盘接线 | 真实系统三发言人密集消息 → 产生 decision 记录，两侧门限/Q 均为数值，同一结论不重复落盘 | 织入点 + 去重 |
+| **TUNING-10** | AIMD 双轨目标 | `target:'both'` 时 `minBurstRate` 与 `thetaMin` 各走一步，`minDiscussionMessages` 只加一次，衰减只算一次 | shadow 对照公平性 |
 | **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
 | **LONGIMAGE-07** | 看板娘底图内联为 SVG 位图 | 默认版式各有一层 `.mascot-bust` / `.mascot-reading`，位图是 `data:image/webp;base64` 内联（两处），无 `<script>`、无 `http(s)` 外链、无 `<path>` 描摹；`mascot:false` 时两层与内联位图全部消失 | `renderEntryLongImageHtml` 结构断言 |
 | **LONGIMAGE-08** | 正文假名同样包 chip | 视图不携带参与者时，只被综述提到的假名靠 `knownNames` 透传才有 `.nm` 特殊渲染；不喂名单则退化为纯文本 | `renderEntryLongImageHtml` + `collectKnownNames` 外部名单 |

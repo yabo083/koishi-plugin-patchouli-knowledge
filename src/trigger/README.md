@@ -485,6 +485,7 @@ node node_modules/typescript/bin/tsc --noEmit   # 0 error
 | 日期 | 变更 |
 | :--- | :--- |
 | 2026-10-25 | 初版：`BaselineEstimator` + `BurstQuiescenceDetector` + 本 L2/L3 声明；确立双门限迟滞、精确回落时刻、降速学习与 `SUMMARIZING` 闩锁语义 |
+| 2026-11-11 | AIMD 新增 `both` 目标：`shadow` 对照时 `potentialAutoTuning=true` 让 `minBurstRate` 与 `thetaMin` 在同一控制器、同一时钟、同一信号下各走一步（`minDiscussionMessages` 只加一次、衰减只算一次）。原因：`shadow` 原先只调 `minBurstRate`，势能侧门限仅吃时间衰减，追不上本群量级——那样比较两套判据等于给势能引擎让子。 |
 | 2026-10-26 | 诊断与反馈隔离：新增 `DetectorDiscardInfo` 与 `DetectorConfig.onDiscard`（缓冲不足丢弃不再静默）；`DiscussionSession.partial` 区分软切片（`true`）与平息结算（`false`），软切片片段不得作为 AIMD 门限调节依据 |
 | 2026-10-26 | 物理层重构：新增 `filter.ts`（Satori/CQ 剥离、有效速率、独立发言人数、信息熵率、平均字符长）；突发判据叠加 `uniqueSpeakers ≥ 2` 与 `entropyRatio ≥ 0.6`；新增动态语义平息期（1.2~2.2×）；基线改为脱离 IDLE 绝对冻结；缓冲满 120 条软切片；`minDiscussionMessages` 放宽为连续值以支持 AIMD |
 | 2026-10-27 | 三层正交加固（修复高位基线锁死慢热讨论）：① 基线按真实时间差指数衰减（`BaselineEstimator.decay` / `getLastTimestamp`，`MIN_BASELINE_FLOOR = 1.0`、`BASELINE_DECAY_HALF_LIFE_MS = 15 min`），静默越长基线越贴底噪；② 突发门限加绝对天花板 `DEFAULT_MAX_BURST_CEILING_RATIO = 1.8`；③ 学习闸门重构为双向：下行无条件学习（解高位死锁），上行严苛滞回 + 消息间隔时间加权 α |

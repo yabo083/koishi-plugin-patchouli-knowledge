@@ -231,6 +231,14 @@ export interface TriggerOptions {
   triggerMode: TriggerMode;        // 判据模式 (默认 'rate'，即 Phase 7 之前的频率判据)
   thetaMin: number;                // 势能突发门限下限（自然数 nat 累加，默认 20）
   rhoMin: number;                  // 信息密度下限（Δnat/条，默认 1.2）
+  /**
+   * shadow 对照时是否让两套判据门限同步参与 AIMD（默认 false）。
+   *
+   * 开启后 AIMD 作用于 `both`：`minBurstRate` 与 `thetaMin` 在同一控制器、同一时钟、
+   * 同一信号下各走一步，衰减只算一次。关闭时势能侧只受时间衰减——比较势能判据与
+   * 频率判据时那样是「让子」，结论会系统性地低估势能引擎。
+   */
+  potentialAutoTuning?: boolean;
 }
 
 export interface DiscussionSession {

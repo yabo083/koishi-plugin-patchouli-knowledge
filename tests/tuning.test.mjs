@@ -226,3 +226,39 @@ test('AIMD-08: target=potential 时步进作用于 Θ_min，速率门限零步�
   assert.equal(under.parameters.thetaMin, 10, 'Θ_min 下界 10');
   assert.ok(under.clamped.includes('thetaMin'));
 });
+
+test('TUNING-10: target=both 同步步进两套绝对门限，衰减只算一次', () => {
+  // shadow 对照专用：势能侧若只吃时间衰减，比较时就是被让子。
+  const signal = { shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.2 };
+  const both = updateParameters(
+    { minBurstRate: 6, minDiscussionMessages: 12, thetaMin: 20, lastUpdated: NOW },
+    signal,
+    ANCHOR,
+    NOW,
+    { target: 'both' },
+  );
+  const rateOnly = updateParameters(
+    { minBurstRate: 6, minDiscussionMessages: 12, thetaMin: 20, lastUpdated: NOW },
+    signal,
+    ANCHOR,
+    NOW,
+    { target: 'rate' },
+  );
+  const potOnly = updateParameters(
+    { minBurstRate: 6, minDiscussionMessages: 12, thetaMin: 20, lastUpdated: NOW },
+    signal,
+    ANCHOR,
+    NOW,
+    { target: 'potential' },
+  );
+
+  assert.ok(both.parameters.minBurstRate > rateOnly.parameters.minBurstRate - 1e-9, 'minBurstRate 必须与 rate 分支同步抬升');
+  closeTo(both.parameters.minBurstRate, rateOnly.parameters.minBurstRate, 'both 的 minBurstRate 等于 rate 分支');
+  closeTo(both.parameters.thetaMin, potOnly.parameters.thetaMin, 'both 的 thetaMin 等于 potential 分支');
+  closeTo(
+    both.parameters.minDiscussionMessages,
+    rateOnly.parameters.minDiscussionMessages,
+    'minDiscussionMessages 只加一次，不能两倍步进',
+  );
+  closeTo(both.decayFactor, 1, '同一时刻调用衰减为 1，不存在双倍衰减');
+});

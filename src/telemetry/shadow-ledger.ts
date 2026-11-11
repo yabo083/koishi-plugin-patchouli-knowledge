@@ -108,6 +108,8 @@ export interface ShadowSessionRecord {
   reason: string | null;
   /** 事件链 ID（与 decision / dispatch 同源）。 */
   episodeId: string | null;
+  /** 本轮生效的判据模式：按引擎分组统计有效率的分组键。 */
+  triggerMode: TriggerMode;
 }
 
 /** 调度回执：触发之后真正「产出多少」的口径（与 `session` 合起来才是完整漏斗）。 */
@@ -131,6 +133,8 @@ export interface ShadowDispatchRecord {
   messages: number;
   /** 事件链 ID（与 decision / session 同源）。 */
   episodeId: string | null;
+  /** 本轮生效的判据模式。 */
+  triggerMode: TriggerMode;
 }
 
 /**

@@ -508,6 +508,9 @@ export const Config: Schema<PluginOptions> = Schema.object({
     baselineEwmaAlpha: Schema.number().default(0.05).description('动态基线 EWMA 平滑系数'),
     triggerMode: Schema.union(['rate', 'potential', 'shadow'] as const).default('rate').description('触发判据模式（rate=频率现状 / potential=信息势能 / shadow=影子对照只观测不裁决）'),
     thetaMin: Schema.number().default(POTENTIAL_SEEDING.thetaMin).description('势能突发门限下限 Θ_min（nat 累加）'),
+    potentialAutoTuning: Schema.boolean()
+      .default(false)
+      .description('shadow 对照时两套判据门限同步参与 AIMD（同一控制器同一时钟；默认关，仅做对照时开启）'),
     rhoMin: Schema.number().default(POTENTIAL_SEEDING.rhoMin).description('信息密度下限 ρ_min（每条平均 nat 增量）'),
   }).description('自适应突发与平息触发器配置（面板按群校准，控制台不展示）').hidden(),
   dispatcher: dispatcherSchema,
@@ -1052,9 +1055,15 @@ export class PatchouliKnowledgeSystem {
     if (this.config.dispatcher.enableAutoTuning === false) return;
 
     const before = this.detector.getOptions(channelId);
-    // 步进必须落在**真正裁决相位**的门限上：`rate` 与 `shadow` 的相位都由速率判据裁决
-    // （shadow 只额外学习 Q/ρ，不参与决策），故只有 `potential` 才改调不生效的 Θ_min。
-    const target: TuningTarget = before.triggerMode === 'potential' ? 'potential' : 'rate';
+    // 步进落在**真正裁决相位**的门限上：`rate` / `shadow` 由速率判据裁决，`potential` 由 Q/ρ 裁决。
+    // 例外是 shadow 对照：开门 `potentialAutoTuning` 后两套门限同步步进（`both`），
+    // 让势能侧也用同一个控制器追平本群量级——否则它只吃时间衰减，比较时天然被让子。
+    const target: TuningTarget =
+      before.triggerMode === 'potential'
+        ? 'potential'
+        : before.triggerMode === 'shadow' && this.config.trigger.potentialAutoTuning === true
+          ? 'both'
+          : 'rate';
     const tuning = updateParameters(
       { ...before, lastUpdated: this.tuningClocks.get(channelId) },
       signal,

@@ -294,8 +294,8 @@ interface OptionRule {
   integer?: boolean;
 }
 
-/** 参与数值域校验的键（`triggerMode` 是字符串枚举，单独校验）。 */
-type NumericTriggerOptionKey = Exclude<keyof TriggerOptions, 'triggerMode'>;
+/** 参与数值域校验的键（`triggerMode` 是字符串枚举、`potentialAutoTuning` 是布尔，均单独处理）。 */
+type NumericTriggerOptionKey = Exclude<keyof TriggerOptions, 'triggerMode' | 'potentialAutoTuning'>;
 
 const OPTION_RULES: Record<NumericTriggerOptionKey, OptionRule> = {
   windowSizeSeconds: { min: 1, max: 86_400 },
@@ -358,6 +358,14 @@ export function normalizeTriggerOptions(
       );
     }
     merged.triggerMode = mode;
+  }
+
+  const autoTuning = partial.potentialAutoTuning;
+  if (autoTuning !== undefined) {
+    if (typeof autoTuning !== 'boolean') {
+      throw new RangeError(`[patchouli/trigger] potentialAutoTuning 必须是布尔值，收到 ${String(autoTuning)}`);
+    }
+    merged.potentialAutoTuning = autoTuning;
   }
 
   for (const key of OPTION_KEYS) {

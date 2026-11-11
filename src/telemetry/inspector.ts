@@ -887,6 +887,7 @@ export class PatchouliInspector {
             ? `below-min(${buffered}<${state.options.minDiscussionMessages})`
             : null,
         episodeId: session === null ? null : this.sessionTraces.get(session) ?? null,
+        triggerMode: state.options.triggerMode,
       };
       sink(record);
     } catch (error) {
@@ -1118,6 +1119,7 @@ export class PatchouliInspector {
         durationMs,
         messages: session.messages.length,
         episodeId: traceId,
+        triggerMode: this.system?.detector.getOptions(channelId).triggerMode ?? 'rate',
       };
       sink(record);
     } catch {
@@ -1168,9 +1170,15 @@ export class PatchouliInspector {
       return;
     }
 
-    // 与主流程同一条判据：只有 `potential` 调 Θ_min；`rate` / `shadow` 的相位都由速率裁决，
-    // 步进落在 `minBurstRate` 上（重放必须与 `applyAimdTuning` 逐位一致）。
-    const target: TuningTarget = before.triggerMode === 'potential' ? 'potential' : 'rate';
+    // 与主流程同一条判据（重放必须与 `applyAimdTuning` 逐位一致）：`potential` 调 Θ_min；
+    // `shadow` 在 `potentialAutoTuning` 开启时两套同步调（`both`），否则只调 `minBurstRate`。
+    const potentialAutoTuning = system.config.trigger?.potentialAutoTuning === true;
+    const target: TuningTarget =
+      before.triggerMode === 'potential'
+        ? 'potential'
+        : before.triggerMode === 'shadow' && potentialAutoTuning
+          ? 'both'
+          : 'rate';
     const replay = updateParameters(
       {
         minBurstRate: before.minBurstRate,

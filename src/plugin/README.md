@@ -296,7 +296,8 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - 健康度：`/patchouli/api/status.observability` 回 `{written, failed, lastWriteAt}`；`failed > 0` 或时间停滞说明台账断流。
 - 两侧取值一律来自 `detector.evaluateVerdicts()`，与状态机共用 `burstThreshold` / `evaluateWindowEntries` / `potentialMetricsThreshold` 等同批函数，**不存在第二套公式**（`SHADOW-LEDGER-07` 锁定）。
 - 落点注入：`attachTelemetry(system, { onRecord })`，回调异常只计 `inspector.errors`，绝不外溢到消息 / 结算路径。
-- 报告：`node scripts/shadow-report.mjs [--dir …] [--days N] [--channel <id>] [--json]`，输出总览 / 分歧明细 / 会话分布三段。
+- 报告：`node scripts/shadow-report.mjs [--dir …] [--days N] [--channel <id>] [--json]`，输出总览 / 分歧明细 / **引擎效率** / 会话 / 调度产出 / 标定分布 / 参数快照。
+- **引擎效率（黑盒口径）**：发起次数 = 该模式**主判据**判 ready 的次数（`potential` 模式看 `potential.ready`，`rate`/`shadow` 看 `rate.ready`）；有效产出 = 同模式 `dispatch.success`；有效率 = 两者之比。shadow 期的势能 ready 属于「未接管」，不计入分子分母，只在「对侧 ready」列单独呈现。
 
 ---
 

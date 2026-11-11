@@ -44,8 +44,15 @@ export interface TuningParameters {
   thetaMin: number;
 }
 
-/** AIMD 步进作用的目标判据层：`rate` 调 `minBurstRate`，`potential` 调 `thetaMin`。 */
-export type TuningTarget = 'rate' | 'potential';
+/**
+ * AIMD 步进作用的目标判据层：
+ * - `rate` 只调 `minBurstRate`；
+ * - `potential` 只调 `thetaMin`；
+ * - `both` 两套绝对门限同步步进（衰减只算一次）——`shadow` 对照专用：
+ *   两侧共用同一个控制器、同一个信号与同一个时钟，才是「同等条件」的比较，
+ *   否则势能侧只受时间衰减、永远追不上本群量级，等于被判据层人为让子。
+ */
+export type TuningTarget = 'rate' | 'potential' | 'both';
 
 /** 一次校准的可选行为开关。 */
 export interface TuningOptions {
@@ -204,7 +211,8 @@ export function updateParameters(
 ): TuningUpdate {
   const at = toFinite(now, Date.now());
   const resolvedAnchor = resolveAnchor(anchor);
-  const target: TuningTarget = options.target === 'potential' ? 'potential' : 'rate';
+  const target: TuningTarget =
+    options.target === 'both' ? 'both' : options.target === 'potential' ? 'potential' : 'rate';
 
   // 1. 时间向心力：先向锚点回落，再叠加本轮步进（顺序不可交换，否则衰减会吃掉反馈）。
   const lastUpdated = toFinite(current?.lastUpdated, at);
@@ -228,11 +236,9 @@ export function updateParameters(
   let action: TuningAction = 'NEUTRAL';
   const qualityScore = readQualityScore(llmResult?.qualityScore);
   const applyStep = (step: Readonly<TuningParameters>): void => {
-    if (target === 'potential') {
-      thetaMin += step.thetaMin;
-    } else {
-      minBurstRate += step.minBurstRate;
-    }
+    // 绝对门限按目标层步进；`both` 两层都走，但 `minDiscussionMessages` 只加一次。
+    if (target !== 'potential') minBurstRate += step.minBurstRate;
+    if (target === 'potential' || target === 'both') thetaMin += step.thetaMin;
     minDiscussionMessages += step.minDiscussionMessages;
   };
   if (llmResult?.shouldDiscard === true) {

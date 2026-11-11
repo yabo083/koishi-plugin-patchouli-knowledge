@@ -92,6 +92,8 @@ function normalize(rec) {
       burstThreshold: numOrNull(potential.burstThreshold),
       // 日志自带 agree 时以它为准（它才是运行时的裁决结论），缺了才自己算。
       agree: typeof rec.agree === 'boolean' ? rec.agree : rateReady === potReady,
+      triggerMode: typeof rec.triggerMode === 'string' ? rec.triggerMode : '',
+      episodeId: typeof rec.episodeId === 'string' ? rec.episodeId : null,
     };
   }
   if (rec.kind === 'session') {
@@ -104,6 +106,8 @@ function normalize(rec) {
       messages: numOrNull(rec.messages),
       delivered: rec.delivered === true,
       reason: typeof rec.reason === 'string' ? rec.reason : null,
+      triggerMode: typeof rec.triggerMode === 'string' ? rec.triggerMode : '',
+      episodeId: typeof rec.episodeId === 'string' ? rec.episodeId : null,
     };
   }
   if (rec.kind === 'dispatch') {
@@ -119,6 +123,7 @@ function normalize(rec) {
       failureReason: typeof rec.failureReason === 'string' ? rec.failureReason : null,
       messages: numOrNull(rec.messages),
       episodeId: typeof rec.episodeId === 'string' ? rec.episodeId : null,
+      triggerMode: typeof rec.triggerMode === 'string' ? rec.triggerMode : '',
     };
   }
   if (rec.kind === 'config') {
@@ -257,6 +262,7 @@ function aggregate(records) {
     configs,
     digests,
     lastAt,
+    engines: efficiencyByEngine(decisions, sessions, dispatches),
     overview: {
       decisionCount: decisions.length,
       rateReady: decisions.filter((d) => d.rateReady).length,
@@ -298,6 +304,53 @@ function aggregate(records) {
       potentialReadyMessages: digests.reduce((sum, d) => sum + (d.potentialReadyMessages ?? 0), 0),
     },
   };
+}
+
+/**
+ * 黑盒口径的效率表：把每个引擎当成黑盒，只看「发起多少次 → 有效产出多少」。
+ *
+ * - 发起：该引擎为主判据时判 ready 的次数。`potential` 模式看 `potential.ready`，
+ *   其余（`rate` / `shadow`）看 `rate.ready`——shadow 下势能侧只观测不裁决，
+ *   它判 ready 但没有产出，那是「未接管」而不是「效率为 0」，报告里要分开说。
+ * - 产出：按 `triggerMode` 分组统计 `session.delivered` 与 `dispatch.success`。
+ *   shadow 期的势能尝试无法归因到实际产出，因此只报发起次数与「未接管」标记。
+ */
+function efficiencyByEngine(decisions, sessions, dispatches) {
+  const modes = new Set([
+    ...decisions.map((d) => d.triggerMode || 'unknown'),
+    ...sessions.map((s) => s.triggerMode || 'unknown'),
+  ]);
+  const rows = [];
+  for (const mode of [...modes].sort()) {
+    const driverIsPotential = mode === 'potential';
+    const modeDecisions = decisions.filter((d) => (d.triggerMode || 'unknown') === mode);
+    const initiatives = modeDecisions.filter((d) => (driverIsPotential ? d.potReady : d.rateReady)).length;
+    const otherSide = modeDecisions.filter((d) => (driverIsPotential ? d.rateReady : d.potReady)).length;
+    const modeSessions = sessions.filter((s) => (s.triggerMode || 'unknown') === mode);
+    const delivered = modeSessions.filter((s) => s.delivered).length;
+    const produced = dispatches.filter(
+      (d) => (d.triggerMode || 'unknown') === mode && d.success,
+    ).length;
+    rows.push({
+      mode,
+      engine: driverIsPotential ? 'potential' : 'rate',
+      initiatives,
+      otherSideReady: otherSide,
+      sessions: modeSessions.length,
+      delivered,
+      produced,
+      // 发起次数只统计**主判据**（真正裁决相位的那一侧），因此有效率恒有意义：
+      // shadow 期的势能 ready 属于「未接管」，已排除在分子分母之外。
+      rate: initiatives === 0 ? null : produced / initiatives,
+      note:
+        mode === 'shadow'
+          ? '影子期：势能侧只观测不裁决，其 ready 次数不计入产出'
+          : mode === 'potential'
+            ? '势能接管'
+            : '频率接管',
+    });
+  }
+  return rows;
 }
 
 /** 结论段全部由已算出的统计拼装，不写任何臆测。 */
@@ -342,7 +395,9 @@ function renderMarkdown(stats, meta) {
   if (stats.lastAt > 0) {
     const ageHours = (Date.now() - stats.lastAt) / 3_600_000;
     const stale = ageHours > 6 ? '⚠️ 台账可能已断流（检查 `/api/status.observability.failed`）' : '✅ 新鲜';
-    lines.push(`- 最新记录：${new Date(stats.lastAt).toISOString()}（${ageHours.toFixed(1)} 小时前）${stale}`);
+    const ageText =
+      ageHours < 0 ? `比本机时钟超前 ${Math.abs(ageHours).toFixed(1)} 小时（时钟偏移或回放数据）` : `${ageHours.toFixed(1)} 小时前`;
+    lines.push(`- 最新记录：${new Date(stats.lastAt).toISOString()}（${ageText}）${stale}`);
   }
   lines.push('');
 
@@ -393,6 +448,24 @@ function renderMarkdown(stats, meta) {
     }
     lines.push('');
   }
+
+  lines.push('## 引擎效率（黑盒口径：发起次数 → 有效产出）');
+  lines.push('');
+  if (stats.engines.length === 0) {
+    lines.push('样本内没有可用于归因的记录。');
+  } else {
+    lines.push('| 模式 | 主判据 | 发起次数 | 有效产出 | 有效率 | 有效会话 | 对侧 ready | 说明 |');
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |');
+    for (const e of stats.engines) {
+      const rateText = e.rate === null ? '—' : `${(e.rate * 100).toFixed(0)}%`;
+      lines.push(
+        `| ${e.mode} | ${e.engine} | ${e.initiatives} | ${e.produced} | ${rateText} | ${e.delivered} | ${e.otherSideReady} | ${e.note} |`,
+      );
+    }
+    lines.push('');
+    lines.push('有效率 = 有效产出 / 发起次数（`dispatch.success` 计 1，同一轮多次调度按次计）。');
+  }
+  lines.push('');
 
   lines.push('## 调度产出');
   lines.push('');
@@ -465,6 +538,7 @@ function main() {
           [...stats.byChannel.entries()].map(([k, v]) => [k, { ...v, msgMedian: median(v.messages) }]),
         ),
       },
+      engines: stats.engines,
       dispatch: stats.dispatchStats,
       digest: stats.digestStats,
       configs: stats.configs,
