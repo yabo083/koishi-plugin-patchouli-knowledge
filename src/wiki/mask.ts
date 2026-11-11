@@ -145,8 +145,21 @@ const IDENTIFIER_CHAR = /[\p{L}\p{N}_.%+-]/u;
 const MENTION_TOKEN = /^[^\s@，。、；：！？…·（）()\[\]【】「」『』《》<>"“”'‘’]+/u;
 /** 令牌尾部的句读符号：属于文本，不属于昵称。 */
 const MENTION_TAIL = /[.．。]+$/u;
+/** 昵称尾部的附着信息：`VMNXD 1606987772` / `空庭流萤（B服天蓝色的海#9937）` 的底名要归一。 */
+const NAME_PARENS = /（[^）]*）|\([^)]*\)/gu;
+const NAME_SUFFIX = /[\s_#-]*\d+$/u;
 /** 伪号空间：`10` + 6 位十进制。 */
 const PSEUDO_SPACE = 1_000_000;
+
+/**
+ * 归一昵称：`VMNXD 1606987772` → `VMNXD`、`空庭流萤（B服…#9937）` → `空庭流萤`。
+ * 复合昵称与它的裸写形态共享同一个假名；剥完不足 2 字符时退回原名（不吞单字昵称）。
+ */
+export function canonicalNameKey(name: string): string {
+  const trimmed = name.trim();
+  const stripped = trimmed.replace(NAME_PARENS, '').replace(NAME_SUFFIX, '').trim();
+  return stripped.length >= 2 ? stripped : trimmed;
+}
 
 function pad6(value: number): string {
   return String(value).padStart(6, '0');
@@ -160,6 +173,7 @@ function pad6(value: number): string {
 export function createMasker(seed = ''): Masker {
   const nameSalt = `${seed}\u0000name\u0000`;
   const numberSalt = `${seed}\u0000number\u0000`;
+  /** 归一键 → 假名：`VMNXD 1606987772` 与 `VMNXD` 落同一条，共享一个假名。 */
   const byRealName = new Map<string, string>();
   const takenNames = new Set<string>();
   const byRealNumber = new Map<string, string>();
@@ -169,20 +183,23 @@ export function createMasker(seed = ''): Masker {
 
   const maskName = (real: string): string => {
     if (BLANK_NAME.test(real)) return real;
-    const cached = byRealName.get(real);
+    const key = canonicalNameKey(real);
+    const cached = byRealName.get(key) ?? byRealName.get(real);
     if (cached !== undefined) return cached;
 
     const size = FANTASY_NAME_POOL.length;
-    const start = hash32(nameSalt + real) % size;
+    const start = hash32(nameSalt + key) % size;
     for (let step = 0; step < size; step += 1) {
       const candidate = FANTASY_NAME_POOL[(start + step) % size];
       if (takenNames.has(candidate)) continue;
+      byRealName.set(key, candidate);
       byRealName.set(real, candidate);
       takenNames.add(candidate);
       return candidate;
     }
     // 真实名多于角色池：追加序号扩展，仍然确定性且不与已用假名重复。
     const expanded = `${FANTASY_NAME_POOL[start]}·${byRealName.size + 1}`;
+    byRealName.set(key, expanded);
     byRealName.set(real, expanded);
     takenNames.add(expanded);
     return expanded;
@@ -270,8 +287,13 @@ export function createMasker(seed = ''): Masker {
   const reserveRealNames = (names: readonly string[]): void => {
     for (const name of names) {
       const trimmed = name.trim();
-      if (trimmed === '' || BLANK_NAME.test(trimmed)) continue;
+      // 单字符昵称不做裸替换——`7` 会把正文所有数字 7 全换成假名；
+      // 纯数字昵称交给号码通道（STANDALONE_NUMBER）统一处理。
+      if (trimmed.length < 2 || /^\d+$/u.test(trimmed)) continue;
       reservedNames.add(trimmed);
+      // 复合昵称的底名也要能命中：`VMNXD 1606987772` 在正文常被裸写成 `VMNXD`。
+      const base = canonicalNameKey(trimmed);
+      if (base !== trimmed && base.length >= 2) reservedNames.add(base);
     }
   };
   const orderedReserved = (): string[] => Array.from(reservedNames).sort((left, right) => right.length - left.length);
@@ -350,8 +372,15 @@ function collectStrings(value: unknown, out: string[]): void {
  * 选出的伪号可能正好是后处理字段里真实出现的号码，视图里就留下了一个真实号码。
  *
  * @param masker 复用同一映射时传入；缺省时按默认 seed 新建
+ * @param extraNames 视图之外的真名清单——`PublicWikiView` 契约不携带 `participants`，
+ *   只被正文裸提（不进金句 / 观点矩阵）的群友只能靠调用方把 `record.participants`
+ *   喂进来，否则他们的名字会原样留在综述 / 正文里。
  */
-export function maskPublicView(view: PublicWikiView, masker?: Masker): PublicWikiView {
+export function maskPublicView(
+  view: PublicWikiView,
+  masker?: Masker,
+  extraNames?: readonly string[],
+): PublicWikiView {
   const active = masker ?? createMasker();
   const source = view as PublicWikiView & ViewIdentityExtras;
 
@@ -364,6 +393,7 @@ export function maskPublicView(view: PublicWikiView, masker?: Masker): PublicWik
   // 做整词替换（`maskText` 只认得 `@昵称`）。顺序无关，替换时按长度降序。
   const names: string[] = [];
   if (Array.isArray(source.participants)) names.push(...source.participants);
+  if (extraNames !== undefined) names.push(...extraNames);
   for (const quote of source.quotes) names.push(quote.speaker);
   for (const point of source.debate ?? []) {
     names.push(...(point.proponents ?? []), ...(point.opponents ?? []));

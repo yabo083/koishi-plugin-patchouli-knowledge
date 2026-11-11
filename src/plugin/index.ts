@@ -44,6 +44,7 @@ import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
 import { renderWeeklyAlbumSummaryPng } from './card';
 import { deliverCardPng, deliverCardToTargets, deliverElements } from './delivery';
+import { maskPublicView } from '../wiki/mask';
 import { toPublicView } from '../wiki/public-view';
 import { TopicScheduler } from './topic-scheduler';
 
@@ -1578,7 +1579,9 @@ export function apply(ctx: Context, config: PluginOptions): void {
       topicIds.map(async (id) => {
         const record = await system.localStore.getEntry(id);
         if (record === undefined) return undefined;
-        return toPublicView(record, await system.wikiEngine.readEntry(id));
+        // 周报图外发前同样要过脱敏：标题 / 摘要可能裸写群友昵称。
+        const view = toPublicView(record, await system.wikiEngine.readEntry(id));
+        return maskPublicView(view, undefined, record.participants);
       }),
     );
     const summaryViews = views.filter((view): view is NonNullable<typeof view> => view !== undefined);

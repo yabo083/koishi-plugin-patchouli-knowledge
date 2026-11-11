@@ -157,3 +157,34 @@ test('MASK-06: 伪号先扫全视图登记真实号码，后处理字段的真�
   // 映射稳定：同一视图重复脱敏得到同一结果。
   assert.deepEqual(maskPublicView(view), masked);
 });
+
+test('MASK-07: 仅出现在参与名单、正文裸写的名字由 extraNames 覆盖（VMNXD 回归）', () => {
+  // 线上事故：VMNXD 只被综述正文提到、没进金句 / 观点矩阵，
+  // 视图契约又不携带 participants——必须由调用方把 record.participants 喂进来。
+  const view = makeView({
+    narrative: '讨论始于群友对阵容表现的强烈不满。VMNXD 直言该阵营在高难下几乎无法取胜。',
+    quotes: [],
+  });
+  const masked = maskPublicView(view, createMasker('leak-seed'), ['VMNXD', 'VMNXD 1606987772', '7', 'fufuu']);
+
+  assert.ok(!masked.narrative.includes('VMNXD'), '正文裸写的 VMNXD 必须被替换');
+  // 复合昵称与其底名共享同一个假名（maskName 归一）。
+  const masker = createMasker('leak-seed');
+  assert.equal(masker.maskName('VMNXD 1606987772'), masker.maskName('VMNXD'));
+});
+
+test('MASK-08: 单字符 / 纯数字昵称不做裸替换，复合昵称底名归一', () => {
+  const masker = createMasker('guard-seed');
+  masker.reserveRealNames(['7', '123456', 'VMNXD 1606987772', '空庭流萤（B服天蓝色的海#9937）']);
+
+  // `7` 若进裸替换表会把正文所有数字 7 换成假名——必须跳过。
+  assert.equal(masker.maskText('第 7 回合，编号 7 号'), '第 7 回合，编号 7 号');
+  // 纯数字昵称交给号码通道：5~12 位仍会被伪号化。
+  assert.notEqual(masker.maskText('QQ 123456 上线'), 'QQ 123456 上线');
+  // 复合昵称的裸写形态命中底名。
+  const masked = masker.maskText('VMNXD 直言难度过高');
+  assert.ok(!masked.includes('VMNXD'), 'VMNXD 底名必须命中');
+  // 括号附注剥掉后底名归一。
+  const masked2 = masker.maskText('空庭流萤 补充了数据');
+  assert.ok(!masked2.includes('空庭流萤'), '括号附注昵称的底名必须命中');
+});

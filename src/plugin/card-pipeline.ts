@@ -45,7 +45,9 @@ export async function renderEntryCard(
   if (record === undefined) return { kind: 'not-found' };
 
   const markdown = (await host.wikiEngine.readEntry(trimmed)) ?? '';
-  const masked = maskPublicView(toPublicView(record, markdown), options.masker);
+  // record.participants 必须喂进 masker：PublicWikiView 契约不携带参与者，
+  // 只被正文裸提（不进金句 / 观点矩阵）的群友会漏替换（MASK-06 回归）。
+  const masked = maskPublicView(toPublicView(record, markdown), options.masker, record.participants);
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),
