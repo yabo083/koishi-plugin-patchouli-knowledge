@@ -188,6 +188,22 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 脱敏边界：出图一律过 `src/wiki/mask.ts`（发言人名 / 引证署名 / 支持与质疑者 / `@提及` / 正文裸写昵称 / 5–12 位号码）。底图与取色：底图与一言由**素材池**（`src/media/pool.ts`）以固定目录做生产 / 消费解耦，
 渲染器本身不联网——取不到素材就出无图版式，绝不因网络问题失败。
 
+### 3.5.1 看板娘底图（`src/plugin/mascot-assets.ts`）
+
+两层**内联 SVG 位图**（`<svg><image href="data:image/webp;base64,…">`），不是路径描摹：
+
+| 图层 | 素材 | 位置 / 处理 |
+| :--- | :--- | :--- |
+| `.mascot-bust` | 帕秋莉半身像（月光 + 蝶群） | 标题区右上，`top:12px; right:-96px; width:404px`，径向遮罩收边、`saturate(1.18) brightness(1.05)` |
+| `.mascot-reading` | 帕秋莉在书架前读书 | 页尾左下，`bottom:-92px; left:-78px; width:336px`，纵向渐变遮罩（`to top` 34% 实、96% 透明），沉在卡片下缘外 |
+| `.mascots::after` | — | 页脚 260px 压暗带，保证末节正文（名词注等）压在图上也够对比度 |
+
+为什么内联：长图由 puppeteer `setContent()` 渲染，HTML 字符串里没有 baseURL，任何外部 `src` 截图时都是空白。
+为什么不描摹：位图保留原画质感与渐变，描摹会掉细节且体积不可控。
+`renderEntryLongImageHtml(view, { mascot: false })` 可整层关闭（无图版式 / 排障）。
+生成：`node scripts/build-mascot-assets.mjs <reading.png> <bust.png>` —— 裁到内容框、按 2× 显示宽度缩放、WebP q82 编码后写入 data URI（原始 PNG 不入库，仓库只留生成物）。
+开销：两图约 154 KB base64，随 HTML 进 puppeteer，不进网络请求。
+
 材质：底图只当色场用（`blur(14px) saturate(1.5) brightness(.86)` + 12% 放大吃掉模糊羽化），
 图与文字之间垫三层——`.veil`（柔纱）/ `.tint`（分区压暗：顶部 190px 内 `.46` 让页眉透出画面、
 300px 后 `0.8→0.86` 稳住正文对比度）/ `.content`；卡片本体 `border-radius:26px + overflow:hidden`

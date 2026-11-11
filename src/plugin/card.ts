@@ -13,6 +13,7 @@
 
 import { escapeHtml, type PublicDebatePoint, type PublicWikiView } from '../wiki/public-view';
 import { createMasker, maskPublicView, type Masker } from '../wiki/mask';
+import { MASCOT_BUST, MASCOT_READING } from './mascot-assets';
 
 const DEFAULT_CARD_WIDTH = 720;
 const MIN_CARD_WIDTH = 320;
@@ -248,6 +249,8 @@ export function renderEntryLongImageHtml(
     backdrop?: string;
     saying?: string;
     index?: number;
+    /** 看板娘底图（默认开）：标题区半身像 + 页尾书架读书图，内联 SVG 位图。 */
+    mascot?: boolean;
   } = {},
 ): string {
   const width = clampInt(options.width, DEFAULT_CARD_WIDTH, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
@@ -261,6 +264,16 @@ export function renderEntryLongImageHtml(
     ? ''
     : `<div class="backdrop" aria-hidden="true"><img class="backdrop-img" src="${backdropSrc}" alt=""></div>` +
       `<div class="veil" aria-hidden="true"></div>`;
+  // 看板娘：两层内联 SVG（内部 <image> 是 WebP data URI）。用 SVG 而不是 <img>，
+  // 是为了让位图与渐变/遮罩同处一层，边缘能按版面软收；不用路径描摹，保留原图质感。
+  const mascotMarkup = options.mascot === false
+    ? ''
+    : `<div class="mascots" aria-hidden="true">` +
+      `<svg class="mascot mascot-bust" viewBox="0 0 680 453" preserveAspectRatio="xMidYMid meet">` +
+      `<image href="${MASCOT_BUST}" width="680" height="453"/></svg>` +
+      `<svg class="mascot mascot-reading" viewBox="0 0 620 669" preserveAspectRatio="xMidYMid meet">` +
+      `<image href="${MASCOT_READING}" width="620" height="669"/></svg>` +
+      `</div>`;
 
   const names = collectKnownNames(source);
   const rich = (text: string): string => chipify(escapeHtml(text), names);
@@ -409,13 +422,32 @@ body{
     rgba(9,13,24,.8) 300px,
     rgba(9,13,24,.86) 100%);
 }
-.content{position:relative;padding:44px 48px 38px}
-.masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-bottom:20px;
+.content{position:relative;padding:44px 48px 38px;z-index:1}
+/* 看板娘：两层内联 SVG（内部 <image> 是 WebP data URI）。
+   半身像压标题右侧、读书图沉页尾左侧；矩形边由径向遮罩收掉，不留硬边。 */
+.mascots{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+/* 页脚压暗：读书图与末节正文同处一带，靠这层渐变保住文字对比度。 */
+.mascots::after{content:"";position:absolute;left:0;right:0;bottom:0;height:260px;
+  background:linear-gradient(to top,rgba(8,11,20,.44),rgba(8,11,20,0))}
+.mascot{position:absolute;display:block;height:auto}
+.mascot image{display:block}
+.mascot-bust{
+  top:12px;right:-96px;width:404px;opacity:.97;
+  filter:saturate(1.18) brightness(1.05) contrast(1.03);
+  -webkit-mask-image:radial-gradient(72% 72% at 48% 50%,#000 46%,rgba(0,0,0,.6) 74%,transparent 100%);
+  mask-image:radial-gradient(72% 72% at 48% 50%,#000 46%,rgba(0,0,0,.6) 74%,transparent 100%);
+}
+.mascot-reading{
+  bottom:-92px;left:-78px;width:336px;opacity:.62;
+  -webkit-mask-image:linear-gradient(to top,#000 34%,rgba(0,0,0,.62) 68%,transparent 96%);
+  mask-image:linear-gradient(to top,#000 34%,rgba(0,0,0,.62) 68%,transparent 96%);
+}
+.masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:286px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}
 .masthead .folio{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:9.5px;letter-spacing:.2em;
   color:rgba(233,236,244,.44);font-variant-numeric:tabular-nums}
-h1{font-size:28px;line-height:1.42;font-weight:700;letter-spacing:.015em;color:#f4f6fc;
+h1{max-width:63%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:.015em;color:#f4f6fc;
   text-wrap:balance;text-shadow:0 1px 2px rgba(4,6,14,.45)}
 .byline{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px}
 .state{font-size:11px;font-weight:600;letter-spacing:.04em;
@@ -497,6 +529,7 @@ p+p{margin-top:12px}
 <main class="sheet">
 ${backdropMarkup}
 <div class="tint" aria-hidden="true"></div>
+${mascotMarkup}
 <div class="content">
 <div class="masthead">
   <span class="mark">#${options.index === undefined ? escapeHtml(source.id) : String(options.index)}</span>

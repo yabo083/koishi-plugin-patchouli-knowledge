@@ -163,3 +163,19 @@ test('LONGIMAGE-05: 优先 fullPage 截长图并关闭页面；超 maxHeight 或
   assert.deepEqual(fallback.calls.viewport[1], { width: 720, height: 800, deviceScaleFactor: 2 });
   assert.equal(fallback.calls.closeCount, 1);
 });
+
+test('LONGIMAGE-07: 看板娘底图内联为 SVG 位图，可整层关闭且不引入外链/脚本', () => {
+  const html = renderEntryLongImageHtml(makeView());
+
+  assert.equal((html.match(/class="mascot mascot-bust"/gu) ?? []).length, 1, '标题区必须有半身像一层');
+  assert.equal((html.match(/class="mascot mascot-reading"/gu) ?? []).length, 1, '页尾必须有读书图一层');
+  assert.equal((html.match(/<image href="data:image\/webp;base64,/gu) ?? []).length, 2, '位图必须是内联 data URI');
+  assert.equal(html.includes('<script'), false, '长图永不带脚本');
+  assert.equal(/https?:\/\//u.test(html), false, '长图永不带外链（数据 URI 不算）');
+  // SVG 只做容器，不是描摹路径：不应出现 path 图层。
+  assert.equal(/<path[\s>]/u.test(html), false, '看板娘不得用路径描摹替代位图');
+
+  const off = renderEntryLongImageHtml(makeView(), { mascot: false });
+  assert.equal(off.includes('<svg class="mascot'), false, 'mascot:false 必须整层关闭（CSS 规则仍在，但不再有图层）');
+  assert.equal(off.includes('data:image/webp'), false, '关闭后不得内联任何位图');
+});
