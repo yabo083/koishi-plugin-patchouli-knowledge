@@ -370,3 +370,5 @@
 | **API-AUTH-02** | 守卫真实参与请求链 | 替身 router 记录 `use('/patchouli/api', guard)`；无凭据请求被中间件拦成 401 `{error:'unauthorized',reason:'missing'}`，带 `x-api-token` 才穿透到业务处理器 | 中间件链 + `createApiGuard` |
 | **API-OBS-01** | `/api/status` 可观测性能力探测 | 宿主缺 `shadowLedger` 时 `observability` 回 `{written:0,failed:0,lastWriteAt:null}` 且整体仍 200；有台账时透传真实计数 | `readLedgerStats` |
 | **API-TUNE-04** | `/api/tune` 异常归类 | 宿主抛 `RangeError`（非法取值）回 400；其余 `Error` 仍回 500，且响应体 `ok:false` 带错误信息 | `POST /api/tune` 错误映射 |
+| **AUTH-22** | 会话表落盘 | 重启后同一票据仍有效；文件只存哈希，不含票据原文 | 不再要求每次重启重新登录 |
+| **AUTH-23** | 7 天有效期与轮换 | 默认 TTL = 7 天；换 apiToken 后旧票据整批失效；过期票据重启不复活 | 安全边界 |

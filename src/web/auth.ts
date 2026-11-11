@@ -3,25 +3,35 @@
  *
  * 三层：
  * 1. **长期令牌** `security.apiToken`：只存在服务端配置里，用于换会话（登录）与运维直连；
- * 2. **会话票据**：`login` 时签发 `sid`（32 字节随机），服务端内存表持有 `{createdAt, expiresAt}`，
+ * 2. **会话票据**：`login` 时签发 `sid`（32 字节随机），服务端持有 `{createdAt, expiresAt}`，
  *    Cookie 与 `Authorization: Bearer <sid>` 都可用；到期前使用会**滑动续期**；
+ *    会话表**落盘**到 `<wikiDir>/.patchouli/sessions.json`（只存 `sha256(sid)`），因此重启不再要求重新登录；
+ *    落盘文件绑定 `apiToken` 指纹，令牌轮换即整批作废；
  * 3. **守卫**：`/patchouli/api/*` 一律要求「有效会话」或「长期令牌」，否则 401。
  *
  * 客户端**永不保存 apiToken**，只保存会话票据；因此吊销（重启 / 轮换 apiToken / 会话到期）
  * 会真实生效，而不是把密钥摊在浏览器里。
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 /** 页面/客户端保存会话的 Cookie 名。 */
 export const SESSION_COOKIE_NAME = 'patchouli_session';
 
-/** 默认会话有效期：12 小时。 */
-export const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-/** 会话表硬上限：超出时淘汰最早到期的一批，避免内存无界。 */
-export const MAX_SESSIONS = 64;
+/** 默认会话有效期：7 天（滑动续期，活跃使用就一直有效）。 */
+export const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** 会话表硬上限：7 天有效期下留足多设备/多标签页余量，超出淘汰最早到期的一批。 */
+export const MAX_SESSIONS = 256;
+/** 落盘格式版本；结构变化时递增，旧文件按「全部作废」处理。 */
+export const SESSION_STORE_VERSION = 1;
+
+/** 窄化 `unknown` 到普通对象（解析落盘 JSON 用）。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
 
 /** 一次会话服务端记录。 */
 export interface SessionRecord {
@@ -102,16 +112,110 @@ export class TokenAuthority {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly maxSessions: number;
+  /**
+   * 会话表：键是 `sha256(sid)` 而非 sid 原文。
+   *
+   * 这样内存与落盘文件都不含可直接使用的票据——文件泄露不等于会话泄露。
+   */
   private readonly sessions = new Map<string, SessionRecord>();
+  /** 落盘路径；缺省只存内存（单测与旧宿主）。 */
+  private readonly sessionsFile: string | undefined;
+  /** 串行写队列：会话表写入失败只告警，绝不影响鉴权主流程。 */
+  private persistQueue: Promise<void> = Promise.resolve();
+  private persistSeq = 0;
 
   public constructor(
     apiToken: string,
-    options: { ttlMs?: number; now?: () => number; maxSessions?: number } = {},
+    options: {
+      ttlMs?: number;
+      now?: () => number;
+      maxSessions?: number;
+      /** 会话表落盘路径；缺省只存内存（单测与旧宿主）。 */
+      sessionsFile?: string;
+    } = {},
   ) {
     this.apiToken = apiToken.trim();
     this.ttlMs = options.ttlMs ?? DEFAULT_SESSION_TTL_MS;
     this.now = options.now ?? (() => Date.now());
     this.maxSessions = options.maxSessions ?? MAX_SESSIONS;
+    this.sessionsFile = options.sessionsFile;
+    // 同步载入：构造发生在注册路由之前，异步装载会留出「刚重启时所有会话都判无效」的窗口，
+    // 正是这次要消灭的现象。文件只有几 KB，代价可忽略。
+    this.loadPersistedSessions();
+  }
+
+  /** 会话票据的存储键：只存哈希，文件泄露不等于会话泄露。 */
+  private static keyOf(sid: string): string {
+    return createHash('sha256').update(sid).digest('hex');
+  }
+
+  /** 当前长期令牌的指纹：令牌轮换后旧票据整批作废。 */
+  private fingerprint(): string {
+    return createHash('sha256').update(`patchouli-session-v${SESSION_STORE_VERSION}:${this.apiToken}`).digest('hex');
+  }
+
+  /**
+   * 读取落盘会话表。
+   *
+   * 三条判据：版本不符 / 令牌指纹不符 / 单条过期——前两者整批丢弃，后者逐条丢弃。
+   * 任何读取或解析异常都按「空表」处理：会话可重建，绝不让坏文件挡住启动。
+   */
+  private loadPersistedSessions(): void {
+    const file = this.sessionsFile;
+    if (file === undefined || !this.configured) return;
+    let raw: string;
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch {
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed) || parsed.version !== SESSION_STORE_VERSION) return;
+      if (parsed.fingerprint !== this.fingerprint()) return;
+      const list = parsed.sessions;
+      if (!Array.isArray(list)) return;
+      const now = this.now();
+      for (const item of list) {
+        if (!isRecord(item)) continue;
+        const { idHash, createdAt, expiresAt } = item;
+        if (typeof idHash !== 'string' || idHash.length !== 64) continue;
+        if (typeof createdAt !== 'number' || typeof expiresAt !== 'number') continue;
+        if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= now) continue;
+        this.sessions.set(idHash, { id: idHash, createdAt, expiresAt });
+      }
+      this.evictOverflow();
+    } catch {
+      // 坏文件：当作空表，下次写入会覆盖。
+    }
+  }
+
+  /** 串行落盘（失败只告警）。 */
+  private schedulePersist(): void {
+    const file = this.sessionsFile;
+    if (file === undefined || !this.configured) return;
+    this.persistQueue = this.persistQueue
+      .then(async () => {
+        const payload = {
+          version: SESSION_STORE_VERSION,
+          fingerprint: this.fingerprint(),
+          // 写**表键**（哈希），不是 `session.id`（原始票据）——否则落盘文件会存明文票据，
+          // 且重启后按哈希查不到。
+          sessions: [...this.sessions.entries()].map(([idHash, session]) => ({
+            idHash,
+            createdAt: session.createdAt,
+            expiresAt: session.expiresAt,
+          })),
+        };
+        await mkdir(dirname(file), { recursive: true });
+        this.persistSeq += 1;
+        const temp = `${file}.tmp-${process.pid}-${this.persistSeq}`;
+        await writeFile(temp, JSON.stringify(payload), 'utf8');
+        // 会话票据等价于登录态：文件只给属主读写。
+        await chmod(temp, 0o600).catch(() => undefined);
+        await rename(temp, file);
+      })
+      .catch(() => undefined);
   }
 
   /** 是否配置了长期令牌；未配置时一切鉴权都失败（fail closed），面板会走首次初始化。 */
@@ -147,6 +251,11 @@ export class TokenAuthority {
     return true;
   }
 
+  /** 等待会话表落盘队列排空（测试与优雅关闭用）。 */
+  public async flush(): Promise<void> {
+    await this.persistQueue;
+  }
+
   /** 活跃会话数（观测用）。 */
   public get size(): number {
     this.sweep();
@@ -164,15 +273,18 @@ export class TokenAuthority {
       createdAt: now,
       expiresAt: now + this.ttlMs,
     };
-    this.sessions.set(session.id, session);
+    this.sessions.set(TokenAuthority.keyOf(session.id), session);
     this.evictOverflow();
+    this.schedulePersist();
     return session;
   }
 
   /** 吊销会话（幂等）。 */
   public logout(sid: string | undefined): boolean {
     if (sid === undefined) return false;
-    return this.sessions.delete(sid);
+    const removed = this.sessions.delete(TokenAuthority.keyOf(sid));
+    if (removed) this.schedulePersist();
+    return removed;
   }
 
   /** 校验一次请求；会话命中时滑动续期。 */
@@ -183,15 +295,21 @@ export class TokenAuthority {
     // 1) 会话优先：sid 可以是 Cookie，也可以是 Bearer。
     for (const sid of [credential.session, credential.bearer]) {
       if (sid === undefined) continue;
-      const session = this.sessions.get(sid);
+      const key = TokenAuthority.keyOf(sid);
+      const session = this.sessions.get(key);
       if (session === undefined) continue;
       const now = this.now();
       if (session.expiresAt <= now) {
-        this.sessions.delete(sid);
+        this.sessions.delete(key);
+        this.schedulePersist();
         return { ok: false, reason: 'expired' };
       }
-      // 滑动续期：过半即续满，避免长任务中途被踢。
-      if (session.expiresAt - now < this.ttlMs / 2) session.expiresAt = now + this.ttlMs;
+      // 滑动续期：过半即续满，避免长任务中途被踢。续期即落盘，
+      // 否则重启后票据会回退到旧到期时间（7 天有效期内重启频繁时尤其明显）。
+      if (session.expiresAt - now < this.ttlMs / 2) {
+        session.expiresAt = now + this.ttlMs;
+        this.schedulePersist();
+      }
       return { ok: true, via: 'session', session };
     }
 
@@ -205,29 +323,38 @@ export class TokenAuthority {
   /** 由会话 id 反查（`/session` 端点用）。 */
   public sessionOf(sid: string | undefined): SessionRecord | undefined {
     if (sid === undefined) return undefined;
-    const session = this.sessions.get(sid);
+    const key = TokenAuthority.keyOf(sid);
+    const session = this.sessions.get(key);
     if (session === undefined) return undefined;
     if (session.expiresAt <= this.now()) {
-      this.sessions.delete(sid);
+      this.sessions.delete(key);
+      this.schedulePersist();
       return undefined;
     }
-    return session;
+    // 表键是哈希：对外回显的 `id` 用调用方给的 sid，避免把哈希当成票据。
+    return { ...session, id: sid };
   }
 
   private sweep(): void {
     const now = this.now();
-    for (const [id, session] of this.sessions) {
-      if (session.expiresAt <= now) this.sessions.delete(id);
+    let removed = false;
+    for (const [key, session] of this.sessions) {
+      if (session.expiresAt <= now) {
+        this.sessions.delete(key);
+        removed = true;
+      }
     }
+    if (removed) this.schedulePersist();
   }
 
-  /** 超出上限时按到期时间淘汰最早的，保证内存有界。 */
+  /** 超出上限时按到期时间淘汰最早的，保证内存与落盘文件都有界。 */
   private evictOverflow(): void {
     if (this.sessions.size <= this.maxSessions) return;
-    const sorted = [...this.sessions.values()].sort((left, right) => left.expiresAt - right.expiresAt);
-    for (const session of sorted.slice(0, this.sessions.size - this.maxSessions)) {
-      this.sessions.delete(session.id);
+    const sorted = [...this.sessions.entries()].sort((left, right) => left[1].expiresAt - right[1].expiresAt);
+    for (const [key] of sorted.slice(0, this.sessions.size - this.maxSessions)) {
+      this.sessions.delete(key);
     }
+    this.schedulePersist();
   }
 }
 

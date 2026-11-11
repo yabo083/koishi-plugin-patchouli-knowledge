@@ -38,6 +38,8 @@ export const MEDIA_DIR_NAME = 'media';
 export const OBSERVABILITY_DIR_NAME = 'observability';
 /** 首次初始化时生成的管理面密钥文件（相对 `.patchouli/`，仅存服务端）。 */
 export const API_TOKEN_FILE_NAME = 'api-token.txt';
+/** 管理面会话表（相对 `.patchouli/`）：只存 `sha256(sid)`，重启后登录态不丢。 */
+export const SESSIONS_FILE_NAME = 'sessions.json';
 export const INDEX_FILE_NAME = 'index.md';
 export const LOG_FILE_NAME = 'log.md';
 export const STORE_FILE_NAME = 'store.json';
@@ -69,6 +71,8 @@ export interface WikiLayout {
   observabilityDir: string;
   /** `.patchouli/api-token.txt`：面板首次初始化生成的管理密钥（配置留空时的来源）。 */
   apiTokenPath: string;
+  /** `.patchouli/sessions.json`：管理面会话表（哈希票据 + 到期时间）。 */
+  sessionsPath: string;
   indexPath: string;
   logPath: string;
   storePath: string;
@@ -96,6 +100,7 @@ export function resolveWikiLayout(rootDir: string): WikiLayout {
     mediaDir: nodePath.join(patchouliDir, MEDIA_DIR_NAME),
     observabilityDir: nodePath.join(patchouliDir, OBSERVABILITY_DIR_NAME),
     apiTokenPath: nodePath.join(patchouliDir, API_TOKEN_FILE_NAME),
+    sessionsPath: nodePath.join(patchouliDir, SESSIONS_FILE_NAME),
     indexPath: nodePath.join(root, INDEX_FILE_NAME),
     logPath: nodePath.join(root, LOG_FILE_NAME),
     storePath: nodePath.join(patchouliDir, STORE_FILE_NAME),

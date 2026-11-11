@@ -254,7 +254,9 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **重试与幂等归 `miyako-delivery`**：多目标走它的 `broadcast`（一次 Write-Ahead + 每目标独立指数退避），
   本插件只透传 `retry: { maxAttempts, baseDelayMs }`，不自建队列；服务缺失或未实现 `broadcast` 一律结构化失败。
 - **管理面鉴权（会话体系）**：长期令牌 `security.apiToken` 只留在服务端；`POST <base>/login {token}`
-  校验后签发 **32 字节会话票据**（默认 12h、过半滑动续期、最多 64 个、登出即吊销、进程重启全失效），
+  校验后签发 **32 字节会话票据**（默认 **7 天**、过半滑动续期、最多 256 个、登出即吊销），
+  **会话表落盘**到 `.patchouli/sessions.json`（只存 `sha256(sid)` + 到期时间，0600），
+  因此进程重启不再要求重新输入令牌；文件绑定 `apiToken` 指纹，令牌轮换即整批作废；
   同时写 HttpOnly Cookie 并在响应体返回 `{session, expiresAt}`。守卫覆盖 `/patchouli/api/*`：
   未认证一律 **401**（`{error:'unauthorized', reason}`），运维直连可用 `Bearer <apiToken>` / `x-api-token` / `?token=`。
   另有 `GET <base>/session` 自检与 `POST <base>/logout`。守卫以 `use` 中间件挂在 `<base>/api` 上；
@@ -263,7 +265,7 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
   时 `session` 恒为 `null`：短票据才会回显，长期令牌绝不经由响应头 / 响应体回传。
 - **前端门禁**：页面与 Console 浮窗共用 `src/web/auth-bootstrap.ts`——**打开即弹模态**（本地无未过期票据时
   不发起任何业务请求）；每个 `/api` 请求自动带 `Authorization: Bearer <sid>`，401 即清票据重新弹。
-  浏览器**永不保存 apiToken**，只存 12h 会话票据。
+  浏览器**永不保存 apiToken**，只存 7 天会话票据（`HttpOnly` Cookie；落盘文件里也只有哈希）。
 - **首次初始化**：`security.apiToken` 留空且没有已落盘密钥时，`/session` 返回 `bootstrapRequired: true`，
   面板弹「首次初始化」——留空由服务端生成 32 字节随机串，或自定义（≥16 字符）；密钥**只显示一次**
   并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录。初始化**先占位再落盘**：

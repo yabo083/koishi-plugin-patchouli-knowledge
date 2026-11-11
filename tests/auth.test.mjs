@@ -375,3 +375,51 @@ test('AUTH-21: 落盘失败时退回占位，面板仍可再次初始化', async
   assert.equal(await handleBootstrap(retry, authority, { token: 'a-sufficiently-long-token' }, { file }), 'ok');
   await rm(dir, { recursive: true, force: true });
 });
+
+test('AUTH-22: 会话表落盘——重启后同一票据仍然有效（不再要求重新登录）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'patchouli-session-'));
+  const file = path.join(dir, 'sessions.json');
+  const now = () => 1_700_000_000_000;
+
+  const first = new TokenAuthority(TOKEN, { sessionsFile: file, now });
+  const session = first.login(TOKEN);
+  assert.ok(session);
+  await first.flush();
+
+  // 模拟进程重启：同一令牌、同一文件。
+  const restarted = new TokenAuthority(TOKEN, { sessionsFile: file, now });
+  const result = restarted.authorize({ headers: { cookie: `${SESSION_COOKIE_NAME}=${session.id}` } });
+  assert.equal(result.ok, true, '重启后同一票据必须仍然有效');
+  assert.equal(result.via, 'session');
+
+  // 文件里不得出现票据原文——只存 sha256。
+  const raw = await readFile(file, 'utf8');
+  assert.equal(raw.includes(session.id), false, '落盘文件不得包含会话原文');
+  assert.ok(raw.includes('"fingerprint"'));
+
+  await rm(dir, { recursive: true, force: true });
+});
+
+test('AUTH-23: 落盘会话的有效期是 7 天，且令牌轮换会整批作废', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'patchouli-session-'));
+  const file = path.join(dir, 'sessions.json');
+  const now = () => 1_700_000_000_000;
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+
+  const authority = new TokenAuthority(TOKEN, { sessionsFile: file, now });
+  const session = authority.login(TOKEN);
+  assert.equal(session.expiresAt - session.createdAt, WEEK, '默认有效期为一周');
+  await authority.flush();
+
+  // 令牌轮换：指纹变化 → 旧票据整批作废（不能因为文件在就继续放行）。
+  const rotated = new TokenAuthority('another-token-value', { sessionsFile: file, now });
+  const denied = rotated.authorize({ headers: { cookie: `${SESSION_COOKIE_NAME}=${session.id}` } });
+  assert.equal(denied.ok, false, '换令牌后旧票据必须失效');
+
+  // 过期条目在载入时丢弃。
+  const later = new TokenAuthority(TOKEN, { sessionsFile: file, now: () => 1_700_000_000_000 + WEEK + 1 });
+  const expired = later.authorize({ headers: { cookie: `${SESSION_COOKIE_NAME}=${session.id}` } });
+  assert.equal(expired.ok, false, '过期票据不得在重启后复活');
+
+  await rm(dir, { recursive: true, force: true });
+});

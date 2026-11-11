@@ -12,6 +12,7 @@ import {
   resolveTopicSystemPrompt,
 } from '../dispatcher/prompts';
 import type { WikiEntryRecord } from '../wiki/storage';
+import { resolveWikiLayout } from '../wiki/layout';
 import { persistCustomPrompt, persistTopicPrompt } from '../plugin/custom-prompt';
 import { TOPIC_SETTING_LIMITS } from '../plugin/topic-settings';
 import {
@@ -766,7 +767,14 @@ export function registerWebUi(
   // 配置优先；配置留空时用首次初始化落到 `<wikiDir>/.patchouli/api-token.txt` 的密钥。
   const tokenPath = system.apiTokenPath;
   const fileToken = configuredToken.trim() === '' ? readApiTokenFileSync(tokenPath) : undefined;
-  const authority = new TokenAuthority(configuredToken.trim() === '' ? (fileToken ?? '') : configuredToken);
+  // 会话表落盘：重启后登录态继续有效（否则每次重启都要重新输入令牌）。
+  // 测试替身可能没有 wikiDir，此时退回纯内存（行为与旧版一致）。
+  const wikiDir = typeof system.wikiDir === 'string' && system.wikiDir.trim() !== '' ? system.wikiDir : undefined;
+  const sessionsFile = wikiDir === undefined ? undefined : resolveWikiLayout(wikiDir).sessionsPath;
+  const authority = new TokenAuthority(
+    configuredToken.trim() === '' ? (fileToken ?? '') : configuredToken,
+    sessionsFile === undefined ? {} : { sessionsFile },
+  );
 
   // Koishi Router 类型没有暴露 `use`，但运行时就是 Koa Router（支持路径前缀中间件）。
   const routerWithUse = hostRouter as unknown as {
