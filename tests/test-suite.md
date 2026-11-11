@@ -249,6 +249,7 @@
 | **MASK-09** | 会话补名 | `raw/sessions/<id>.json` 的 `userName` 并入名单，补齐 `participants` 漏掉的人；脏 dump 返回空数组不抛 | `collectSessionNames` |
 | **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
 | **LONGIMAGE-07** | 看板娘底图内联为 SVG 位图 | 默认版式各有一层 `.mascot-bust` / `.mascot-reading`，位图是 `data:image/webp;base64` 内联（两处），无 `<script>`、无 `http(s)` 外链、无 `<path>` 描摹；`mascot:false` 时两层与内联位图全部消失 | `renderEntryLongImageHtml` 结构断言 |
+| **LONGIMAGE-08** | 正文假名同样包 chip | 视图不携带参与者时，只被综述提到的假名靠 `knownNames` 透传才有 `.nm` 特殊渲染；不喂名单则退化为纯文本 | `renderEntryLongImageHtml` + `collectKnownNames` 外部名单 |
 | **SCRIBE-04** | 熔断后宿主删档 | 熔断触发 `onManualSessionEnd('fuse')` → 宿主删除 jsonl 与水位元数据 → 目录清空 → 重启 `restored=[]` | 端到端 |
 | **SCRIBE-05** | 结束回调异常隔离 | 宿主回调抛错只进 `onError`，会话照常结束 | `notifyManualSessionEnd` try/catch |
 | **SCRIBE-STORE-07..10** | 水位 / 范围 / 往返 | `triggerOptions` 三键磁盘往返不丢（非法 `triggerMode` 与非数值 `rhoMin` 丢弃、不抛）；meta 单调水位与「无提示不写」；125 条 + 水位点 → 只装载 5 条且 `lastSettledTime` 回填；`enabled=false` / 非白名单 / 私聊三种拒绝文案 | `LocalStore` / `ScribeStore` |

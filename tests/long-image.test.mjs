@@ -181,3 +181,21 @@ test('LONGIMAGE-07: 看板娘底图内联为 SVG 位图，可整层关闭且不�
   assert.equal(off.includes('<svg class="mascot'), false, 'mascot:false 必须整层关闭（CSS 规则仍在，但不再有图层）');
   assert.equal(off.includes('data:image/webp'), false, '关闭后不得内联任何位图');
 });
+
+test('LONGIMAGE-08: 只出现在正文的假名也包成 chip（knownNames 透传）', () => {
+  // 视图契约不携带参与者：`矢田寺成美` 这类只被综述提到的假名，
+  // 只能靠调用方把名单喂进 `knownNames` 才有特殊渲染。
+  const view = makeView({ narrative: 'VMNXD 直言该阵营在高压下无法取胜，最爱强权之人 随即补充。', quotes: [] });
+  const masker = createMasker('chip-seed');
+  const masked = maskPublicView(view, masker, ['VMNXD', '最爱强权之人']);
+  const knownNames = ['VMNXD', '最爱强权之人'].map((name) => masker.maskName(name));
+
+  const withNames = renderEntryLongImageHtml(masked, { masked: false, knownNames });
+  const without = renderEntryLongImageHtml(masked, { masked: false });
+
+  const chipCount = (html) => (html.match(/class="nm"/gu) ?? []).length;
+  assert.equal(chipCount(without), 0, '不喂名单时正文里的假名只是纯文本');
+  assert.ok(chipCount(withNames) >= 2, `喂了名单后综述里的假名要包成 chip：${chipCount(withNames)}`);
+  assert.ok(withNames.includes(knownNames[0]), '第一个假名必须出现在 chip 里');
+  assert.ok(withNames.includes(knownNames[1]), '第二个假名必须出现在 chip 里');
+});

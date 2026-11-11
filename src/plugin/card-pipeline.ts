@@ -5,7 +5,7 @@
  * 一言 → 分配卡片序号 → 渲染 JPEG。放在这里是为了避免两处各写一份而漂移。
  */
 
-import { maskPublicView, type Masker } from '../wiki/mask';
+import { createMasker, maskPublicView, type Masker } from '../wiki/mask';
 import { toPublicView, type PublicWikiView } from '../wiki/public-view';
 import type { WikiEntryRecord } from '../wiki/storage';
 import type { CardSequence } from '../media/card-sequence';
@@ -79,7 +79,11 @@ export async function renderEntryCard(
   // 原始 dump 的 sender 是唯一权威来源。
   const dump = await host.wikiEngine.readSessionDump?.(trimmed);
   const extraNames = [...record.participants, ...collectSessionNames(dump)];
-  const masked = maskPublicView(toPublicView(record, markdown), options.masker, extraNames);
+  const masker = options.masker ?? createMasker();
+  const masked = maskPublicView(toPublicView(record, markdown), masker, extraNames);
+  // 正文 chip 渲染同样需要这份名单，而且必须是**假名形态**：视图契约不携带参与者，
+  // 只在综述里被提到的群友（如 `VMNXD` → `矢田寺成美`）否则会退化成纯文本。
+  const knownNames = extraNames.map((name) => masker.maskName(name));
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),
@@ -91,6 +95,7 @@ export async function renderEntryCard(
     backdrop,
     saying,
     index,
+    knownNames,
   });
   if (image === null) return { kind: 'no-puppeteer' };
   return { kind: 'image', image, view: masked };

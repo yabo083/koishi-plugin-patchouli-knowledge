@@ -251,6 +251,11 @@ export function renderEntryLongImageHtml(
     index?: number;
     /** 看板娘底图（默认开）：标题区半身像 + 页尾书架读书图，内联 SVG 位图。 */
     mascot?: boolean;
+    /**
+     * 额外的「已知人名」（已是假名形态）：正文里裸写的名字要包成 chip。
+     * 视图契约不携带参与者，只被正文提到的群友靠这一份外部名单才能拿到特殊渲染。
+     */
+    knownNames?: readonly string[];
   } = {},
 ): string {
   const width = clampInt(options.width, DEFAULT_CARD_WIDTH, MIN_CARD_WIDTH, MAX_CARD_WIDTH);
@@ -314,7 +319,7 @@ export function renderEntryLongImageHtml(
         { blur: 18.5, hem: 0.63, coreMid: 0.57, coreOuter: 0.83, outerOp: 0.2, haloOp: 0.26 }) +
       `</div>`;
 
-  const names = collectKnownNames(source);
+  const names = collectKnownNames(source, options.knownNames);
   const rich = (text: string): string => chipify(escapeHtml(text), names);
   const paragraphs = (text: string): string =>
     text
@@ -607,8 +612,9 @@ interface ViewNameExtras {
 }
 
 /** 收集一篇视图里出现的全部人名（发言人 / 支持者 / 质疑者 / 引证署名）。 */
-function collectKnownNames(view: PublicWikiView): string[] {
+function collectKnownNames(view: PublicWikiView, extra: readonly string[] = []): string[] {
   const names = new Set<string>();
+  for (const name of extra) names.add(name.trim());
   for (const name of (view as PublicWikiView & ViewNameExtras).participants ?? []) names.add(name.trim());
   for (const quote of view.quotes) names.add(quote.speaker.trim());
   for (const point of view.debate ?? []) {
@@ -648,6 +654,8 @@ export interface LongImageOptions {
   saying?: string;
   /** 页眉 `#编号`：与词条 id 无关的独立自然数；缺省时退回词条 id。 */
   index?: number;
+  /** 额外已知人名（假名形态），供正文 chip 渲染；见 `renderEntryLongImageHtml`。 */
+  knownNames?: readonly string[];
 }
 
 /**
@@ -681,6 +689,7 @@ async function captureLongImage(
     backdrop,
     saying: options.saying,
     index: options.index,
+    knownNames: options.knownNames,
   });
   const encode = (): Partial<ScreenshotOptions> => (type === 'jpeg' ? { type, quality } : { type });
 
