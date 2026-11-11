@@ -156,6 +156,21 @@ const PSEUDO_SPACE = 1_000_000;
  */
 const ASCII_NAME = /^[A-Za-z0-9_]{1,32}$/u;
 
+/** 单字符且非 ASCII 的名字（`夜` / `明`）：正文裸提必须靠上下文才能判定。 */
+const SINGLE_CHAR_CJK = /^[^\x00-\x7f]$/u;
+
+/** 左线索：串首 / 空白 / 标点 / 引号括号 / 连词 / 顿号逗号。 */
+const NAME_LEFT_CUE = '(?<=^|[\\s「『“\"（(【\\[、,，:：·\\-—]|[与和跟同])';
+
+/** 右线索：说话动词 / 连词 / 顿号逗号 / 句读与收引号括号。 */
+const NAME_RIGHT_CUE =
+  '(?=[\\s」』”\"）)】\\]、,，。.!！?？:：]|说|称|表示|认为|指出|补充|反驳|质疑|问|答|道|讲|吐槽|提议|强调|调侃|附和|与|和|跟|同)';
+
+/** 单字名的正文匹配式：左右线索同时成立才算指名提及。 */
+function singleCharNamePattern(name: string): RegExp {
+  return new RegExp(`${NAME_LEFT_CUE}${escapeRegExp(name)}${NAME_RIGHT_CUE}`, 'gu');
+}
+
 /** 正则元字符转义：昵称可以是 `念。` 这种带标点的形态。 */
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -298,9 +313,8 @@ export function createMasker(seed = ''): Masker {
     for (const name of names) {
       const trimmed = name.trim();
       if (BLANK_NAME.test(trimmed)) continue;
-      // 单字符非 ASCII 名（如「夜」）会把正文里所有该汉字替换成假名——
-      // 单字是高频频字，必须挡在名单外。单字符 ASCII 名（`7`）走词边界命中，保留。
-      if (trimmed.length < 2 && !ASCII_NAME.test(trimmed)) continue;
+      // 单字符中文名（如「夜」）照登记：结构化字段（participants / 金句署名 / 支持质疑方）
+      // 走 `maskName` 直接换，与长度无关；只有**正文裸提**需要上下文判定（见 replaceReservedNames）。
       reservedNames.add(trimmed);
       // 复合昵称的底名也要能命中：`VMNXD 1606987772` 在正文常被裸写成 `VMNXD`。
       const base = canonicalNameKey(trimmed);
@@ -315,8 +329,29 @@ export function createMasker(seed = ''): Masker {
    * 纯 ASCII 名（`7` / `Vader` / `VMNXD`）要按「词边界」命中：左边不能是字母数字，
    * 否则 `1527` 里的 `7`、`Vaderx` 里的 `Vader` 会被误伤；右边放宽到 ASCII 之外即可，
    * 因为中文常把名字直接接在动词前（`Vader指出`）。
-   * 中文名直接整串替换——中文没有词分隔符，`与千聆进一步` 这种紧贴汉字才是常态。
+   * 多字中文名直接整串替换——中文没有词分隔符，`与千聆进一步` 这种紧贴汉字才是常态。
+   *
+   * **单字中文名**（`夜` / `明`）单独处理：整串替换会把「深夜」「夜晚」全部改写。
+   * 改判上下文——必须**左右都有线索**才认定为指名提及：
+   *   左线索：串首 / 空白 / 标点 / 引号括号 / 连词（与和跟同）/ 顿号逗号；
+   *   右线索：说话动词（说称表示认为指出补充反驳质疑问答讲吐槽提议强调调侃附和）/
+   *           连词或顿号逗号 / 句读或收引号括号。
+   * `夜说这不合理`（左串首 + 右「说」）⇒ 命中；`深夜的牌池`（左「深」+ 右「的」）⇒ 不动。
    */
+  /**
+   * 双链里的名字：`[[昵称]]` 是**结构信号**，不是文本猜测。
+   *
+   * 正文要求把人名写成 llmwiki 双链（见 `prompts.ts` 的 narrative 约定），于是脱敏退化成
+   * 字典查表：任意长度、单字也不再需要上下文判定，`深夜` 这种同形词天然不可能被误伤。
+   * 双链内未登记的名字（概念链接如 `[[数值膨胀]]`）原样保留。
+   */
+  const replaceLinkedNames = (text: string): string =>
+    text.replace(/\[\[([^\[\]\n]{1,64})\]\]/gu, (whole, inner: string) => {
+      const name = inner.trim();
+      if (name === '' || !reservedNames.has(name)) return whole;
+      return `[[${maskName(name)}]]`;
+    });
+
   const replaceReservedNames = (text: string): string => {
     const names = orderedReserved();
     if (names.length === 0) return text;
@@ -324,6 +359,10 @@ export function createMasker(seed = ''): Masker {
     for (const name of names) {
       if (!output.includes(name)) continue;
       const alias = maskName(name);
+      if (SINGLE_CHAR_CJK.test(name)) {
+        output = output.replace(singleCharNamePattern(name), alias);
+        continue;
+      }
       if (!ASCII_NAME.test(name)) {
         output = output.split(name).join(alias);
         continue;
@@ -337,7 +376,8 @@ export function createMasker(seed = ''): Masker {
     if (text === '') return '';
     // 先登记本轮全部真实号码，保证伪号不会撞上同段正文里的另一个真实号。
     reserveRealNumbers([text]);
-    const mentioned = replaceReservedNames(replaceMentions(text));
+    // 顺序即优先级：双链（结构信号，精确）→ @ 提及 → 裸名兜底（旧词条 / 模型漏写链接）。
+    const mentioned = replaceReservedNames(replaceMentions(replaceLinkedNames(text)));
     return mentioned.replace(new RegExp(STANDALONE_NUMBER, 'gu'), (digits) => maskNumber(digits));
   };
 

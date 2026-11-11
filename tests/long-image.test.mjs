@@ -205,3 +205,12 @@ test('LONGIMAGE-08: 只出现在正文的假名也包成 chip（knownNames 透�
   assert.ok(withNames.includes(knownNames[0]), '第一个假名必须出现在 chip 里');
   assert.ok(withNames.includes(knownNames[1]), '第二个假名必须出现在 chip 里');
 });
+
+test('LONGIMAGE-09: 人名双链渲染成 chip，概念双链保留原文', () => {
+  const view = makeView({ narrative: '关于 [[数值膨胀]]，[[红美铃]] 认为低本过渡断裂。', quotes: [] });
+  const html = renderEntryLongImageHtml(view, { knownNames: ['红美铃'], mascot: false });
+
+  assert.equal(html.includes('[[红美铃]]'), false, '人名的双链括号必须被剥掉');
+  assert.ok(html.includes('>红美铃</span>'), '剥掉括号后必须包成 chip');
+  assert.ok(html.includes('[[数值膨胀]]'), '概念双链不是人名，必须原样保留');
+});

@@ -214,9 +214,48 @@ test('MASK-09: 原始会话的 userName 补齐 participants 漏掉的人', () =>
   assert.ok(!/(^|[\s，。])7([\s，。]|$)/u.test(masked.narrative), `独立的 7 必须被替换：${masked.narrative}`);
 });
 
-test('MASK-10: 单字非 ASCII 名不登记（防把正文所有该汉字替换掉）', () => {
-  const view = makeView({ narrative: '深夜的牌池讨论。', quotes: [] });
-  // `夜` 是单字中文名：若进 reservedNames，正文的「夜」会被整片替换。
-  const masked = maskPublicView(view, createMasker('single-char'), ['夜', '千聆']);
-  assert.equal(masked.narrative, '深夜的牌池讨论。', '单字中文名不得污染正文');
+test('MASK-10: 单字中文名按上下文判定——普通词里的同形字不动', () => {
+  const masker = createMasker('single-char');
+  masker.reserveRealNames(['夜', '千聆']);
+  // 左「深」右「的」都不是提及线索 ⇒ 不动。
+  assert.equal(masker.maskText('深夜的牌池讨论。'), '深夜的牌池讨论。', '普通词不得被改写');
+  assert.equal(masker.maskText('夜晚的灯光很暗。'), '夜晚的灯光很暗。');
+  assert.equal(masker.maskText('十六夜咲夜在说话。'), '十六夜咲夜在说话。', '长专名里的同形字不得被切开');
+});
+
+test('MASK-11: 单字中文名在提及语境里必须替换（结构化字段同样）', () => {
+  const masker = createMasker('single-char');
+  masker.reserveRealNames(['夜', '千聆', 'Vader']);
+  const alias = masker.maskName('夜');
+
+  assert.equal(masker.maskText('夜说这不合理。'), `${alias}说这不合理。`, '串首 + 说话动词 ⇒ 指名提及');
+  assert.equal(masker.maskText('夜、千聆、Vader 三人'), `${alias}、${masker.maskName('千聆')}、${masker.maskName('Vader')} 三人`, '顿号并列 ⇒ 提名');
+  assert.ok(masker.maskText('千聆与夜、Vader 都同意。').includes(alias), '连词 + 顿号并列 ⇒ 提名');
+
+  // 结构化字段与长度无关：单字名在参与者 / 金句署名里一律替换。
+  const view = makeView({
+    narrative: '',
+    participants: ['夜'],
+    quotes: [{ speaker: '夜', text: '原句。' }],
+  });
+  const masked = maskPublicView(view, createMasker('single-char-struct'), ['夜']);
+  assert.equal(masked.participants.length, 1, '参与者仍在');
+  assert.notEqual(masked.participants[0], '夜', '参与者字段不得留真名');
+  assert.notEqual(masked.quotes[0].speaker, '夜', '金句署名不得留真名');
+});
+
+test('MASK-12: 双链内人名精确替换（单字/复合皆可，概念链不动）', () => {
+  const masker = createMasker('link-seed');
+  masker.reserveRealNames(['夜', 'VMNXD', 'VMNXD 1606987772']);
+  const night = masker.maskName('夜');
+
+  // 双链是结构信号：不需要上下文判定，单字名同样精确命中。
+  assert.equal(masker.maskText('深夜的牌池，[[夜]] 补充了论点。'), `深夜的牌池，[[${night}]] 补充了论点。`);
+  // 概念双链必须原样保留。
+  assert.equal(masker.maskText('[[数值膨胀]] 是核心问题'), '[[数值膨胀]] 是核心问题');
+  // 复合昵称与底名各自映射到同一假名族。
+  assert.equal(
+    masker.maskText('[[VMNXD]] 与 [[VMNXD 1606987772]]'),
+    `[[${masker.maskName('VMNXD')}]] 与 [[${masker.maskName('VMNXD 1606987772')}]]`,
+  );
 });

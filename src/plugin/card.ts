@@ -322,7 +322,10 @@ export function renderEntryLongImageHtml(
       `</div>`;
 
   const names = collectKnownNames(source, options.knownNames);
-  const rich = (text: string): string => chipify(escapeHtml(text), names);
+  // 正文里的人名按约定写成 llmwiki 双链（`[[昵称]]`）：脱敏据此精确查表，
+  // 渲染时把括号去掉，交给 chipify 统一包成 chip。
+  const rich = (text: string): string =>
+    chipify(escapeHtml(stripPersonLinks(text, names)), names);
   const paragraphs = (text: string): string =>
     text
       .split(/\n{2,}/u)
@@ -666,6 +669,16 @@ function collectKnownNames(view: PublicWikiView, extra: readonly string[] = []):
  * 输入必须是**已转义**的 HTML 片段；只用于我们自己生成的文本节点，
  * 绝不作用于属性或标签结构。
  */
+/** 只剥掉**人名**双链的括号（`[[昵称]]` → `昵称`）；概念双链 `[[数值膨胀]]` 原样保留。 */
+function stripPersonLinks(text: string, names: readonly string[]): string {
+  if (names.length === 0) return text;
+  const known = new Set(names);
+  return text.replace(/\[\[([^\[\]\n]{1,64})\]\]/gu, (whole, inner: string) => {
+    const name = inner.trim();
+    return known.has(name) ? name : whole;
+  });
+}
+
 const REGEXP_ESCAPE = /[.*+?^${}()|[\]\\]/g;
 
 function chipify(html: string, names: readonly string[]): string {
