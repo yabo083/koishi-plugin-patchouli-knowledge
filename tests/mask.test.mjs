@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FANTASY_NAME_POOL, createMasker, maskPublicView } from '../lib/wiki/mask.js';
+import { collectSessionNames } from '../lib/plugin/card-pipeline.js';
 
 function makeView(overrides = {}) {
   return {
@@ -173,18 +174,42 @@ test('MASK-07: 仅出现在参与名单、正文裸写的名字由 extraNames �
   assert.equal(masker.maskName('VMNXD 1606987772'), masker.maskName('VMNXD'));
 });
 
-test('MASK-08: 单字符 / 纯数字昵称不做裸替换，复合昵称底名归一', () => {
+test('MASK-08: 短名按词边界命中——独立 `7` 换掉，`1527` 里的 7 不动', () => {
   const masker = createMasker('guard-seed');
-  masker.reserveRealNames(['7', '123456', 'VMNXD 1606987772', '空庭流萤（B服天蓝色的海#9937）']);
+  masker.reserveRealNames(['7', '千聆', 'VMNXD 1606987772', '空庭流萤（B服天蓝色的海#9937）']);
 
-  // `7` 若进裸替换表会把正文所有数字 7 换成假名——必须跳过。
-  assert.equal(masker.maskText('第 7 回合，编号 7 号'), '第 7 回合，编号 7 号');
-  // 纯数字昵称交给号码通道：5~12 位仍会被伪号化。
-  assert.notEqual(masker.maskText('QQ 123456 上线'), 'QQ 123456 上线');
+  const masked = masker.maskText('7 与千聆进一步拆解，黑流n16才1527，编号 7 号');
+  const seven = masker.maskName('7');
+  assert.ok(masked.includes(`${seven} 与`), `独立的 7 必须换成假名：${masked}`);
+  assert.ok(masked.includes('黑流n16才1527'), '数字 1527 里的 7 不得被替换');
+  assert.ok(masked.includes(`编号 ${seven} 号`), '标点/空格分隔的 7 仍要替换');
+  // 中文名紧贴汉字（`与千聆进一步`）必须整串命中。
+  assert.ok(!masked.includes('千聆'), `中文名必须替换：${masked}`);
   // 复合昵称的裸写形态命中底名。
-  const masked = masker.maskText('VMNXD 直言难度过高');
-  assert.ok(!masked.includes('VMNXD'), 'VMNXD 底名必须命中');
+  assert.ok(!masker.maskText('VMNXD 直言难度过高').includes('VMNXD'), 'VMNXD 底名必须命中');
   // 括号附注剥掉后底名归一。
-  const masked2 = masker.maskText('空庭流萤 补充了数据');
-  assert.ok(!masked2.includes('空庭流萤'), '括号附注昵称的底名必须命中');
+  assert.ok(!masker.maskText('空庭流萤 补充了数据').includes('空庭流萤'), '括号附注昵称的底名必须命中');
+});
+
+test('MASK-09: 原始会话的 userName 补齐 participants 漏掉的人', () => {
+  const dump = JSON.stringify({
+    version: 1,
+    id: 'e1',
+    messages: [
+      { id: '1', userId: '1', userName: '7', content: 'a', timestamp: 0 },
+      { id: '2', userId: '2', userName: ' VMNXD 1606987772 ', content: 'b', timestamp: 0 },
+      { id: '3', userId: '1', userName: '7', content: 'c', timestamp: 0 },
+      { id: '4', userId: '3', content: 'd', timestamp: 0 },
+    ],
+  });
+  assert.deepEqual(collectSessionNames(dump), ['7', 'VMNXD 1606987772']);
+  assert.deepEqual(collectSessionNames(undefined), []);
+  assert.deepEqual(collectSessionNames('{ not json'), []);
+  assert.deepEqual(collectSessionNames('{"messages":"nope"}'), []);
+
+  // 只有 dump 里的名字（participants 完全没提）也必须被替换。
+  const view = makeView({ narrative: '7 与 VMNXD 讨论了牌池。', quotes: [] });
+  const masked = maskPublicView(view, createMasker('dump-seed'), collectSessionNames(dump));
+  assert.ok(!masked.narrative.includes('VMNXD'), 'VMNXD 必须被替换');
+  assert.ok(!/(^|[\s，。])7([\s，。]|$)/u.test(masked.narrative), `独立的 7 必须被替换：${masked.narrative}`);
 });

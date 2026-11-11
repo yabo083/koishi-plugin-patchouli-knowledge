@@ -150,6 +150,16 @@ const NAME_PARENS = /（[^）]*）|\([^)]*\)/gu;
 const NAME_SUFFIX = /[\s_#-]*\d+$/u;
 /** 伪号空间：`10` + 6 位十进制。 */
 const PSEUDO_SPACE = 1_000_000;
+/**
+ * 纯 ASCII 昵称（`7` / `Vader` / `fufuu`）按词边界命中；中文名走整串替换。
+ * 判据只看字符集，不看长度——`1527` 里的 `7` 与 `Vaderx` 里的 `Vader` 都靠边界挡住。
+ */
+const ASCII_NAME = /^[A-Za-z0-9_]{1,32}$/u;
+
+/** 正则元字符转义：昵称可以是 `念。` 这种带标点的形态。 */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
 
 /**
  * 归一昵称：`VMNXD 1606987772` → `VMNXD`、`空庭流萤（B服…#9937）` → `空庭流萤`。
@@ -287,25 +297,35 @@ export function createMasker(seed = ''): Masker {
   const reserveRealNames = (names: readonly string[]): void => {
     for (const name of names) {
       const trimmed = name.trim();
-      // 单字符昵称不做裸替换——`7` 会把正文所有数字 7 全换成假名；
-      // 纯数字昵称交给号码通道（STANDALONE_NUMBER）统一处理。
-      if (trimmed.length < 2 || /^\d+$/u.test(trimmed)) continue;
+      if (trimmed === '' || BLANK_NAME.test(trimmed)) continue;
       reservedNames.add(trimmed);
       // 复合昵称的底名也要能命中：`VMNXD 1606987772` 在正文常被裸写成 `VMNXD`。
       const base = canonicalNameKey(trimmed);
-      if (base !== trimmed && base.length >= 2) reservedNames.add(base);
+      if (base !== trimmed && base !== '') reservedNames.add(base);
     }
   };
   const orderedReserved = (): string[] => Array.from(reservedNames).sort((left, right) => right.length - left.length);
 
-  /** 裸昵称替换：`@` 提及已在 `replaceMentions` 处理，这里只处理正文里直接出现的名字。 */
+  /**
+   * 裸昵称替换：`@` 提及已在 `replaceMentions` 处理，这里只处理正文里直接出现的名字。
+   *
+   * 纯 ASCII 名（`7` / `Vader` / `VMNXD`）要按「词边界」命中：左边不能是字母数字，
+   * 否则 `1527` 里的 `7`、`Vaderx` 里的 `Vader` 会被误伤；右边放宽到 ASCII 之外即可，
+   * 因为中文常把名字直接接在动词前（`Vader指出`）。
+   * 中文名直接整串替换——中文没有词分隔符，`与千聆进一步` 这种紧贴汉字才是常态。
+   */
   const replaceReservedNames = (text: string): string => {
     const names = orderedReserved();
     if (names.length === 0) return text;
     let output = text;
     for (const name of names) {
       if (!output.includes(name)) continue;
-      output = output.split(name).join(maskName(name));
+      const alias = maskName(name);
+      if (!ASCII_NAME.test(name)) {
+        output = output.split(name).join(alias);
+        continue;
+      }
+      output = output.replace(new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, 'gu'), alias);
     }
     return output;
   };

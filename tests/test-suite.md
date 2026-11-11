@@ -244,6 +244,9 @@
 | **ENTROPY-05** | 稳态闲聊不触发 | 6 条/分、5~8 字互不重复、30 分钟：相位恒 `IDLE`、零交付零丢弃；`b_Q` 学到日常量级（≈44，非 0）并在后 10 分钟收敛（变化 <5）、始终 `< thetaMin` | 预热闸门 + Q 基线上行参照 |
 | **ENTROPY-06** | 活跃群可冷却 | 同一底噪后叠加 3 分钟密集争论（20 条 6 段轮换长文 / 9s）：进入 `BURSTING`；争论停止、底噪继续时在 `quiescenceSeconds×2.2 + 240s` 内完成一次 `partial:false` 结算（实测约 6.3 分钟），不得只靠 120 条软切片 | 闭式冷却 + 定时器推进 |
 | **MASK-06** | 伪号不撞后续真实号 | 先扫全视图号码再投影：引文里的 A 映射成 P、标题里写着真实 P 时，输出既不含 A 也不含 P，且重复调用稳定 | `reserveRealNumbers` + 整词替换 |
+| **MASK-07** | 名单外裸名 | 只被正文裸提、没进金句/观点矩阵的名字，`maskPublicView` 第三参 `extraNames` 必须覆盖；复合昵称与底名共享假名 | `extraNames` + `canonicalNameKey` |
+| **MASK-08** | 短名边界 | 独立 `7` 换成假名；`1527` 里的 `7` 不动；中文名紧贴汉字（`与千聆进一步`）仍整串命中 | ASCII 名走词边界，中文名走整串替换 |
+| **MASK-09** | 会话补名 | `raw/sessions/<id>.json` 的 `userName` 并入名单，补齐 `participants` 漏掉的人；脏 dump 返回空数组不抛 | `collectSessionNames` |
 | **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
 | **LONGIMAGE-07** | 看板娘底图内联为 SVG 位图 | 默认版式各有一层 `.mascot-bust` / `.mascot-reading`，位图是 `data:image/webp;base64` 内联（两处），无 `<script>`、无 `http(s)` 外链、无 `<path>` 描摹；`mascot:false` 时两层与内联位图全部消失 | `renderEntryLongImageHtml` 结构断言 |
 | **SCRIBE-04** | 熔断后宿主删档 | 熔断触发 `onManualSessionEnd('fuse')` → 宿主删除 jsonl 与水位元数据 → 目录清空 → 重启 `restored=[]` | 端到端 |

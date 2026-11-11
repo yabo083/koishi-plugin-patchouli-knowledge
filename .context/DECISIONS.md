@@ -159,17 +159,19 @@
   结论：两个小群召回完全不变（慢群真实样本 `maxQ=27.3 > 20`，正是要靠势能才能稳定捕获的那类），主活跃群突发数下降 42%，与 §4.3「调度频次降低 60%~75%」（模型侧门控再降一层后的合计口径）方向一致。`potential` 模式在真实流上不会退化成「常驻 BURSTING」——每轮都正常 `BURSTING→IDLE`，`Q` 回落判据（闭式）生效。
 - **实现期修正（冷却门限冷启动）**：§7.5.2 的 `Θ_cool = b_Q · coolingRatioThreshold` 在 `b_Q = 0` 时给出 `Θ_cool = 0`，而 Q 的指数衰减在浮点上永不精确归零（发言人能量只在 push 时剪枝），于是 `Q ≤ 0` 永不成立、`potentialCrossingAt` 返回 `null`、`rearm` 不排任何定时器 ⇒ 群**常驻 BURSTING**、只剩 120 条软切片（实测：6 条长文建仓后 tick 80 次仍是 BURSTING，零交付零丢弃）。定稿改为 `Θ_cool = coolingRatioThreshold × max(thetaMin / burstMultiplier, b_Q)`：`b_Q` 高于冷启动下限时退化为原式，冷启动时迟滞带仍成立（`20/2.5×1.1 = 8.8 < 20`）。状态机与遥测共用同一个导出函数 `potentialCoolThreshold`，无第二套口径。
 
-## ADR-017: 脱敏名单必须含 `record.participants`；单字符昵称只做结构化字段替换、不做正文裸替换
+## ADR-017: 脱敏名单取 participants ∪ raw 会话 userName；ASCII 名走词边界、中文名整串替换
 
-- **背景**：灰测转发发现词条长图里 `VMNXD` 裸奔——它只被综述正文提到，没进金句 / 观点矩阵，
-  而 `PublicWikiView` 契约不携带 `participants`，`reserveRealNames` 拿不到这份名单。
-  同时 `[[VMNXD 1606987772]]`（名字+QQ号）、`[[空庭流萤（B服…#9937）]]`（括号附注）这类
-  复合昵称，正文裸写时只出现底名；`[[7]]` 这类单字符昵称若做裸替换会把正文所有 `7` 换掉。
+- **背景**：灰测转发两次翻车。第一次 `VMNXD` 裸奔在综述——`PublicWikiView` 契约不携带 `participants`，
+  `reserveRealNames` 拿不到名单。补了 `extraNames` 后第二次仍有 `7` 裸奔，且 `千聆` 没换。
+  根因两条：① 单字符/纯数字昵称被守卫整条跳过；② 边界规则对中文名也生效，
+  `与千聆进一步` 左邻是汉字，边界判据直接失败，中文名一个都没换。
 - **决定**：
-  1. `maskPublicView(view, masker?, extraNames?)` 新增第三参，调用方（card-pipeline / 周报汇总）
-     必须喂 `record.participants`；
-  2. `canonicalNameKey` 把 `VMNXD 1606987772` → `VMNXD`、`空庭流萤（B服…）` → `空庭流萤`，
-     复合昵称与底名共享同一个假名；`reserveRealNames` 同时登记底名；
-  3. `reserveRealNames` 跳过 <2 字符与纯数字昵称——前者防误伤（`7`），后者交给号码通道。
-- **代价 / 已知残留**：单字符昵称（`7`）在**正文裸写**时仍会漏（结构化字段已换）。
-  这是不可两全的取舍：放行误伤 < 漏掉单字符昵称；出现率与识别度都极低，接受残留。
+  1. 真名清单 = `record.participants` ∪ `raw/sessions/<id>.json` 的全部 `userName` ∪ 视图结构化字段。
+     原始会话的 sender 是权威来源——`participants` 是模型归纳的，会漏人（本例 `7` 在 participants 里，但模型也可能整条不写）。
+  2. 替换策略按字符集分，不按长度分：
+     - **纯 ASCII 名**（`7` / `Vader` / `VMNXD`）走 `(?<![A-Za-z0-9_])NAME(?![A-Za-z0-9_])`：
+       左边挡 `1527` 里的 `7`、`Vaderx` 里的 `Vader`；右边只要求不是 ASCII，所以 `Vader指出` 这种中文紧贴仍命中。
+     - **含非 ASCII 的名**（`千聆`、`念。`）走整串替换：中文没有词分隔符，紧贴汉字才是常态。
+  3. `canonicalNameKey` 把 `VMNXD 1606987772` → `VMNXD`、`空庭流萤（B服…）` → `空庭流萤`，复合昵称与底名共享假名。
+- **已知代价**：`第7回合` 这类「数字紧贴非 ASCII 字符」的写法会被当成昵称替换（`7` 是真实昵称时无法区分）。
+  相比把真实昵称留在外发图片里，这个代价可以接受。

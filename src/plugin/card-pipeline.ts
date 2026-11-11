@@ -15,9 +15,38 @@ import { renderEntryLongImageJpeg } from './card';
 /** 出图需要的最小宿主面（`PatchouliKnowledgeSystem` 满足）。 */
 export interface CardPipelineHost {
   localStore: { getEntry: (id: string) => Promise<WikiEntryRecord | undefined> };
-  wikiEngine: { readEntry: (id: string) => Promise<string | undefined> };
+  wikiEngine: {
+    readEntry: (id: string) => Promise<string | undefined>;
+    readSessionDump?: (id: string) => Promise<string | undefined>;
+  };
   media: Pick<MediaPool, 'take'>;
   cardSequence: Pick<CardSequence, 'allocate'>;
+}
+
+/**
+ * 从 `raw/sessions/<id>.json` 里取全部发言人昵称。
+ *
+ * `record.participants` 是模型归纳出来的名单，会漏人；原始会话的 `userName`
+ * 才是权威来源（每条消息都带）。解析失败一律返回空数组——出图不能因此失败。
+ */
+export function collectSessionNames(dump: string | undefined): string[] {
+  if (dump === undefined || dump.trim() === '') return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(dump);
+  } catch {
+    return [];
+  }
+  const messages = (parsed as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+  const names = new Set<string>();
+  for (const message of messages) {
+    const raw = (message as { userName?: unknown } | null)?.userName;
+    if (typeof raw !== 'string') continue;
+    const name = raw.trim();
+    if (name !== '') names.add(name);
+  }
+  return [...names];
 }
 
 /** 出图结果：要么是图片，要么是可判定的失败原因（调用方各自映射到 HTTP / 日志）。 */
@@ -45,9 +74,12 @@ export async function renderEntryCard(
   if (record === undefined) return { kind: 'not-found' };
 
   const markdown = (await host.wikiEngine.readEntry(trimmed)) ?? '';
-  // record.participants 必须喂进 masker：PublicWikiView 契约不携带参与者，
-  // 只被正文裸提（不进金句 / 观点矩阵）的群友会漏替换（MASK-06 回归）。
-  const masked = maskPublicView(toPublicView(record, markdown), options.masker, record.participants);
+  // 真名清单 = record.participants ∪ 原始会话里的全部 userName：
+  // PublicWikiView 契约不携带参与者，模型归纳的 participants 又会漏人（MASK-07/09 回归），
+  // 原始 dump 的 sender 是唯一权威来源。
+  const dump = await host.wikiEngine.readSessionDump?.(trimmed);
+  const extraNames = [...record.participants, ...collectSessionNames(dump)];
+  const masked = maskPublicView(toPublicView(record, markdown), options.masker, extraNames);
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),

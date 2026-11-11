@@ -82,7 +82,7 @@ import { registerWebUi, renderTacticalDockComponent } from '../web/api';
 import { attachTelemetry } from '../telemetry/inspector';
 import type { PatchouliInspector } from '../telemetry/inspector';
 import { CardSequence, cardSequencePath } from '../media/card-sequence';
-import { renderEntryCard } from './card-pipeline';
+import { collectSessionNames, renderEntryCard } from './card-pipeline';
 import { planEntryTargets } from './entry-delivery';
 import { MediaPool } from '../media/pool';
 import { JudgeClient } from '../judge/client';
@@ -1581,7 +1581,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
         if (record === undefined) return undefined;
         // 周报图外发前同样要过脱敏：标题 / 摘要可能裸写群友昵称。
         const view = toPublicView(record, await system.wikiEngine.readEntry(id));
-        return maskPublicView(view, undefined, record.participants);
+        const extraNames = [...record.participants, ...collectSessionNames(await system.wikiEngine.readSessionDump(id))];
+        return maskPublicView(view, undefined, extraNames);
       }),
     );
     const summaryViews = views.filter((view): view is NonNullable<typeof view> => view !== undefined);
