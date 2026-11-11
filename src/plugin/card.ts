@@ -254,6 +254,8 @@ export function renderEntryLongImageHtml(
     /**
      * 额外的「已知人名」（已是假名形态）：正文里裸写的名字要包成 chip。
      * 视图契约不携带参与者，只被正文提到的群友靠这一份外部名单才能拿到特殊渲染。
+     * 契约：必须与 `masked:false` 搭配，且假名须由脱敏该视图的**同一个 masker** 产生——
+     * 否则 `masked:true`（默认）会用新 masker 重洗全部别名，knownNames 静默失配。
      */
     knownNames?: readonly string[];
   } = {},
@@ -342,11 +344,17 @@ export function renderEntryLongImageHtml(
 
   const debates = (source.debate ?? [])
     .map((point) => {
-      const side = (label: string, list: readonly string[] | undefined, tone: 'pro' | 'con'): string => {
+      // 立场徽标：▲ 支持 / ▼ 质疑 的纯图标胶囊（规范对立对，QQ 压缩下实心
+      // 色块不糊）。胶囊比人名 chip 圆角更硬（4px vs 7px），区分「状态」与「实体」。
+      const STANCE_ICON: Record<'pro' | 'con', string> = {
+        pro: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 1.2 9.2 8.8H.8Z"/></svg>',
+        con: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 8.8.8 1.2h8.4Z"/></svg>',
+      };
+      const side = (list: readonly string[] | undefined, tone: 'pro' | 'con'): string => {
         const items = (list ?? []).filter((name) => name.trim() !== '');
         if (items.length === 0) return '';
         return (
-          `<div class="side"><span class="side-label ${tone}">${label}</span>` +
+          `<div class="side"><span class="side-label ${tone}">${STANCE_ICON[tone]}</span>` +
           `<span class="side-names">${items.map((name) => chip(name)).join('')}</span></div>`
         );
       };
@@ -355,8 +363,8 @@ export function renderEntryLongImageHtml(
       return (
         `<article class="view">` +
         `<h3>${rich(point.viewpoint)}</h3>` +
-        side('支持', point.proponents, 'pro') +
-        side('质疑', point.opponents, 'con') +
+        side(point.proponents, 'pro') +
+        side(point.opponents, 'con') +
         (args.length === 0
           ? ''
           : `<div class="arg-group"><span class="arg-label">论据</span><ul>${args.map((item) => `<li>${rich(item)}</li>`).join('')}</ul></div>`) +
@@ -475,11 +483,12 @@ body{
 .mascot image{display:block}
 .mascot-bust{top:-44px;right:-96px;width:516px;opacity:.63}
 .mascot-reading{bottom:-44px;left:-17px;width:562px;opacity:.56}
-.masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:300px;padding-bottom:20px;
+.masthead{display:flex;align-items:baseline;gap:12px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}
 .masthead .folio{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:9.5px;letter-spacing:.2em;
   color:rgba(233,236,244,.44);font-variant-numeric:tabular-nums}
+.masthead .folio::before{content:"//";letter-spacing:0;margin-right:9px;color:hsl(var(--pk-accent-h) 62% 70% / .5)}
 h1{max-width:57%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:.015em;color:#f4f6fc;
   text-wrap:balance;text-shadow:0 1px 2px rgba(4,6,14,.45)}
 .byline{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:18px}
@@ -507,9 +516,9 @@ h1{max-width:57%;font-size:28px;line-height:1.42;font-weight:700;letter-spacing:
 .sec h2{font-size:15.5px;font-weight:600;letter-spacing:.055em;line-height:1.2;color:rgba(240,243,252,.97)}
 .sec-line{flex:1;height:1px;margin-bottom:5px;
   background:linear-gradient(to right,hsl(var(--pk-accent-h) 62% 72% / .42),hsl(var(--pk-accent-h) 62% 72% / 0))}
-p{font-size:14.5px;line-height:2;color:rgba(226,231,242,.93);text-align:justify}
+p{font-size:14.5px;line-height:2;color:rgba(240,243,250,.96);text-align:justify}
 /* 中文排版：正文段落首行缩进两格；时间轴 / 术语 / 页脚这些带 class 的行不缩进。 */
-.sec p:not([class]),.view p:not([class]){text-indent:2em}
+.sec p:not([class]){text-indent:2em}
 p+p{margin-top:12px}
 .bullets{list-style:none;display:flex;flex-direction:column;gap:10px}
 .bullets li{position:relative;padding-left:18px;font-size:14px;line-height:1.88;color:rgba(226,231,242,.92)}
@@ -518,23 +527,38 @@ p+p{margin-top:12px}
 .bullets.split li::before{background:rgba(255,140,122,.75)}
 .view+.view{margin-top:24px;padding-top:20px;border-top:1px solid rgba(255,255,255,.07)}
 .view h3{font-size:16px;line-height:1.6;font-weight:700;color:#eef0f8}
-.side{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;margin-top:12px}
-.side-label{font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:9.5px;letter-spacing:.2em;
-  color:rgba(233,236,244,.55)}
-.side-label.pro{color:rgba(140,220,190,.9)}
-.side-label.con{color:rgba(255,150,135,.9)}
+/* 立场徽标：18px 纯图标胶囊，4px 硬圆角（比人名 chip 的 7px 更硬，区分「状态」与「实体」）。
+   墨绿 ▲=支持，暗赤 ▼=质疑；语义色固定，不随 accent / nameHue 漂移。 */
+.side{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px}
+.side-label{display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 6px;
+  border-radius:4px;white-space:nowrap}
+.side-label svg{width:9px;height:9px;fill:currentColor;flex:none}
+.side-label.pro{color:#7ee8b7;background:rgba(46,125,90,.22);border:1px solid rgba(126,232,183,.35)}
+.side-label.con{color:#ff9b8e;background:rgba(180,60,50,.2);border:1px solid rgba(255,155,142,.32)}
 .side-names{display:flex;flex-wrap:wrap;gap:4px 2px}
-.arg-group{margin-top:14px;padding:12px 14px;border-radius:12px;
-  background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.07)}
-.arg-group.counter{background:rgba(255,140,122,.05);border-color:rgba(255,140,122,.12)}
-.arg-label{display:block;font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:9px;
-  letter-spacing:.2em;color:rgba(233,236,244,.5);margin-bottom:7px}
-.arg-group ul{list-style:none;display:flex;flex-direction:column;gap:7px}
-.arg-group li{font-size:13.5px;line-height:1.82;color:rgba(228,232,243,.93)}
-.tl{list-style:none;padding-left:0}
-.tl-item{display:grid;grid-template-columns:88px 1fr;gap:0 20px;padding:13px 0;
+/* 论据/反驳：盒中盒拆为左侧 2px 竖向参考线（学术引言式，与「分节用发丝线」原则一致）；
+   边线与小标签复用立场徽章的固定绿/红（#7ee8b7 / #ff9b8e 同系），不随
+   --pk-accent-h 或 nameHue 变化——立场色是全卡唯一「不可漂移」的语义色。 */
+.arg-group{margin-top:12px;padding:3px 0 3px 13px;border-left:2px solid rgba(126,232,183,.55)}
+.arg-group.counter{border-left-color:rgba(255,155,142,.6)}
+/* 论据/反驳小标签：11px/600 半粗，反驳侧偏红呼应左侧边线色。 */
+.arg-label{display:block;font-size:11px;font-weight:600;letter-spacing:.06em;
+  color:rgba(126,232,183,.9);margin-bottom:6px}
+.arg-group.counter .arg-label{color:rgba(255,155,142,.9)}
+.arg-group ul{list-style:none;display:flex;flex-direction:column;gap:6px}
+.arg-group li{font-size:13.5px;line-height:1.8;color:rgba(235,239,249,.95)}
+/* 时间轴：日期列与正文之间加一条竖向淡出轴线 + 每节点 5px 冷蓝光点，
+   由「两列表格」变为「编年档案轴线」。 */
+.tl{list-style:none;position:relative;padding-left:0}
+.tl::before{content:"";position:absolute;left:97px;top:9px;bottom:10px;width:1px;
+  background:linear-gradient(to bottom,rgba(255,255,255,.13),rgba(255,255,255,.13) 82%,rgba(255,255,255,0))}
+.tl-item{position:relative;display:grid;grid-template-columns:88px 1fr;gap:0 20px;padding:13px 0;
   border-top:1px solid rgba(255,255,255,.06)}
+.tl-item::after{content:"";position:absolute;left:95px;top:17px;width:5px;height:5px;border-radius:50%;
+  background:hsl(var(--pk-accent-h) 70% 72% / .95);
+  box-shadow:0 0 5px hsl(var(--pk-accent-h) 78% 68% / .55)}
 .tl-item:first-child{border-top:0;padding-top:0}
+.tl-item:first-child::after{top:4px}
 .tl-date{grid-row:1 / span 3;font-family:ui-monospace,"SF Mono","Cascadia Mono",monospace;font-size:10px;
   letter-spacing:.06em;color:hsl(var(--pk-accent-h) 62% 72% / .92);padding-top:4px;font-variant-numeric:tabular-nums}
 .tl-title{font-size:14px;line-height:1.7;font-weight:600;color:rgba(240,242,250,.95)}
@@ -558,8 +582,11 @@ p+p{margin-top:12px}
   color:rgba(233,236,244,.4)}
 .foot .said{font-size:11.5px;letter-spacing:.02em;line-height:1.9;text-align:center;
   color:rgba(226,232,244,.62);font-weight:400;max-width:30em}
+/* 假名 chip：inline + 零 margin + 小内边距。inline-block 会被 justify
+   当成不可分原子再摊一点间隙，margin 和 .38em 内边距叠加后两侧各约 7px，
+   相当于半个中文字宽的「漏风」感。 */
 .nm{
-  display:inline-block;margin:0 .08em;padding:1px .38em;border-radius:7px;
+  display:inline;margin:0;padding:1px .3em;border-radius:7px;
   font-size:.9em;font-weight:600;line-height:1.55;white-space:nowrap;
   background:var(--nm-bg);color:var(--nm-fg);
   border:1px solid var(--nm-bd);
@@ -609,9 +636,9 @@ function nameHue(name: string): number {
 function chip(name: string): string {
   const hue = nameHue(name);
   const style =
-    `--nm-bg:hsl(${hue} 72% 62% / .17);` +
-    `--nm-bd:hsl(${hue} 80% 70% / .34);` +
-    `--nm-fg:hsl(${hue} 88% 87%)`;
+    `--nm-bg:hsl(${hue} 40% 52% / .15);` +
+    `--nm-bd:hsl(${hue} 50% 64% / .24);` +
+    `--nm-fg:hsl(${hue} 45% 88%)`;
   return `<span class="nm" style="${style}">${escapeHtml(name)}</span>`;
 }
 
@@ -639,13 +666,26 @@ function collectKnownNames(view: PublicWikiView, extra: readonly string[] = []):
  * 输入必须是**已转义**的 HTML 片段；只用于我们自己生成的文本节点，
  * 绝不作用于属性或标签结构。
  */
+const REGEXP_ESCAPE = /[.*+?^${}()|[\]\\]/g;
+
 function chipify(html: string, names: readonly string[]): string {
+  // 限制：替换发生在整个 HTML 流上，纯 ASCII 短名（`amp`、`228`）理论可命中
+  // 实体或 style 属性值；线上假名池为 ≥2 字符纯汉字，触发面为零。需要放宽
+  // 名单时先按 `<[^>]*>` / `&[^;]+;` 切 token 只在文本节点上替换。
   if (names.length === 0 || html === '') return html;
   let output = html;
   for (const name of names) {
     const escaped = escapeHtml(name);
     if (!output.includes(escaped)) continue;
-    output = output.split(escaped).join(chip(name));
+    // LLM 原文常在人名两侧打字面空格（"A 与 B"）；chip 化时必须一并吃掉，
+    // 否则 text-align:justify 会把这些空格拉伸成一个字宽的缺口。
+    // 左右邻居是 ASCII 字母数字时补 &#8202;（发丝空格，不参与 justify 拉伸），
+    // 避免 chip 与英文单词黏连。
+    const pattern = new RegExp(`[ \\t]*${escaped.replace(REGEXP_ESCAPE, '\\$&')}[ \\t]*`, 'g');
+    output = output.replace(pattern, (match, offset: number, whole: string) => {
+      const pad = (c: string | undefined): string => (c !== undefined && /[A-Za-z0-9_]/.test(c) ? '&#8202;' : '');
+      return pad(whole[offset - 1]) + chip(name) + pad(whole[offset + match.length]);
+    });
   }
   return output;
 }

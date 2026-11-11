@@ -1,6 +1,11 @@
 # 开发状态记录 (STATE.md)
 
 - **当前阶段**：Phase 4 / 7 / 8 与 dispatcher 技术债落地（2026-11-10，roadmap 全量 Planned → Done）
+- **0.8.21~0.8.24 卡片版式与脱敏增量（2026-11-11）**：
+  - 0.8.21（MASK-07/08/09）：真名名单改 `participants ∪ raw/sessions userName`（权威来源，补齐模型归纳漏掉的人）；ASCII 昵称按词边界命中（`1527` 的 `7` 不动），中文昵称整串替换（`与千聆进一步` 这类紧贴汉字的常态必须命中）；单字符守卫防误伤。
+  - 0.8.22：综述正文里只被提到、没进金句/观点矩阵的假名也能包 chip——`renderEntryLongImageHtml` 新增 `knownNames`（假名形态），pipeline 用 `extraNames.map(maskName)` 透传；LONGIMAGE-08 锁定。
+  - 0.8.23：章节头重做（左侧 3px 竖强调条 + 20px 等宽馆藏分类号 58% 透明度 + 15.5px/600 章节名 + 向右淡出引导线）；`.sec p:not([class])` 首行缩进 2em；看板娘参数换成用户调定值（bust top -44/w516/op .63，focus 449,326,hem .43；reading bottom -44/w562/op .56，focus 76,452,blur 23,hem .75）。
+  - 0.8.24（本轮）：`chipify` 吃掉人名两侧字面空格（修 justify 拉伸缺口，ASCII 邻居补 `&#8202;`）；`.nm` 改 `display:inline` + `padding:1px .3em` 零 margin；支持/质疑改纯图标胶囊（▲绿 `#7ee8b7` / ▼红 `#ff9b8e`，立场色是全卡唯一不随 `--pk-accent-h`/`nameHue` 漂移的语义色）；论据/反驳拆盒中盒改左侧 2px 竖线引文（绿/红与徽标同系）；时间轴加竖向淡出轴线 + 每节点 5px 光点；chip 配色莫兰迪化（40% 饱和防荧光药丸）；眉题改 `#序号 // PATCHOULI KNOWLEDGE` 左对齐书脊式；正文色 `rgba(240,243,250,.96)` + 首节抬层（看板娘高光区可读性）。
 - **0.8.20 初始化来源限制（2026-11-10）**：首次初始化只接受 loopback / 私网来源——对端地址与 `x-forwarded-for` 最左跳都必须判为私网（IPv4 10/172.16-31/192.168/169.254、IPv6 ::1/fc00::/7/fe80::/10、`::ffff:` 映射），否则 **423** 并提示改在配置里填 `security.apiToken`；`AUTH-16/17` 覆盖，部署产物实测 publicPeer/viaTunnel 均 blocked、local ok。
 - **0.8.19 首次初始化与公开可用性（2026-11-10）**：`security.apiToken` 留空且无落盘密钥时，`/session` 报 `bootstrapRequired`，面板弹「首次初始化」——可留空由服务端生成 32B 随机串或自定义（≥16 字符），密钥只显示一次并写入 `<wikiDir>/.patchouli/api-token.txt`（POSIX 0600），随后自动登录；已初始化后 `/bootstrap` 恒 409。启动日志给出引导提示；`AUTH-11..15` 覆盖生成/弱口令/409/重启恢复/`bootstrapRequired`。
 - **0.8.17 令牌体系与前端门禁（2026-11-10）**：①服务端改为**会话制**——`apiToken` 只留服务端，`POST /login` 换 32 字节会话票据（12h、过半滑动续期、上限 64、登出/重启即失效），新增 `GET /session`、`POST /logout`，守卫失败语义由 403 改为 **401**；②前端 `src/web/auth-bootstrap.ts` 页面与 Console 浮窗共用：**打开即弹模态**（无未过期票据时不发业务请求），输入后换会话存 localStorage，401 自动重弹；浏览器不再保存长期令牌；③`AUTH-01..10` 覆盖签发/续期/过期/吊销/上限/守卫。

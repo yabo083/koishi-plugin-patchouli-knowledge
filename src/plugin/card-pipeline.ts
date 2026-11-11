@@ -65,7 +65,7 @@ export async function renderEntryCard(
   ctx: unknown,
   host: CardPipelineHost,
   id: string,
-  options: { masked?: boolean; masker?: Masker } = {},
+  options: { masker?: Masker } = {},
 ): Promise<EntryCardResult> {
   const trimmed = id.trim();
   if (trimmed.length === 0) return { kind: 'empty-id' };

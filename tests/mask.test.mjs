@@ -213,3 +213,10 @@ test('MASK-09: 原始会话的 userName 补齐 participants 漏掉的人', () =>
   assert.ok(!masked.narrative.includes('VMNXD'), 'VMNXD 必须被替换');
   assert.ok(!/(^|[\s，。])7([\s，。]|$)/u.test(masked.narrative), `独立的 7 必须被替换：${masked.narrative}`);
 });
+
+test('MASK-10: 单字非 ASCII 名不登记（防把正文所有该汉字替换掉）', () => {
+  const view = makeView({ narrative: '深夜的牌池讨论。', quotes: [] });
+  // `夜` 是单字中文名：若进 reservedNames，正文的「夜」会被整片替换。
+  const masked = maskPublicView(view, createMasker('single-char'), ['夜', '千聆']);
+  assert.equal(masked.narrative, '深夜的牌池讨论。', '单字中文名不得污染正文');
+});

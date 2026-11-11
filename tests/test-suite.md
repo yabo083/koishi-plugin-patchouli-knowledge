@@ -228,7 +228,7 @@
 | **MASK-03** | 视图脱敏一致性 | `participants` / `quotes.speaker` / `proponents` / `opponents` 全部脱敏且同一人前后一致 | `maskPublicView` |
 | **MASK-04** | 提及与号码 | `@昵称` 与 5~12 位号码（含群号）被替换；伪号 ≠ 任何真实号；同号同伪号 | 先登记后替换 |
 | **MASK-05** | 不改入参 | 深比较原对象不变；短名 / 空串 / 无提及不崩 | 纯函数投影 |
-| **LONGIMAGE-01** | 长图结构 | 页眉左侧 `#自然数序号`（缺省退回词条 id）、右侧品牌名；无一言时不渲染页脚、有一言时以一言收尾且不再有品牌/id；含标题与词条 id；`<script` 计数 0；外链计数 0（仅允许内联 SVG 命名空间）；五要素（立场/支持/质疑/论据/反驳）以「争点块」呈现；人名由 `.nm` chip 包裹且带 `--nm-bg` 色相变量；宽度 720 | 自包含 + 设计契约 |
+| **LONGIMAGE-01** | 长图结构 | 页眉左侧 `#自然数序号 // PATCHOULI KNOWLEDGE` 书脊式眉题（缺省退回词条 id）；无一言时不渲染页脚、有一言时以一言收尾且不再有品牌/id；含标题与词条 id；`<script` 计数 0；外链计数 0（仅允许内联 SVG 命名空间）；五要素（立场标题/▲▼立场图标胶囊/论据/反驳，支持质疑已图标化）以「争点块」呈现；人名由 `.nm` chip 包裹且带 `--nm-bg` 色相变量；宽度 720 | 自包含 + 设计契约 |
 | **LONGIMAGE-02** | 默认脱敏 | 含真实昵称与 QQ 号的视图出图后，HTML 中不出现原昵称与原号码，同一人别名一致 | `masked` 默认 true |
 | **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
 | **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |
@@ -247,6 +247,7 @@
 | **MASK-07** | 名单外裸名 | 只被正文裸提、没进金句/观点矩阵的名字，`maskPublicView` 第三参 `extraNames` 必须覆盖；复合昵称与底名共享假名 | `extraNames` + `canonicalNameKey` |
 | **MASK-08** | 短名边界 | 独立 `7` 换成假名；`1527` 里的 `7` 不动；中文名紧贴汉字（`与千聆进一步`）仍整串命中 | ASCII 名走词边界，中文名走整串替换 |
 | **MASK-09** | 会话补名 | `raw/sessions/<id>.json` 的 `userName` 并入名单，补齐 `participants` 漏掉的人；脏 dump 返回空数组不抛 | `collectSessionNames` |
+| **MASK-10** | 单字非 ASCII 名守卫 | `夜` 这类单字中文名不登记，正文所有该汉字不被替换 | P1 回归：单字是高频频字 |
 | **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
 | **LONGIMAGE-07** | 看板娘底图内联为 SVG 位图 | 默认版式各有一层 `.mascot-bust` / `.mascot-reading`，位图是 `data:image/webp;base64` 内联（两处），无 `<script>`、无 `http(s)` 外链、无 `<path>` 描摹；`mascot:false` 时两层与内联位图全部消失 | `renderEntryLongImageHtml` 结构断言 |
 | **LONGIMAGE-08** | 正文假名同样包 chip | 视图不携带参与者时，只被综述提到的假名靠 `knownNames` 透传才有 `.nm` 特殊渲染；不喂名单则退化为纯文本 | `renderEntryLongImageHtml` + `collectKnownNames` 外部名单 |

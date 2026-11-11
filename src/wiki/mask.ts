@@ -297,7 +297,10 @@ export function createMasker(seed = ''): Masker {
   const reserveRealNames = (names: readonly string[]): void => {
     for (const name of names) {
       const trimmed = name.trim();
-      if (trimmed === '' || BLANK_NAME.test(trimmed)) continue;
+      if (BLANK_NAME.test(trimmed)) continue;
+      // 单字符非 ASCII 名（如「夜」）会把正文里所有该汉字替换成假名——
+      // 单字是高频频字，必须挡在名单外。单字符 ASCII 名（`7`）走词边界命中，保留。
+      if (trimmed.length < 2 && !ASCII_NAME.test(trimmed)) continue;
       reservedNames.add(trimmed);
       // 复合昵称的底名也要能命中：`VMNXD 1606987772` 在正文常被裸写成 `VMNXD`。
       const base = canonicalNameKey(trimmed);

@@ -79,8 +79,12 @@ test('LONGIMAGE-01: 长图 HTML 自包含，含标题、矩阵与词条 id，零
   // 五要素（立场 / 支持 / 质疑 / 论据 / 反驳）在窄宽下改为「争点块」而非五列表格。
   assert.ok(html.includes('class="view"'), '争点必须以独立区块呈现');
   assert.ok(html.includes('是否收录'), '争点立场必须出现');
-  for (const label of ['支持', '质疑', '论据', '反驳']) {
-    assert.ok(html.includes(`>${label}<`), `争点五要素缺 ${label}`);
+  // 支持/质疑现在是纯图标胶囊（▲/▼），用 class 断言而非文字断言
+  assert.ok(html.includes('side-label pro'), '支持侧必须有立场徽标');
+  assert.ok(html.includes('side-label con'), '质疑侧必须有立场徽标');
+  assert.ok(html.includes('arg-group counter'), '反驳论据必须以 counter 分组呈现（绿/红边线语义挂钩）');
+  for (const label of ['论据', '反驳']) {
+    assert.ok(html.includes(`>${label}<`), `争点要素缺 ${label}`);
   }
   assert.ok(html.includes('已确证'), '状态徽章走既有映射');
   assert.ok(html.includes('class="nm"'), '人名必须由 chip 组件包裹');
@@ -174,8 +178,10 @@ test('LONGIMAGE-07: 看板娘底图内联为 SVG 位图，可整层关闭且不�
   assert.equal((html.match(/<feGaussianBlur/gu) ?? []).length, 2, '光晕层靠高斯模糊做边缘虚化');
   assert.equal(html.includes('<script'), false, '长图永不带脚本');
   assert.equal(/https?:\/\//u.test(html), false, '长图永不带外链（数据 URI 不算）');
-  // SVG 只做容器，不是描摹路径：不应出现 path 图层。
-  assert.equal(/<path[\s>]/u.test(html), false, '看板娘不得用路径描摹替代位图');
+  // SVG 只做容器，不是描摹路径：mascot 图层内不得出现 path（立场徽标图标用 <path> 是合法的）。
+  const mascotStart = html.indexOf('class="mascots"');
+  const mascotEnd = html.indexOf('</div>', mascotStart);
+  assert.equal(/<path[\s>]/u.test(html.slice(mascotStart, mascotEnd)), false, '看板娘不得用路径描摹替代位图');
 
   const off = renderEntryLongImageHtml(makeView(), { mascot: false });
   assert.equal(off.includes('<svg class="mascot'), false, 'mascot:false 必须整层关闭（CSS 规则仍在，但不再有图层）');
