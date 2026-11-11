@@ -287,15 +287,15 @@ export function renderEntryLongImageHtml(
     `<mask id="m-halo-${key}" maskUnits="userSpaceOnUse" x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}">` +
     `<rect x="${-w}" y="${-h}" width="${w * 3}" height="${h * 3}" fill="url(#halo-${key})"/></mask>` +
     `<radialGradient id="core-${key}" gradientUnits="userSpaceOnUse" cx="${focus.cx}" cy="${focus.cy}" r="${focus.r}">` +
-    `<stop offset=".28" stop-color="#fff"/>` +
-    `<stop offset=".6" stop-color="#fff" stop-opacity=".8"/>` +
-    `<stop offset=".86" stop-color="#fff" stop-opacity=".28"/>` +
+    `<stop offset=".22" stop-color="#fff"/>` +
+    `<stop offset=".54" stop-color="#fff" stop-opacity=".72"/>` +
+    `<stop offset=".82" stop-color="#fff" stop-opacity=".2"/>` +
     `<stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
     `<mask id="m-core-${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
     `<rect width="${w}" height="${h}" fill="url(#core-${key})"/></mask>` +
-    `<linearGradient id="hem-${key}" gradientUnits="userSpaceOnUse" x1="0" y1="${h}" x2="0" y2="${Math.round(h * 0.42)}">` +
+    `<linearGradient id="hem-${key}" gradientUnits="userSpaceOnUse" x1="0" y1="${h}" x2="0" y2="${Math.round(h * 0.5)}">` +
     `<stop offset="0" stop-color="#fff" stop-opacity="0"/>` +
-    `<stop offset=".18" stop-color="#fff" stop-opacity=".5"/>` +
+    `<stop offset=".2" stop-color="#fff" stop-opacity=".45"/>` +
     `<stop offset=".48" stop-color="#fff" stop-opacity="1"/></linearGradient>` +
     `<mask id="m-hem-${key}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">` +
     `<rect width="${w}" height="${h}" fill="url(#hem-${key})"/></mask>` +
@@ -308,8 +308,8 @@ export function renderEntryLongImageHtml(
   const mascotMarkup = options.mascot === false
     ? ''
     : `<div class="mascots" aria-hidden="true">` +
-      mascotLayer('bust', MASCOT_BUST, 680, 453, { cx: 390, cy: 190, r: 370 }, 13) +
-      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 300, cy: 340, r: 350 }, 12) +
+      mascotLayer('bust', MASCOT_BUST, 680, 453, { cx: 408, cy: 196, r: 292 }, 14) +
+      mascotLayer('reading', MASCOT_READING, 620, 669, { cx: 300, cy: 352, r: 268 }, 13) +
       `</div>`;
 
   const names = collectKnownNames(source);
@@ -468,8 +468,8 @@ body{
   background:linear-gradient(to top,rgba(8,11,20,.5),rgba(8,11,20,0))}
 .mascot{position:absolute;display:block;height:auto}
 .mascot image{display:block}
-.mascot-bust{top:-24px;right:-56px;width:436px;opacity:.97}
-.mascot-reading{bottom:-96px;left:-56px;width:358px;opacity:.72}
+.mascot-bust{top:-58px;right:-66px;width:430px;opacity:.97}
+.mascot-reading{bottom:-118px;left:-74px;width:344px;opacity:.7}
 .masthead{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding-right:300px;padding-bottom:20px;
   text-shadow:0 1px 2px rgba(4,6,14,.5)}
 .masthead .mark{font-size:12px;font-weight:600;letter-spacing:.12em;color:rgba(236,240,248,.82)}
