@@ -315,6 +315,11 @@ const OPTION_RULES: Record<NumericTriggerOptionKey, OptionRule> = {
   // 里再做正数兜底更早、更明确：参数域本身就不该允许「永不冷却」。
   thetaMin: { min: 1e-3, max: 1e6 },
   rhoMin: { min: 0, max: 1e6 },
+  // 三个可选增强：密度基线倍率（0 = 不启用 ρ 自适应）、峰值冷却分数（0 = 纯基线口径）、
+  // 调度质量门倍数（0 = 关闭）。均允许 0 作为「关闭」语义，上限只做写错兜底。
+  densityMultiplier: { min: 0, max: 100 },
+  peakCoolFraction: { min: 0, max: 1 },
+  dispatchMargin: { min: 0, max: 10 },
 };
 
 const OPTION_KEYS = Object.keys(OPTION_RULES) as NumericTriggerOptionKey[];

@@ -239,6 +239,30 @@ export interface TriggerOptions {
    * 频率判据时那样是「让子」，结论会系统性地低估势能引擎。
    */
   potentialAutoTuning?: boolean;
+  /**
+   * 信息密度基线倍率（默认 1.0）。
+   *
+   * ρ 的生效下限 `ρ_eff = max(rhoMin, densityMultiplier × b_ρ)`：`b_ρ` 是逐群 EWMA 学习的
+   * 密度基线。ADR-021 已证 ρ 不是跨群分离轴，该字段只让下限随群量级自适应，
+   * 不承担「区分高低价值」的职责。
+   */
+  densityMultiplier?: number;
+  /**
+   * 峰值比例冷却分数（默认 0.5，`0` 表示退回纯基线口径）。
+   *
+   * `Θ_cool` 在基线口径之上再叠加 `sessionPeakQuality × peakCoolFraction`：
+   * 峰值高的讨论允许多烧一会再结算，峰值低的快速冷却。实现必须保证叠加后
+   * `Θ_cool < Θ_burst`，迟滞带恒成立。
+   */
+  peakCoolFraction?: number;
+  /**
+   * 调度质量门倍数（默认 0 = 关闭）。
+   *
+   * 结算交付的会话若 `potentialPeak.quality < burstThreshold × dispatchMargin` 直接跳过
+   * 云端调度（`dispatchMargin=1.3` ≈ 过阈 30% 以内不烧一次 LLM）。仅对携带
+   * `potentialPeak` 的完整结算（非 partial）生效；不触发即不产生 dispatch 记录。
+   */
+  dispatchMargin?: number;
 }
 
 export interface DiscussionSession {
@@ -257,6 +281,13 @@ export interface DiscussionSession {
    * 的自激抬升；`false`/缺省 = 正常平息结算（`finalize`）交付的完整一轮讨论。
    */
   partial?: boolean;
+  /**
+   * 本轮讨论期间的势能峰值观测（potential / shadow 模式下填充）。
+   *
+   * `quality` / `density` 是该轮的最高值，`burstThreshold` 是峰值时刻的突发门限；
+   * 供调度质量门（`dispatchMargin`）与遥测对照使用，rate 模式为 undefined。
+   */
+  potentialPeak?: { quality: number; density: number; burstThreshold: number };
 }
 
 export interface WikiDebatePoint {
