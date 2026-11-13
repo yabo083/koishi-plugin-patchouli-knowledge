@@ -68,23 +68,145 @@
 
 ---
 
-## 2. 核心特性
+## 2. 篝火模型：一句话理解势能引擎
 
-### 2.1 迟智特性 (Post-hoc Deliberation)
+> 一句话：**每条消息是一根柴。引擎不读心，只看着这堆火烧得多旺、柴有多干，等火自己冷到线以下才动手。**
+>
+> 本节只用于建立直觉，不替代判据定义（`src/trigger/README.md` §4.7）：比喻之后括号里一律是真实符号与参数名，可对照 §4.1 的配置样例。它对应势能判据（`triggerMode = 'potential'`；`shadow` 模式下仍由频率判据裁决，势能只写进指标快照作对照）。
+
+### 2.1 一根柴：消息的信息量 $I(m)$
+
+柴分干湿。一条消息的「干度」只看两件事：**里面有多少没见过的字词搭配（二元组），以及它有多长**。
+
+$$
+I(m) = \ln\bigl(1+|G|\bigr)\cdot\frac{|G\setminus G_{\text{recent}}|}{|G|+1}\cdot\min\Bigl(1,\frac{|G|}{L-1}\Bigr)
+$$
+
+- $G$：本条消息去重后的二元组集合；$L$ 是归一化后的记号数（URL 折叠成 `url:<host>`、代码行折叠成 `code:<hash>`）；
+- $G_{\text{recent}}$：最近 `recentK = 20` 条消息的二元组并集——**同样的搭配第二次出现就不再算「新」**；
+- 实质字符不足 `minChars = 4`（纯表情、单字回复、标点刷屏）或 $L \le 1$ 时，$I(m) = 0$。
+
+| 柴 | 为什么 | 结果 |
+| :--- | :--- | :--- |
+| **干柴**：新词多、术语密、长句解释 | 二元组大量落在 $G_{\text{recent}}$ 之外 | $I(m)$ 高，火苗明显抬升 |
+| **湿柴**：复读、灌水、刷屏 | 二元组几乎都在最近 20 条里出现过 | $I(m) \approx 0$，添了等于没添 |
+
+### 2.2 一堆火：能量 $E$、参与度 $S_{\text{turn}}$ 与火势 $Q$
+
+消息的信息量汇进一个**漏桶**：每条消息按 $I(m)$ 记到自己的发言人名下，总势能 $E=\sum_u E_u$。
+火苗不添柴就会熄，而且是指数衰减，时间常数 $\tau = 240\,\text{s}$：
+
+$$
+E(t) = E(t_0)\cdot 2^{-\frac{t-t_0}{\tau}}
+\qquad\Longrightarrow\qquad \text{每 240 秒（4 分钟）火势减半}
+$$
+
+只看 $E$ 会被一个人烧穿：单人连续输出同样能把能量堆得很高。于是再乘一个**参与度**
+$S_{\text{turn}}\in[0,1]$——各发言人能量份额 $p_u = E_u/E$ 的归一化熵 $H = -\sum_u p_u\ln p_u$：
+
+$$
+Q = E\cdot S_{\text{turn}},
+\qquad
+S_{\text{turn}} = \min\Bigl(1,\ \frac{H}{\ln 2}\Bigr)
+$$
+
+- 一个人自说自话：$H=0 \Rightarrow S_{\text{turn}}=0 \Rightarrow Q=0$，烧得再旺也不算讨论；
+- 两个人势均力敌地你来我往：$S_{\text{turn}}\approx 1$，火势几乎不打折。
+
+$Q$ 就是引擎眼里的**火势**，单位 nat、没有上界；它以 `quality` 字段出现在 `CadenceMetrics.potential` 快照里（`shadow` 模式的对照数据即来源于此）。
+
+### 2.3 火势的成色：信息密度 $\rho$
+
+只看火势大，会奖励「量大管饱的湿柴」。第二个指标是**平均每根柴还剩多少信息量**：
+
+$$
+\rho = \frac{E}{N}
+$$
+
+$N$ 是按同一衰减核维护的消息计数，因此 $\rho$ 与 $E$ 同步衰减，单位 nat/条。$\rho$ 高说明这堆火是靠干货烧起来的；$\rho$ 低则说明火苗看着旺、柴却是潮的——那是复读与灌水堆出来的高度。
+
+### 2.4 两条线：点燃线 $\Theta_{\text{burst}}$ 与冷却线 $\Theta_{\text{cool}}$
+
+引擎只画两条水平线，火势穿过它们才算数：
+
+$$
+\Theta_{\text{burst}} = \max\bigl(\theta_{\min},\ b_Q\cdot\text{burstMultiplier}\bigr),
+\qquad
+\Theta_{\text{cool}} = \text{coolingRatioThreshold}\cdot\max\Bigl(\frac{\theta_{\min}}{\text{burstMultiplier}},\ b_Q\Bigr)
+$$
+
+- $\theta_{\min}$（`thetaMin`，代码默认 20，线上标定 **28**）：再怎么安静的群，火势也要过这条绝对地板；
+- $b_Q$：逐群 EWMA 学出来的**势能基线**，与消息速率基线是两个完全独立的估计器；`burstMultiplier = 2.5` 是加在它上面的倍率；
+- `coolingRatioThreshold = 1.1`：冷却线贴着基线，比点燃线低一大截，两条线之间就是迟滞带。
+
+**点燃**要同时过两关：$Q > \Theta_{\text{burst}}$ **且** $\rho \ge \rho_{\min}$（`rhoMin = 1.2` nat/条）。只过火势、不过密度，说明这轮是虚旺——不点燃。
+
+```mermaid
+flowchart LR
+    M["一条消息"] -->|"干柴：I(m) 高"| E["火势 E<br/>τ = 240s 衰减"]
+    M -->|"湿柴：复读 / 灌水"| X["I(m) ≈ 0<br/>几乎不添柴"]
+    E --> Q["Q = E × S_turn"]
+    E --> R["ρ = E / N"]
+    Q -->|"Q > Θ_burst 且 ρ ≥ rhoMin"| B["点燃 → BURSTING<br/>静默录制，不发言"]
+    B -->|"火势跌到 Θ_cool 以下"| C["COOLING<br/>平息观察 300s"]
+    C -->|"消息数 ≥ minDiscussionMessages"| S["交给判定维萃取"]
+    C -->|"太少"| Z["丢弃，不产生词条"]
+```
+
+### 2.5 熄灭之后才动手：为什么叫「迟智」
+
+火势只会单调衰减，所以「哪一刻跌破冷却线」有闭式解，不必反复采样：
+
+$$
+t_{\text{cool}} = t_k + \tau\log_2\!\left(\frac{E(t_k)}{\Theta_{\text{cool}}/S_{\text{turn}}}\right)
+$$
+
+$t_k$、$E(t_k)$ 取最后一次入环的消息快照。跌破 $\Theta_{\text{cool}}$ 后进入 `COOLING`，还要熬满
+`quiescenceSeconds = 300` 秒的平息观察期（内容含代码 / 链接 / 提问 / 长文时按信号最多延长至 2.2 倍），
+并且这一轮的消息数达到 `minDiscussionMessages`（默认 12 条，AIMD 在 `[6, 16]` 内微调）才结算，
+否则整轮丢弃、什么都不产生。
+
+这就是「**迟智**」（Post-hoc Deliberate）：讨论没沉下来时它一句话都不说，等火真正熄到线以下，才把一整轮的柴灰扫起来交给模型判断值不值得沉淀。成本结构也由此决定——模型只在**熄火之后**被调用一次。
+
+### 2.6 把比喻映射回参数
+
+| 篝火 | 符号 | 参数 / 字段 | 当前值 |
+| :--- | :--- | :--- | :--- |
+| 一根柴的干度 | $I(m)$ | `messageInformation()`（`recentK` / `minChars`） | 20 条 / 4 字符 |
+| 火苗熄灭速度 | $\tau$ | `PotentialConstants.tauSeconds` | 240 s（半衰期） |
+| 火势 | $E$ | `PotentialSnapshot.energy` | 逐群累加 |
+| 参与度 | $S_{\text{turn}}$ | `PotentialSnapshot.interaction` | $[0,1]$ |
+| 有效讨论势能 | $Q$ | `PotentialSnapshot.quality` | ≥ 0，无上界 |
+| 柴的干湿 | $\rho$ | `PotentialSnapshot.density` | nat/条 |
+| 点燃线 | $\Theta_{\text{burst}}$ | `thetaMin` 与 $b_Q\cdot\text{burstMultiplier}$ 取大 | `28` / 2.5 倍 |
+| 密度闸门 | $\rho_{\min}$ | `rhoMin` | 1.2 nat/条 |
+| 冷却线 | $\Theta_{\text{cool}}$ | `coolingRatioThreshold` × max(θ_min / 2.5, $b_Q$) | 1.1 × max(11.2, $b_Q$) |
+| 平息观察期 | — | `quiescenceSeconds` | 300 s（最长 ×2.2） |
+| 结算下限 | — | `minDiscussionMessages` | 12 条（限幅 `[6, 16]`） |
+
+举个具体例子：某群 $b_Q\approx 12$、$\theta_{\min}=28$，于是 $\Theta_{\text{burst}}=\max(28,\ 30)=30$、
+$\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点燃，跌回 13.2 才开始观察——
+中间 16.8 nat 的落差就是迟滞带，避免火势在门限附近一跳一灭。
+
+---
+
+## 3. 核心特性
+
+### 3.1 迟智特性 (Post-hoc Deliberation)
 - **不打扰现场**：群友激烈论战与高频交锋期间，触发器进入 `BURSTING` 阶段仅在内存/缓冲区静默收集讨论上下文，严禁插话打断心流。
 - **平息判定 (Quiescence Window)**：当瞬时速率降至常态基准门限以下，并维持平静度过平息观察期（默认 300 秒）且无次级突发，才激活知识萃取。
 - **绝对静默红线**：针对内测群 `854365377`，默认 `notifyOnSummarized = false`。沉淀完成后仅落盘并更新数据库与 WebUI，**绝不主动发出任何群聊消息**。
 
-### 2.2 自适应节奏基准 (Adaptive Cadence Baseline)
+### 3.2 自适应节奏基准 (Adaptive Cadence Baseline)
 - 结合滑动窗口（默认 60s）与长期 EWMA 动态基线；
 - 静默衰减：基线按真实时间差向底噪指数回归（半衰期 15 分钟，下限 1.0 条/分），隔夜留言不再把白天基线长期顶在高位；
 - 双向学习闸门：`IDLE` 期速率低于基线时无条件学习（解除高位死锁），高于基线时须满足斜率限制 + 消息间隔时间加权 α 才小步抬升；
 - 突发门限：$Rate > \min\bigl(1.8 \times \text{minBurstRate},\; \max(\text{minBurstRate}, \text{baselineRate} \times \text{burstMultiplier})\bigr)$（绝对天花板防止高位基线锁死慢热讨论）；
 - 平息门限：$Rate \le \text{baselineRate} \times \text{coolingRatioThreshold}$；
 - 防抖机制：冷却期遇到次级突发自动回弹至 `BURSTING` 延长录制，避免截断论战。
-- 门限归属：`minBurstRate` / `minDiscussionMessages` 两个物理闸门由 AIMD 控制器逐轮微调（见 2.3），其余节奏参数（窗口、平息期、缓存上限、EWMA α、触发倍率、回落倍率）**只由配置决定**，运行期不再被自动改写。
+- 门限归属：`minBurstRate` / `minDiscussionMessages` 两个物理闸门由 AIMD 控制器逐轮微调（见 3.3），其余节奏参数（窗口、平息期、缓存上限、EWMA α、触发倍率、回落倍率）**只由配置决定**，运行期不再被自动改写。
 
-### 2.3 非对称 AIMD 闭环调节 (Adaptive Tuning)
+### 3.3 非对称 AIMD 闭环调节 (Adaptive Tuning)
 - **模型只给信号，不给数字**：调度器每轮只输出 `qualityScore`（0~1 知识密度）与 `discardReason`（`NOISE_SPAM` / `LOW_DENSITY` / `FRAGMENTED`，成功时为 `null`）。旧版让模型直接给 `parameterFeedback` 绝对值的做法已彻底移除——它只会单向抬门限，最终把触发调到死锁。
 - **两个闸门、非对称步进**（`src/trigger/tuning.ts`，纯函数、不碰存储）：
   - `LOW_DENSITY`（日常闲聊误触）：$minBurstRate +0.25$、$minDiscussionMessages +1$（收紧）；
@@ -98,7 +220,7 @@
 - **可观测**：`GET /api/status` 的 `tuning` 字段给出当前两个门限、硬限幅区间、衰减底数、高价值阈值与 `lastUpdated`；`POST /api/tune` 手动校准同样受硬限幅约束，并刷新时间基准。
 - **总开关**：`dispatcher.enableAutoTuning: false` 关闭整条调节回路（沉淀与监控不受影响）。
 
-### 2.4 深度对接 ChatLuna 体系
+### 3.4 深度对接 ChatLuna 体系
 - 自动探测宿主 `ctx.chatluna` 服务（`optional: ['chatluna']`）；
 - 优先通过 `ctx.chatluna.createChatModel()` 获取模型实例进行纯语义推理，完全复用 ChatLuna 的渠道凭据、负载均衡与代理配置；
 - **ChatLuna 模式下不需要配置 `apiKey` / `baseURL`**：凭据与渠道全部由 ChatLuna 平台的 platformService 接管，插件从不读取这两项；
@@ -106,7 +228,7 @@
 - 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）；
 - **端点协议只作用于 standalone**：默认 `responses`（OpenAI Responses `POST /responses`，`input` + `max_output_tokens` + `text.format`，**SSE 流式**，`prompt_cache_key` 稳定缓存路由），可切 `chat-completions` 兼容旧网关；ChatLuna 通道由 ChatLuna 自身适配器负责，启动日志会明确提示，`provider=chatluna` 而服务缺失时打印告警。
 
-### 2.5 llmwiki 规范沉淀
+### 3.5 llmwiki 规范沉淀
 - 目录架构与本地 `llmwiki` 仓库逐字对齐（`wikiDir` 默认落在 Koishi 实例 data 目录下的 `llmwiki`）：
 
 ```
@@ -124,7 +246,7 @@
 - 自动增量维护根目录下 `index.md`，单行格式：`- [[标题]] - YYYY-MM-DD 摘要`，同标题原地更新，绝不重复追加；
 - 自动追加 `log.md` 流水记录。
 
-### 2.6 LLMWiki 知识阅读器
+### 3.6 LLMWiki 知识阅读器
 - 独立页面：`http://<host>:<port>/patchouli`；
 - Console 下属组件：插件配置页 `/plugins/<id>` 内就地渲染；右上角提供最大化 / 还原、最小化、关闭。最小化与关闭同义：窗口收回后退场，右下悬浮球成为收回态下的唯一入口（点击即展开并恢复原位，路由轮询不会自动弹开）。悬浮球可自由拖动：指针位移超过 5px 才判定为拖动，位置四边夹紧在视口内（边距 14px），仅在当前会话保留（不写本地存储）；拖动结束那一次 click 被抑制、不会展开面板，普通点击与键盘 Enter / Space 仍照常展开。
 - 视觉呈现：浅色阅读面板、绿色操作强调、固定圆角控件，侧栏只保留词条 / 监控两个核心页签（观点碰撞矩阵与原始引用完整收进词条正文），页签与正文统一字号和布局；提高正文与辅助信息对比度，减少多重投影与泛光。所有图标内联，无外部字体依赖。
@@ -147,7 +269,7 @@
 - 底栏轮播：移除装饰脉冲，独立轮播最新若干篇词条，点击直接阅读；`GET /api/latest?limit=<1..20>` 获取最新序列，不受索引搜索或群聊过滤影响，每30秒刷新序列。结构为双槽位单向滑入：容器内恒定只有一个激活行，步进时下一节点自下方滑入、旧节点向上滑出后 400ms 直接移出 DOM——没有长轨道，因而没有首尾循环的反向倒退回滚，Tab 焦点也只会落在当前唯一可见的条目上。
 - 已知环境问题（**非本插件缺陷**）：Windows 11 24H2 及之后（实测 26H2 / build 29000）的 DWM 多平面叠加（MPO）与 Chromium 系合成层冲突，表现为**拖动浮层窗口时边缘撕裂 / 拖影**，只在真机肉眼可见——截图（强制重新光栅）与 Xbox Game Bar 录屏（抓 DWM 合成后的 framebuffer）都拍不到，因为缺陷发生在送显阶段。判别与处置：① 关掉 Chrome「在可用时使用图形加速」后消失；② 同机 Edge 症状减轻但不消失；③ 页面侧可排除——窗口祖先链无 `transform / filter / backdrop-filter / will-change / contain`，几何对齐整设备像素，拖动期间帧间隔稳定无丢帧。修法在系统侧：25H2+ 在 `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` 建 DWORD `DisableOverlays = 1` 并清除旧键，24H2 及更早用 `HKLM\SOFTWARE\Microsoft\Windows\Dwm` 的 `OverlayMinFPS = 0`（或 `OverlayTestMode = 5`），改完重启；浏览器侧保底为关闭图形加速。详见 `.context/STATE.md` 与 `.context/LESSONS.md` L-06。
 
-### 2.7 跨时间「主题」聚合
+### 3.7 跨时间「主题」聚合
 - 普通 `debate` 词条是**时刻沉淀**的原子记录，保留在词条页；主题是跨天的长期聚合视图（`Kind: topic`），由每日 04:00 的校准作业维护；
 - 作业扫描回看窗口内**尚未归入任何主题**的普通词条，先用「标签 Jaccard + 标题共享词」做确定性候选分组（已有主题优先挂靠），再由一次模型调用写主题综述与时间轴贡献；
 - 主题词条正文为 `## 主题综述` + `## 时间轴`（`- YYYY-MM-DD 《标题》 — 贡献`），网页端用竖向时间轴渲染（圆点 + 竖线 + 可点击来源词条）；
@@ -155,7 +277,7 @@
 - 幂等：已进入时间轴的条目不再参与；模型失败 / JSON 不可解析零写入；日切水位在 `.patchouli/topics-state.json`；
 - 手动触发：`POST /patchouli/api/topics`，body `{ "channelId"?: "...", "force"?: true }`；**手动触发同样写日切水位**，当天 04:00 不会再把同一群跑一遍。
 
-### 2.8 群内查询与投递
+### 3.8 群内查询与投递
 - 每日主题校准只写库，不做频道推送；**知识周报**按 `topicDelivery.cron` 的 cron 表达式（默认每周一 04:30，`Asia/Shanghai`）向所选群相册上传一张近 7 天主题总结卡，不逐主题日常灌相册；
 - 调度器由 `ctx['miyako-delivery'].scheduleCron` 提供，**触发规则归本插件**：改表达式保存即重新排程；表达式无效时不排程并留告警，绝不静默改期；
 - 相册候选由插件自动探测（白名单群 ∪ 机器人所在全部群，每 15 分钟复探一次），通过 `ctx.schema.set('patchouli.album', …)` 注入控制台 `Schema.dynamic` 下拉，**在线页面即时生效**，不需要重启插件；单群探测失败时保留该群上一次的候选；
@@ -168,9 +290,9 @@
 
 ---
 
-## 3. 安装与配置
+## 4. 安装与配置
 
-### 3.1 引入插件
+### 4.1 引入插件
 在 Koishi 项目配置文件中添加插件：
 
 ```yaml
@@ -232,7 +354,7 @@ plugins:
 
 ---
 
-## 4. 指令体系（管理员与群查阅）
+## 5. 指令体系（管理员与群查阅）
 
 | 指令 | 作用 | 示例 |
 | :--- | :--- | :--- |
@@ -240,7 +362,7 @@ plugins:
 
 ---
 
-## 5. 本地开发与测试运行
+## 6. 本地开发与测试运行
 
 ```bash
 # 依赖安装
@@ -258,7 +380,7 @@ npm run typecheck
 
 ---
 
-## 6. CDC 上下文导航表 (Context Map)
+## 7. CDC 上下文导航表 (Context Map)
 
 - L0: `AGENTS.md` (宪法与任务路由)
 - L1: `roadmap.md` & `.context/{DECISIONS,STATE,LESSONS}.md`
