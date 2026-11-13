@@ -509,6 +509,7 @@ node node_modules/typescript/bin/tsc --noEmit   # 0 error
 | 日期 | 变更 |
 | :--- | :--- |
 | 2026-10-25 | 初版：`BaselineEstimator` + `BurstQuiescenceDetector` + 本 L2/L3 声明；确立双门限迟滞、精确回落时刻、降速学习与 `SUMMARIZING` 闩锁语义 |
+| 2026-11-13 | 线上再标定（ADR-021）：shadow 49 h 对照后全量语料回放（96 A + 40 discards）证明 ρ 与判别无关、`Θ_min=20` 偏低；线上 `thetaMin` 改为 **28**（`koishi.yml` 锚点 + `store.json` 逐群 cadence 同步，两处都要改否则重启被快照覆盖），`rhoMin` 维持 1.2。冻结门限下 A 89% / C1 0% / C2 11%，三天窗口调度精确率 86%。`potential` 切换继续挂起，新门限下再观察 ≥3 天。 |
 | 2026-11-11 | AIMD 新增 `both` 目标：`shadow` 对照时 `potentialAutoTuning=true` 让 `minBurstRate` 与 `thetaMin` 在同一控制器、同一时钟、同一信号下各走一步（`minDiscussionMessages` 只加一次、衰减只算一次）。原因：`shadow` 原先只调 `minBurstRate`，势能侧门限仅吃时间衰减，追不上本群量级——那样比较两套判据等于给势能引擎让子。 |
 | 2026-10-26 | 诊断与反馈隔离：新增 `DetectorDiscardInfo` 与 `DetectorConfig.onDiscard`（缓冲不足丢弃不再静默）；`DiscussionSession.partial` 区分软切片（`true`）与平息结算（`false`），软切片片段不得作为 AIMD 门限调节依据 |
 | 2026-10-26 | 物理层重构：新增 `filter.ts`（Satori/CQ 剥离、有效速率、独立发言人数、信息熵率、平均字符长）；突发判据叠加 `uniqueSpeakers ≥ 2` 与 `entropyRatio ≥ 0.6`；新增动态语义平息期（1.2~2.2×）；基线改为脱离 IDLE 绝对冻结；缓冲满 120 条软切片；`minDiscussionMessages` 放宽为连续值以支持 AIMD |
