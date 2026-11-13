@@ -197,7 +197,7 @@
 
 ---
 
-### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..09 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / MEDIA-01..08 / CARDSEQ-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
+### 势能公式 / 边界标注 / 判决客户端 / 脱敏与长图 / 扁平 Schema / 势能触发行为用例 (POTENTIAL-01..16 / BOUNDARY-01..06 / JUDGE-01..07 / MASK-01..06 / LONGIMAGE-01..06 / MEDIA-01..08 / CARDSEQ-01..06 / CONFIG-07 / ENTROPY-01..06 / SCRIBE-01..05 / SCRIBE-STORE-01..10 / GATE-01..05)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
@@ -210,6 +210,10 @@
 | **POTENTIAL-07** | 等效消息数 | `clamp(I/1.5, 0.5, 3.0)` 上下界生效；`I=0` 记 0；`[4.5×4] → 12` | `effectiveMessageCount` |
 | **POTENTIAL-08** | 冷却闭式解 | `E=40, Θ=10, τ=240` → `at+480000`（±1ms）；`E ≤ Θ` → `null` | `potentialCrossingAt` |
 | **POTENTIAL-09** | `recentTexts` 人类可读 | 返回文本不含私用区码点，URL 显示为 `[链接:<host>]`、代码块显示为 `[代码 N 行]`；条数受 `limit` 与 `recentK` 双重约束 | L2 tail 契约 |
+| **POTENTIAL-13** | 密度基线 `b_ρ` 与 `ρ_eff` 裁决 | shadow 模式下 20 条高密度长文预热后 `b_ρ > rhoMin`、`ρ_eff = b_ρ`；再补 2 条四字短句使 `ρ ∈ (rhoMin, ρ_eff)` 且 `Q > Θ_burst`：`verdicts.potential.ready === false`（按裸 `rhoMin` 会误判就绪）；同一条流把 `densityMultiplier` 设为 0 时 `ρ_eff === rhoMin` 且就绪（对照），设为 2 时 `ρ_eff = 2 × b_ρ`；裁决与 `metrics.potential` 共用同一 `ρ_eff` | `effectiveRhoMin` + `evaluateVerdicts` 同口径断言 |
+| **POTENTIAL-14** | 峰值比例冷却 `Θ_cool` | `peakQuality` 缺省 / 0 时逐位退化为基线口径（`b_Q=40 → 44`）；峰值 120 × 0.5 = 60 高于基线；任意峰值封顶到 `Θ_burst × 0.99`；`peakCoolFraction=0` 关闭叠加、0.25 时低于基线取基线；五档 `b_Q` × 五档峰值扫掠下 `Θ_cool` 严格小于 `Θ_burst` 且不低于「基线口径与封顶的较小者」 | `potentialCoolThreshold` 纯函数 + 迟滞带不变量 |
+| **POTENTIAL-15** | 话题边界势能衰减 `applyBoundary` | `factor=0.5` 后 `E` / `N` 同时折半、`ρ` 不变（1e-9）、`Q` 随 `E` 同比折减；`recent` / `gramCounts` 清空 ⇒ 跨话题重述同一段长文仍得 `I > 0`；`factor` 为负 / 大于 1 / `NaN` 抛 `RangeError`；接线：`noteBoundary → sliceAt` 交付前段后残余势能折半（同一逻辑时刻比较） | `PotentialTracker.applyBoundary` + 探测器中真实边界交付 |
+| **POTENTIAL-16** | 会话峰值 `potentialPeak` | 势能模式完整结算（`partial:false`）的会话携带 `potentialPeak`，`quality > 0`、`density > 0` 且 `quality ≥ burstThreshold`；结算后 `sessionPeakQuality` 清零；`Θ_cool` 接线等于 `min(max(基线, peak × 0.5), Θ_burst × 0.99)` 且不越 `Θ_burst`；rate 模式会话的 `potentialPeak` 为 `undefined` | `finalize` / `sliceAt` 会话组装 + 峰值门限同口径 |
 | **BOUNDARY-01** | 同话题不切 | 15 条共享词干消息 → 零候选 | Dice 落差判据 |
 | **BOUNDARY-02** | 明显话题切换 | 前 10 条讲采光、后 10 条讲网络插件 → 恰好 1 个候选，`at` 为第 11 条时间戳 | 局部极小 + 落差阈值 |
 | **BOUNDARY-03** | 首尾与下界 | 候选不出现在首尾；`minMessages` 未满足时零候选 | 索引约束 |

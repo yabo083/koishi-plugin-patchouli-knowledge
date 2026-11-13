@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BOUNDARY_ENERGY_FACTOR,
   BurstQuiescenceDetector,
   DEFAULT_POTENTIAL_CONSTANTS,
+  DEFAULT_TRIGGER_OPTIONS,
   PotentialTracker,
   effectiveMessageCount,
   messageInformation,
@@ -537,5 +539,264 @@ test('POTENTIAL-12: 未来戳之后突发仍能从回溯环建仓（环与种子
     assert.equal(buffer.length, burstIndex + 1, '缓冲恰好是本轮触发前的消息（不含上一轮残留）');
   } finally {
     harness.detector.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 密度基线 / 峰值冷却 / 边界衰减 / 峰值观测（POTENTIAL-13..16）
+// ---------------------------------------------------------------------------
+
+/**
+ * 互不重复的高信息量长文：两条千字文句子 + 唯一序号与唯一汉字。
+ *
+ * 不能直接复用 `LONG_MESSAGE` 反复投喂：同一段文本第二次出现时二元组全部命中窗口，
+ * `I` 立刻归零、密度塌到 0，测不出密度基线的学习曲线。
+ */
+const freshExposition = (index) =>
+  `${CLASSIC_LINES[index % 12]}${CLASSIC_LINES[(index * 5 + 3) % 12]}第${index}轮` +
+  `${String.fromCharCode(0x4e00 + index * 97)}方向`;
+
+test('POTENTIAL-13: b_ρ 学习后 ρ_eff 抬过 rhoMin，裁决按 ρ_eff（densityMultiplier=0 才回落）', () => {
+  // 注入理由：ADR-021 已证 ρ 不是跨群分离轴，densityMultiplier 只让下限随本群量级浮动。
+  // 本用例把 rhoMin 压到 0.8 且用 shadow 模式（相位不迁移 ⇒ 学习闸门稳定），
+  // 让「日常密度」明显高于 rhoMin，从而能观测到 ρ_eff 被 b_ρ 抬起。
+  const baseOptions = {
+    triggerMode: 'shadow',
+    thetaMin: 1e-3,
+    rhoMin: 0.8,
+    burstMultiplier: 1.1,
+    coolingRatioThreshold: 0.5,
+    minDiscussionMessages: 12,
+  };
+
+  /** 同一条消息流：20 条高密度长文做预热，再补 2 条四字短句把 ρ 压到 b_ρ 之下。 */
+  const stream = (densityMultiplier) => {
+    const harness = createHarness(
+      densityMultiplier === undefined ? baseOptions : { ...baseOptions, densityMultiplier },
+    );
+    try {
+      for (let index = 0; index < 20; index += 1) {
+        harness.say(index % 2 === 0 ? 'u1' : 'u2', freshExposition(index), T0 + index * MINUTE);
+      }
+      const warm = harness.detector.getStatus(harness.channelId).potential;
+      harness.say('u2', `${FOURS[0]}0`, T0 + 20 * MINUTE);
+      harness.say('u1', `${FOURS[1]}1`, T0 + 21 * MINUTE);
+      const verdict = harness.detector.evaluateVerdicts(harness.channelId).potential;
+      const status = harness.detector.getStatus(harness.channelId).potential;
+      return { warm, verdict, status };
+    } finally {
+      harness.detector.dispose();
+    }
+  };
+
+  const gated = stream(undefined); // 缺省 = 1.0，走 b_ρ
+  assert.ok(
+    gated.warm.baselineDensity > baseOptions.rhoMin,
+    `预热后 b_ρ 必须高于 rhoMin（实测 ${gated.warm.baselineDensity.toFixed(3)}）`,
+  );
+  closeTo(gated.warm.rhoEff, gated.warm.baselineDensity, '倍数 1.0 时 ρ_eff = max(rhoMin, b_ρ) = b_ρ');
+  assert.ok(gated.warm.rhoEff > baseOptions.rhoMin, 'ρ_eff 必须被 b_ρ 抬过固定 rhoMin');
+
+  // 裁决必须用 ρ_eff 而不是裸 rhoMin：Q 已越界、ρ 却落在 (rhoMin, ρ_eff) 之间。
+  assert.ok(
+    gated.verdict.quality > gated.verdict.burstThreshold,
+    `Q=${gated.verdict.quality.toFixed(2)} 必须高于门限 ${gated.verdict.burstThreshold.toFixed(2)}，否则测不到密度闸门`,
+  );
+  assert.ok(
+    gated.verdict.density >= baseOptions.rhoMin,
+    `ρ=${gated.verdict.density.toFixed(3)} 必须仍高于 rhoMin，否则测不到 ρ_eff 的增量`,
+  );
+  assert.ok(
+    gated.verdict.density < gated.verdict.rhoEff,
+    `ρ=${gated.verdict.density.toFixed(3)} 必须低于 ρ_eff=${gated.verdict.rhoEff.toFixed(3)}`,
+  );
+  assert.equal(gated.verdict.ready, false, 'ρ < ρ_eff 时势能判据不得就绪（旧口径按 rhoMin 会误判为就绪）');
+  closeTo(gated.verdict.rhoEff, gated.status.rhoEff, '裁决与观测必须共用同一 ρ_eff 口径');
+  closeTo(
+    gated.verdict.rhoEff,
+    Math.max(baseOptions.rhoMin, gated.verdict.baselineDensity),
+    'ρ_eff 公式自洽',
+  );
+
+  const ungated = stream(0); // 0 = 只用固定 rhoMin
+  closeTo(ungated.verdict.rhoEff, baseOptions.rhoMin, 'densityMultiplier=0 时 ρ_eff 恒等于 rhoMin');
+  assert.equal(ungated.verdict.ready, true, '同一条消息流在关闭 ρ 自适应后必须就绪（对照）');
+
+  const doubled = stream(2);
+  closeTo(
+    doubled.verdict.rhoEff,
+    2 * doubled.verdict.baselineDensity,
+    '倍数 2.0 时 ρ_eff = 2 × b_ρ',
+  );
+  assert.ok(doubled.verdict.rhoEff > gated.verdict.rhoEff, '倍数越大 ρ_eff 越高');
+});
+
+test('POTENTIAL-14: 峰值比例冷却抬高 Θ_cool 且恒低于 Θ_burst', () => {
+  const options = normalizeTriggerOptions({
+    thetaMin: 20,
+    burstMultiplier: 2.5,
+    coolingRatioThreshold: 1.1,
+    peakCoolFraction: 0.5,
+  });
+  assert.equal(DEFAULT_TRIGGER_OPTIONS.peakCoolFraction, 0.5, '默认峰值冷却分数必须是 0.5');
+  assert.equal(normalizeTriggerOptions({}).peakCoolFraction, 0.5, '缺省补默认值');
+
+  const burst = potentialBurstThreshold(options, 40); // max(20, 100) = 100
+  const base = potentialCoolThreshold(options, 40); // 1.1 × 40 = 44
+  closeTo(base, 44, '未观测峰值时退化为纯基线口径');
+  closeTo(potentialCoolThreshold(options, 40, 0), base, '峰值 0（尚未观测）逐位退化');
+  closeTo(potentialCoolThreshold(options, 40, 120), 60, '峰值 120 × 0.5 = 60，高于基线 44');
+  closeTo(potentialCoolThreshold(options, 40, 1e6), burst * 0.99, '峰值再高也封顶到 Θ_burst × 0.99');
+
+  const off = normalizeTriggerOptions({ thetaMin: 20, burstMultiplier: 2.5, coolingRatioThreshold: 1.1, peakCoolFraction: 0 });
+  closeTo(potentialCoolThreshold(off, 40, 1e6), base, 'peakCoolFraction=0 关闭叠加项');
+
+  const half = normalizeTriggerOptions({ thetaMin: 20, burstMultiplier: 2.5, coolingRatioThreshold: 1.1, peakCoolFraction: 0.25 });
+  closeTo(potentialCoolThreshold(half, 40, 120), 44, '0.25 × 120 = 30 低于基线 ⇒ 取基线');
+
+  // 不变量：∀ b_Q, ∀ peak，Θ_cool 单调不低于基线口径，且严格低于 Θ_burst（迟滞带恒成立）。
+  for (const baselineQuality of [0, 5, 20, 40, 100]) {
+    const ceiling = potentialBurstThreshold(options, baselineQuality);
+    const floor = potentialCoolThreshold(options, baselineQuality);
+    for (const peak of [0, 1, 50, 120, 1e6]) {
+      const cool = potentialCoolThreshold(options, baselineQuality, peak);
+      assert.ok(
+        cool < ceiling,
+        `b_Q=${baselineQuality} peak=${peak}: Θ_cool=${cool} 必须严格小于 Θ_burst=${ceiling}`,
+      );
+      assert.ok(
+        cool >= Math.min(floor, ceiling * 0.99),
+        `b_Q=${baselineQuality} peak=${peak}: Θ_cool=${cool} 不得低于基线口径与封顶的较小者`,
+      );
+    }
+    assert.ok(potentialCoolThreshold(options, baselineQuality, 120) >= floor, '峰值项只抬高、不压低');
+  }
+});
+
+test('POTENTIAL-15: applyBoundary 折半 E/N、保持 ρ、清空二元组窗口（含 sliceAt 接线）', () => {
+  assert.equal(BOUNDARY_ENERGY_FACTOR, 0.5, '边界保留系数是契约常量 0.5');
+
+  const tracker = new PotentialTracker();
+  tracker.push({ userId: 'a', text: LONG_MESSAGE, at: T0 });
+  const before = tracker.push({ userId: 'b', text: SENTENCE10, at: T0 + MINUTE });
+  assert.ok(before.energy > 0 && before.count > 1, '前置快照必须有势能与计数');
+  assert.equal(tracker.recentTexts(5).length, 2, '边界前二元组窗口非空');
+
+  tracker.applyBoundary(BOUNDARY_ENERGY_FACTOR);
+  const after = tracker.peek(T0 + MINUTE);
+  closeTo(after.energy, before.energy * 0.5, '总势能 E 折半');
+  closeTo(after.count, before.count * 0.5, '同核计数 N 折半');
+  closeTo(after.density, before.density, '信息密度 ρ 不变（E 与 N 同乘一个系数）');
+  closeTo(after.quality, before.quality * 0.5, '有效势能 Q 随 E 同比折减（S_turn 只看份额）');
+  assert.deepEqual(tracker.recentTexts(10), [], 'recent 必须清空');
+
+  const replay = tracker.push({ userId: 'a', text: LONG_MESSAGE, at: T0 + 2 * MINUTE });
+  assert.ok(replay.lastInfo > 0, `跨话题重述不得被判成「重复」：I=${replay.lastInfo}`);
+
+  assert.throws(() => tracker.applyBoundary(-0.5), RangeError, '负系数越界');
+  assert.throws(() => tracker.applyBoundary(1.5), RangeError, '大于 1 越界');
+  assert.throws(() => tracker.applyBoundary(Number.NaN), RangeError, 'NaN 越界');
+
+  // 接线：`noteBoundary → sliceAt` 必须在交付前段之后折减跟踪器势能。
+  const harness = createHarness({
+    triggerMode: 'potential',
+    thetaMin: 1,
+    rhoMin: 0,
+    burstMultiplier: 1.5,
+    quiescenceSeconds: 3600,
+    minDiscussionMessages: 4,
+  });
+  try {
+    for (const [index, text] of DEBATE_ROUND_A.entries()) {
+      harness.say(index % 2 === 0 ? 'u1' : 'u2', text, T0 + index * 1000);
+    }
+    const state = harness.detector.getState(harness.channelId);
+    assert.equal(state.phase, 'BURSTING', '前置条件：讨论已成立');
+    const lastAt = T0 + (DEBATE_ROUND_A.length - 1) * 1000;
+    const cut = T0 + 3 * 1000;
+    const energyBefore = harness.detector.getStatus(harness.channelId, lastAt).potential.energy;
+    harness.detector.noteBoundary(harness.channelId, cut, 0.9);
+    assert.equal(harness.deliveries.length, 1, '边界必须交付前段');
+    const energyAfter = harness.detector.getStatus(harness.channelId, lastAt).potential.energy;
+    assert.ok(
+      Math.abs(energyAfter - energyBefore * BOUNDARY_ENERGY_FACTOR) < Math.max(1e-9, energyBefore * 1e-9),
+      `边界交付后残余势能应折半：${energyBefore} → ${energyAfter}`,
+    );
+    assert.ok(harness.deliveries[0].partial === true, '边界切分仍是半截会话');
+  } finally {
+    harness.detector.dispose();
+  }
+});
+
+test('POTENTIAL-16: 结算会话携带 potentialPeak（rate 模式为 undefined）', () => {
+  const harness = createHarness({
+    triggerMode: 'potential',
+    thetaMin: 1,
+    rhoMin: 0,
+    burstMultiplier: 1.5,
+    quiescenceSeconds: 10,
+    minDiscussionMessages: 4,
+  });
+  try {
+    for (const [index, text] of DEBATE_ROUND_A.entries()) {
+      harness.say(index % 2 === 0 ? 'u1' : 'u2', text, T0 + index * 1000);
+    }
+    const state = harness.detector.getState(harness.channelId);
+    assert.equal(state.phase, 'BURSTING');
+    assert.ok(state.sessionPeakQuality > 0, `本轮峰值必须被观测（实测 ${state.sessionPeakQuality}）`);
+
+    // 峰值冷却接线：Θ_cool = min(max(基线, peak × fraction), Θ_burst × 0.99)。
+    const verdict = harness.detector.evaluateVerdicts(harness.channelId).potential;
+    const expectedCool = Math.min(
+      Math.max(
+        Math.max(1 / 1.5, verdict.baselineQuality) * 1.1,
+        state.sessionPeakQuality * 0.5,
+      ),
+      verdict.burstThreshold * 0.99,
+    );
+    closeTo(verdict.coolThreshold, expectedCool, 'Θ_cool 必须把本轮峰值算进去');
+    assert.ok(
+      verdict.coolThreshold <= verdict.burstThreshold * 0.99 + 1e-9,
+      `Θ_cool=${verdict.coolThreshold} 不得越过 Θ_burst=${verdict.burstThreshold}`,
+    );
+
+    const lastAt = T0 + (DEBATE_ROUND_A.length - 1) * 1000;
+    harness.state.clock = lastAt + 3 * HOUR;
+    harness.detector.tick();
+    harness.drain();
+
+    assert.equal(harness.deliveries.length, 1, '平息后必须结算一次');
+    const session = harness.deliveries[0];
+    assert.equal(session.partial, false, '这是完整一轮讨论');
+    assert.ok(session.potentialPeak, '完整结算必须携带 potentialPeak');
+    assert.ok(session.potentialPeak.quality > 0, '峰值 Q 必须为正');
+    assert.ok(session.potentialPeak.density > 0, '峰值密度必须为正');
+    assert.ok(
+      session.potentialPeak.quality >= session.potentialPeak.burstThreshold,
+      `峰值 ${session.potentialPeak.quality} 必须不低于峰值时刻的门限 ${session.potentialPeak.burstThreshold}`,
+    );
+    assert.equal(
+      harness.detector.getState(harness.channelId).sessionPeakQuality,
+      0,
+      '结算后峰值观测必须清零，否则质量门会拿上一轮的高点放行',
+    );
+  } finally {
+    harness.detector.dispose();
+  }
+
+  // rate 模式：判据层不做势能观测，会话不得带 potentialPeak。
+  const rate = createHarness({ quiescenceSeconds: 10, minDiscussionMessages: 4 });
+  try {
+    for (let index = 0; index < 12; index += 1) {
+      rate.say(index % 2 === 0 ? 'u1' : 'u2', freshExposition(index), T0 + index * 2000);
+    }
+    assert.equal(rate.detector.getState(rate.channelId).phase, 'BURSTING', '速率判据必须建仓');
+    rate.state.clock = T0 + 12 * 2000 + 3 * HOUR;
+    rate.detector.tick();
+    rate.drain();
+    assert.equal(rate.deliveries.length, 1, '速率模式同样结算一次');
+    assert.equal(rate.deliveries[0].potentialPeak, undefined, 'rate 模式不得伪造势能峰值');
+  } finally {
+    rate.detector.dispose();
   }
 });

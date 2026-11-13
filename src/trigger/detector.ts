@@ -43,6 +43,7 @@ import {
 } from './filter';
 import type { WindowEvaluation } from './filter';
 import {
+  BOUNDARY_ENERGY_FACTOR,
   effectiveMessageCount,
   potentialCrossingAt,
   PotentialTracker,
@@ -95,6 +96,7 @@ export const DEFAULT_TRIGGER_OPTIONS: Readonly<TriggerOptions> = Object.freeze({
   triggerMode: 'rate',
   thetaMin: POTENTIAL_SEEDING.thetaMin,
   rhoMin: POTENTIAL_SEEDING.rhoMin,
+  peakCoolFraction: 0.5,
 });
 
 /** 边界标注的最低置信度：低于该值的语义层上报一律丢弃（L0 打分不足即不切）。 */
@@ -226,6 +228,14 @@ export interface GroupCadenceState {
   manualRecording: boolean;
   /** 边界单调水位：同一缓冲内已按边界切分到的时刻，杜绝乱序标注回切同一段。 */
   lastBoundaryAt: number;
+  /**
+   * 本轮观测到的有效讨论势能峰值 Q（`BURSTING` / `COOLING` 期逐条更新）。
+   *
+   * 用途：① 峰值比例冷却门限 `Θ_cool' = max(Θ_cool, peak × peakCoolFraction)`；
+   * ② 结算会话的 `DiscussionSession.potentialPeak`（调度质量门的判据）。
+   * 结算（`finalize` / 软切片 / 边界切分）后清零，下一轮从 0 重新观测。
+   */
+  sessionPeakQuality: number;
 }
 
 /**
@@ -340,6 +350,10 @@ export interface TriggerVerdicts {
     quality: number;
     density: number;
     rhoMin: number;
+    /** 本次裁决实际使用的密度下限 ρ_eff = max(rhoMin, densityMultiplier × b_ρ)。 */
+    rhoEff: number;
+    /** 逐群学习的密度基线 b_ρ（Δnat/条）。 */
+    baselineDensity: number;
     interaction: number;
     baselineQuality: number;
     burstThreshold: number;
@@ -445,10 +459,38 @@ export function potentialBurstThreshold(options: TriggerOptions, baselineQuality
  *
  * 正数前提由参数域保证：`thetaMin ≥ 1e-3 > 0`（见 `OPTION_RULES`），因此 `seedBaseline > 0`，
  * 冷启动 `b_Q = 0` 时本函数不会返回 0 —— 否则 `potentialCrossingAt` 恒返 `null`，群永不冷却。
+ *
+ * 峰值比例项（`peakCoolFraction`）：传入本轮峰值 `peakQuality` 时取
+ *   `Θ_cool' = min( max(Θ_cool, peakQuality × peakCoolFraction), Θ_burst × 0.99 )`
+ * 高势能场次在仍保有相当残余时即确认回落（避免 τ 量级的长尾把结算拖到几十分钟），
+ * 低峰值 / 尚未观测到峰值（`peakQuality = 0`）时逐位退化为基线口径。
+ * 封顶到 `Θ_burst × 0.99` 保证迟滞带恒成立：Θ_cool 一旦越过 Θ_burst，群会在突发判据
+ * 成立的同时被判定回落，相位在 BURSTING / COOLING 之间抖动。
  */
-export function potentialCoolThreshold(options: TriggerOptions, baselineQuality: number): number {
+export function potentialCoolThreshold(
+  options: TriggerOptions,
+  baselineQuality: number,
+  peakQuality?: number,
+): number {
   const seedBaseline = options.thetaMin / options.burstMultiplier;
-  return Math.max(seedBaseline, baselineQuality) * options.coolingRatioThreshold;
+  const baselineCool = Math.max(seedBaseline, baselineQuality) * options.coolingRatioThreshold;
+  const peak = peakQuality !== undefined && Number.isFinite(peakQuality) ? Math.max(0, peakQuality) : 0;
+  const fraction = options.peakCoolFraction ?? 0.5;
+  const target = Math.max(baselineCool, peak * fraction);
+  const ceiling = potentialBurstThreshold(options, baselineQuality) * 0.99;
+  return Math.min(target, ceiling);
+}
+
+/**
+ * 信息密度的生效下限：`ρ_eff = max(rhoMin, (densityMultiplier ?? 1.0) × b_ρ)`。
+ *
+ * ADR-021 回放证明 ρ 不是跨群分离轴（判废样本的 ρ@maxQ 中位 1.39 与正样本重叠），
+ * 所以 `densityMultiplier` 只做「下限随本群量级浮动」：倍数缺省 1.0，`0` 表示只用固定 rhoMin。
+ * 冷启动 `b_ρ = 0` 时逐位退化为原来的 `rhoMin`。
+ */
+export function effectiveRhoMin(options: TriggerOptions, baselineDensity: number): number {
+  const multiplier = options.densityMultiplier ?? 1;
+  return Math.max(options.rhoMin, multiplier * baselineDensity);
 }
 
 /** 平息判定门限：Rate ≤ baselineRate × coolingRatioThreshold。 */
@@ -587,6 +629,8 @@ interface PotentialBurstInfo {
   threshold: number;
   /** 触发时刻的 Q 基线 b_Q（已含学习闸门，用于解释门限来源）。 */
   baselineQuality: number;
+  /** 触发时刻生效的密度下限 ρ_eff（固定 rhoMin 与逐群密度基线的较大者）。 */
+  rhoEff: number;
 }
 
 /** 突发建仓的一次性种子快照：开场消息 + 本轮起点 + 因上限丢弃的条数。 */
@@ -600,7 +644,7 @@ function describePotentialBurst(info: PotentialBurstInfo, options: TriggerOption
   return (
     `有效势能 Q ${info.quality.toFixed(2)} > 触发门限 ${info.threshold.toFixed(2)}` +
     `（Q 基线 ${info.baselineQuality.toFixed(2)} × ${options.burstMultiplier}，下限 ${options.thetaMin}）` +
-    `｜信息密度 ρ ${info.density.toFixed(2)} ≥ ${options.rhoMin}`
+    `｜信息密度 ρ ${info.density.toFixed(2)} ≥ ${info.rhoEff.toFixed(2)}`
   );
 }
 
@@ -685,6 +729,18 @@ export class BurstQuiescenceDetector {
    */
   private readonly qualitySamples = new Map<string, number>();
 
+  /**
+   * 信息密度 ρ 的日常基线 `b_ρ`：与 Q 基线同构的独立 EWMA（冷启动 `initialRate = 0`）。
+   *
+   * 只服务「ρ 生效下限随群自适应」：`ρ_eff = max(rhoMin, densityMultiplier × b_ρ)`。
+   * 学习样本是每条入环消息的 `potentialSnapshot.density`，闸门与 `b_Q` 完全同构
+   * （IDLE 才学 / 突发期冻结 / 下行无条件 / 上行滞回 / 前 N 个样本无条件预热）。
+   */
+  private readonly densityBaseline: BaselineEstimator;
+
+  /** `b_ρ` 的冷启动预热计数（逐群），与 `qualitySamples` 同生命周期。 */
+  private readonly densitySamples = new Map<string, number>();
+
   constructor(config: DetectorConfig) {
     if (typeof config.onQuiescence !== 'function') {
       throw new TypeError('[patchouli/trigger] onQuiescence 回调必填');
@@ -714,6 +770,12 @@ export class BurstQuiescenceDetector {
     this.qualityBaseline = new BaselineEstimator({
       alpha: this.defaults.baselineEwmaAlpha,
       // Q 的冷启动基线必须为 0（见 `qualityBaseline` 字段注释）。
+      initialRate: 0,
+      sampleWindowSeconds: this.defaults.windowSizeSeconds,
+    });
+    this.densityBaseline = new BaselineEstimator({
+      alpha: this.defaults.baselineEwmaAlpha,
+      // 密度的冷启动基线同样为 0：`ρ_eff = max(rhoMin, ·)` 在学到样本前必须逐位退化。
       initialRate: 0,
       sampleWindowSeconds: this.defaults.windowSizeSeconds,
     });
@@ -774,6 +836,8 @@ export class BurstQuiescenceDetector {
         if (state.options.triggerMode !== 'rate') {
           // Q 的底噪下限是 0：用 1.0 会让 Q 基线永远回不到 0，冷启动兜底失效。
           this.qualityBaseline.decay(channelId, 0, decay);
+          // 密度基线同理：ρ_eff 必须在长期静默后回落到 rhoMin，而不是停在历史峰值。
+          this.densityBaseline.decay(channelId, 0, decay);
         }
       }
     }
@@ -809,6 +873,8 @@ export class BurstQuiescenceDetector {
     // 势能判据：potential 模式用 Q/ρ 双判据裁决相位；shadow 模式只算不用（相位仍由速率判据裁决）。
     const mode = options.triggerMode;
     const baselineQuality = mode === 'rate' ? 0 : this.qualityBaseline.getRate(channelId);
+    const baselineDensity = mode === 'rate' ? 0 : this.densityBaseline.getRate(channelId);
+    const rhoEff = effectiveRhoMin(options, baselineDensity);
     const potentialThreshold = potentialBurstThreshold(options, baselineQuality);
     const potentialBurstInfo: PotentialBurstInfo | null =
       mode === 'potential' && potentialSnapshot !== null
@@ -817,12 +883,13 @@ export class BurstQuiescenceDetector {
             density: potentialSnapshot.density,
             threshold: potentialThreshold,
             baselineQuality,
+            rhoEff,
           }
         : null;
     const potentialReady =
       potentialBurstInfo !== null &&
       potentialBurstInfo.quality > potentialThreshold &&
-      potentialBurstInfo.density >= options.rhoMin;
+      potentialBurstInfo.density >= rhoEff;
 
     // 4) 基线学习（三层加固双向学习闸门）：
     //    只在 IDLE 且本条样本不构成突发时更新。
@@ -874,6 +941,40 @@ export class BurstQuiescenceDetector {
           }
           this.qualityBaseline.record(channelId, at, {
             sampleRate: quality,
+            learn: true,
+            alphaScale,
+          });
+        }
+      }
+    }
+
+    // 4.6) 密度基线学习 `b_ρ`：与 `b_Q` **完全同构**的三层闸门（同一段代码形状、同一预热常量）。
+    //      样本是本条的 `potentialSnapshot.density`；参照量从 `thetaMin` 换成 `rhoMin`。
+    //      冷启动 `b_ρ = 0` ⇒ `ρ_eff = max(rhoMin, 0) = rhoMin`，逐位退化到旧判据。
+    if (mode !== 'rate' && potentialSnapshot !== null && state.phase === 'IDLE' && !potentialReady) {
+      const density = potentialSnapshot.density;
+      const samples = this.densitySamples.get(channelId) ?? 0;
+      if (samples < POTENTIAL_BASELINE_WARMUP) {
+        this.densitySamples.set(channelId, samples + 1);
+        this.densityBaseline.record(channelId, at, { sampleRate: density, learn: true });
+      } else {
+        const baselineDensity = this.densityBaseline.getRate(channelId);
+        const isDownside = density <= baselineDensity + RATE_EPSILON;
+        // 上行滞回的参照与 `b_Q` 同构：`max(b_ρ, rhoMin) × 1.3 + 0.5`，且样本本身
+        // 还要低于 `rhoMin × 0.85` —— 接近触发口径的样本属于「异常活跃」，不入基线。
+        const upsideReference = Math.max(baselineDensity, options.rhoMin);
+        const isUpsideAllowed =
+          density <= upsideReference * 1.3 + 0.5 + RATE_EPSILON &&
+          density < options.rhoMin * 0.85;
+
+        if (isDownside || isUpsideAllowed) {
+          let alphaScale = 1.0;
+          if (!isDownside) {
+            const dtMs = prevMessageTime > 0 ? Math.max(0, at - prevMessageTime) : 15_000;
+            alphaScale = Math.min(1.0, dtMs / 15_000);
+          }
+          this.densityBaseline.record(channelId, at, {
+            sampleRate: density,
             learn: true,
             alphaScale,
           });
@@ -965,7 +1066,7 @@ export class BurstQuiescenceDetector {
     const potentialReady =
       options.triggerMode !== 'rate' &&
       potential.quality > potential.burstThreshold &&
-      potential.density >= options.rhoMin;
+      potential.density >= potential.rhoEff;
 
     return {
       rate: {
@@ -981,6 +1082,8 @@ export class BurstQuiescenceDetector {
         quality: potential.quality,
         density: potential.density,
         rhoMin: options.rhoMin,
+        rhoEff: potential.rhoEff,
+        baselineDensity: potential.baselineDensity,
         interaction: potential.interaction,
         baselineQuality: potential.baselineQuality,
         burstThreshold: potential.burstThreshold,
@@ -1043,6 +1146,10 @@ export class BurstQuiescenceDetector {
         alpha: state.options.baselineEwmaAlpha,
         sampleWindowSeconds: state.options.windowSizeSeconds,
       });
+      this.densityBaseline.configure(channelId, {
+        alpha: state.options.baselineEwmaAlpha,
+        sampleWindowSeconds: state.options.windowSizeSeconds,
+      });
     } else if (previousMode !== 'rate') {
       // 其它 → rate：清空势能残留，避免之后切回时拿到过期能量与回溯环。
       this.trackers.delete(channelId);
@@ -1050,6 +1157,8 @@ export class BurstQuiescenceDetector {
       this.lastPotential.delete(channelId);
       this.qualitySamples.delete(channelId);
       this.qualityBaseline.reset(channelId);
+      this.densitySamples.delete(channelId);
+      this.densityBaseline.reset(channelId);
     }
 
     const now = this.logicalNow(state);
@@ -1283,6 +1392,8 @@ export class BurstQuiescenceDetector {
       this.lastPotential.clear();
       this.qualitySamples.clear();
       this.qualityBaseline.reset();
+      this.densitySamples.clear();
+      this.densityBaseline.reset();
       return;
     }
     this.clearTimer(channelId);
@@ -1293,6 +1404,8 @@ export class BurstQuiescenceDetector {
     this.lastPotential.delete(channelId);
     this.qualitySamples.delete(channelId);
     this.qualityBaseline.reset(channelId);
+    this.densitySamples.delete(channelId);
+    this.densityBaseline.reset(channelId);
   }
 
   /** 停止所有定时器并清空状态（插件卸载时调用）。 */
@@ -1333,6 +1446,7 @@ export class BurstQuiescenceDetector {
       lastBaselineUpdateTs: this.baseline.getLastTimestamp(channelId),
       manualRecording: false,
       lastBoundaryAt: 0,
+      sessionPeakQuality: 0,
     };
     this.states.set(channelId, state);
     this.baseline.configure(channelId, {
@@ -1365,6 +1479,11 @@ export class BurstQuiescenceDetector {
       sampleWindowSeconds: options.windowSizeSeconds,
     });
     this.qualityBaseline.setInitialRate(channelId, 0, { resetSamples: false });
+    this.densityBaseline.configure(channelId, {
+      alpha: options.baselineEwmaAlpha,
+      sampleWindowSeconds: options.windowSizeSeconds,
+    });
+    this.densityBaseline.setInitialRate(channelId, 0, { resetSamples: false });
     return tracker;
   }
 
@@ -1403,6 +1522,11 @@ export class BurstQuiescenceDetector {
     try {
       const snapshot = tracker.push({ userId: message.userId, text: message.content, at });
       this.lastPotential.set(state.channelId, snapshot);
+      // 本轮峰值只统计讨论进行中的势能：触发消息本身由 `startBurst` 播种，
+      // IDLE 期的历史高点不得混进本轮的峰值冷却与调度质量门。
+      if (state.phase === 'BURSTING' || state.phase === 'COOLING') {
+        state.sessionPeakQuality = Math.max(state.sessionPeakQuality, snapshot.quality);
+      }
       return snapshot;
     } catch (error) {
       this.reportError(error);
@@ -1419,6 +1543,8 @@ export class BurstQuiescenceDetector {
     const tracker = this.trackers.get(channelId);
     const snapshot = tracker === undefined ? null : tracker.peek(at);
     const baselineQuality = this.qualityBaseline.getRate(channelId);
+    const baselineDensity = this.densityBaseline.getRate(channelId);
+    const sessionPeak = this.states.get(channelId)?.sessionPeakQuality ?? 0;
     return {
       energy: snapshot?.energy ?? 0,
       count: snapshot?.count ?? 0,
@@ -1426,8 +1552,10 @@ export class BurstQuiescenceDetector {
       interaction: snapshot?.interaction ?? 0,
       quality: snapshot?.quality ?? 0,
       baselineQuality,
+      baselineDensity,
+      rhoEff: effectiveRhoMin(options, baselineDensity),
       burstThreshold: potentialBurstThreshold(options, baselineQuality),
-      coolThreshold: potentialCoolThreshold(options, baselineQuality),
+      coolThreshold: potentialCoolThreshold(options, baselineQuality, sessionPeak),
     };
   }
 
@@ -1448,6 +1576,7 @@ export class BurstQuiescenceDetector {
     const coolThreshold = potentialCoolThreshold(
       state.options,
       this.qualityBaseline.getRate(state.channelId),
+      state.sessionPeakQuality,
     );
     if (snapshot.interaction <= 0 || snapshot.quality <= coolThreshold) {
       return snapshot.at;
@@ -1615,6 +1744,9 @@ export class BurstQuiescenceDetector {
       potential === undefined
         ? describeBurst(threshold, baselineRate, options.burstMultiplier, evaluation)
         : describePotentialBurst(potential, options);
+    // 触发消息本身是这一轮的第一个观测点：起始峰值由它播种，
+    // 否则「只触发一条就静默」的场次峰值恒为 0，调度质量门会把整轮误杀。
+    state.sessionPeakQuality = Math.max(state.sessionPeakQuality, potential?.quality ?? 0);
     // 突发期基线绝对冻结：脱离 IDLE 后不再接受任何 EWMA 样本。
     this.baseline.setLearning(state.channelId, false);
     this.clearTimer(state.channelId);
@@ -1724,12 +1856,15 @@ export class BurstQuiescenceDetector {
       triggerReason: reason,
       // 软切片只是进行中讨论的中间段：语义不完整，禁止作为 AIMD 门限调节依据。
       partial: true,
+      potentialPeak: this.potentialPeakOf(state),
     };
 
     state.buffer = [];
     state.sessionStartTime = at;
     state.sessionLastMessageTime = at;
     state.peakRate = 0;
+    // 切片交付后本段峰值观测作废：下一段重新起算（否则质量门会拿上一段的高点放行）。
+    state.sessionPeakQuality = 0;
     state.lastSettledTime = Math.max(state.lastSettledTime, endTime);
     state.completedSessions += 1;
     this.invokeHandler(session);
@@ -1761,17 +1896,49 @@ export class BurstQuiescenceDetector {
       triggerReason: `${state.triggerReason}；话题边界切分（t=${at}）`,
       // 边界切分交付的是「话题已转移」的半截会话：语义不完整，禁止作为 AIMD 依据。
       partial: true,
+      potentialPeak: this.potentialPeakOf(state),
     };
 
     state.buffer = kept;
     state.sessionStartTime = at;
     state.sessionLastMessageTime = kept.length > 0 ? kept[kept.length - 1].timestamp : at;
     state.peakRate = 0;
+    // 本段峰值随前段一起结算；下一段（新话题）从 0 重新观测。
+    state.sessionPeakQuality = 0;
+    // 话题边界：前段势能折半（ρ 不变），二元组窗口清空 —— 否则新话题里的常见术语
+    // 会被旧话题判成「重复」，把正常讨论压成噪声。`lastPotential` 同步刷新，
+    // 否则冷却闭式解仍用折半前的 E 求解，冷却时刻会被系统性推迟。
+    const tracker = this.trackers.get(state.channelId);
+    if (tracker !== undefined) {
+      tracker.applyBoundary(BOUNDARY_ENERGY_FACTOR);
+      this.lastPotential.set(state.channelId, tracker.peek(at));
+    }
     state.lastSettledTime = Math.max(state.lastSettledTime, endTime);
     // 单调水位只在真正交付后推进：空片段不改变任何记账。
     state.lastBoundaryAt = at;
     state.completedSessions += 1;
     this.invokeHandler(session);
+  }
+
+  /**
+   * 本轮势能峰值的会话快照（`rate` 模式或尚未观测到峰值时为 `undefined`）。
+   *
+   * `density` 取最后一次入环快照的密度：峰值时刻的密度没有被单独记录，
+   * 而 ρ 在同一轮内的漂移远小于 Q 的量级差，作为质量门的对账口径已经足够。
+   * 必须在 `sessionPeakQuality` 被清零**之前**调用。
+   */
+  private potentialPeakOf(state: GroupCadenceState): DiscussionSession['potentialPeak'] {
+    if (state.options.triggerMode === 'rate' || state.sessionPeakQuality <= 0) {
+      return undefined;
+    }
+    return {
+      quality: state.sessionPeakQuality,
+      density: this.lastPotential.get(state.channelId)?.density ?? 0,
+      burstThreshold: potentialBurstThreshold(
+        state.options,
+        this.qualityBaseline.getRate(state.channelId),
+      ),
+    };
   }
 
   private trimBuffer(state: GroupCadenceState): void {
@@ -1884,6 +2051,9 @@ export class BurstQuiescenceDetector {
           ? this.potentialQualifies(messages, minimumMessages)
           : messages.length >= minimumMessages;
 
+    // 峰值观测同样必须在 `resetSessionTracking` 清零之前取走。
+    const potentialPeak = this.potentialPeakOf(state);
+
     state.buffer = [];
     state.coolingSince = null;
     state.quiescenceDeadline = null;
@@ -1920,6 +2090,7 @@ export class BurstQuiescenceDetector {
       triggerReason: reason,
       // 平息结算交付的是完整一轮讨论：AIMD 可据此正常调节门限。
       partial: false,
+      potentialPeak,
     };
 
     state.phase = 'SUMMARIZING';
@@ -1963,6 +2134,9 @@ export class BurstQuiescenceDetector {
     state.peakRate = 0;
     state.burstCount = 0;
     state.triggerReason = '';
+    // 峰值观测属于「这一轮」：结算 / 切片之后必须清零，否则调度质量门会拿上一轮的高点
+    // 给下一轮放行（峰值只增不减会让门恒定失效）。
+    state.sessionPeakQuality = 0;
   }
 
   private invokeHandler(session: DiscussionSession): void {

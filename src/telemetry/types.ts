@@ -132,6 +132,8 @@ export interface GateStatus {
    * 一样省略本字段——遥测口径必须与状态机一致，不得给 shadow 伪造 Q/ρ 门限。
    */
   rhoMin?: number;
+  /** 本次裁决实际生效的密度下限 ρ_eff = max(rhoMin, densityMultiplier × b_ρ)。 */
+  rhoEff?: number;
 }
 
 /**

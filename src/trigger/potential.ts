@@ -115,6 +115,16 @@ const CODE_UNIT_SLOTS = 0x1000;
 const URL_UNIT_BASE = 0xf000;
 const URL_UNIT_SLOTS = 0x0800;
 
+/**
+ * 话题边界处前段势能的保留系数：`E ← E × factor`。
+ *
+ * 为什么是 0.5 而不是 0：边界只说明「话题转了」，上一段讨论的余温仍是这个群当下的氛围。
+ * 折半既让新话题从接近零的势能起步（不会被前一段的高 Q 直接顶过 Θ_burst，也不需要等满
+ * 一个 τ 才回落），又保留了一部分语境连续性；`E` 与 `N` 同乘该系数，因此密度 ρ = E / N
+ * 不变 —— 边界不该改变「这个群每条消息有多重」的判据口径。
+ */
+export const BOUNDARY_ENERGY_FACTOR = 0.5;
+
 /** 记号查询接口：`Set<string>` 与 `Map<string, number>` 都满足（后者按键存在性判定）。 */
 type GramLookup = { has(gram: string): boolean };
 
@@ -600,6 +610,33 @@ export class PotentialTracker {
       texts.push(this.recent[index].readable);
     }
     return texts;
+  }
+
+  /**
+   * 话题边界：把前段势能按 `factor` 折减，并清空二元组窗口。
+   *
+   * `E_u` 与同核计数 `N` 同乘 `factor`，故：
+   *  - 总势能 `E = Σ E_u` 与有效势能 `Q = E · S_turn` 同比折减（`S_turn` 只看份额，不变）；
+   *  - 信息密度 `ρ = E / N` 原样保持 —— 密度是「该群每条消息的信息量」，与话题无关；
+   *  - `recent` / `gramCounts` 清空：新话题里的词不该被旧话题判成「重复」（否则跨话题的
+   *    常见术语会被 ν 归零，把正常讨论压成噪声）。
+   *
+   * 不触碰 `lastAt`：边界不是消息，时间轴不变；下一次 push 的 Δt 仍按真实间隔衰减。
+   */
+  applyBoundary(factor: number): void {
+    assertFiniteNumber(factor, 'factor');
+    if (factor < 0 || factor > 1) {
+      throw new RangeError(`${TAG} factor 必须落在 [0, 1]，收到 ${factor}`);
+    }
+    if (factor === 1) {
+      return;
+    }
+    for (const [speaker, energy] of this.speakers) {
+      this.speakers.set(speaker, energy * factor);
+    }
+    this.count *= factor;
+    this.recent.length = 0;
+    this.gramCounts.clear();
   }
 
   /** 清空全部状态（常量不变）。 */

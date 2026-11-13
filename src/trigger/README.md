@@ -260,7 +260,8 @@ $$
 
 - 丢弃：`confidence < MIN_BOUNDARY_CONFIDENCE(0.5)`、相位不是 `BURSTING`/`COOLING`、`at <= lastBoundaryAt`（单调水位）、`at` 不落在 `[buffer[0].timestamp, buffer[len-1].timestamp]` 内、主动录制期缓冲 `< 25` 条。
 - **时间基准**：`at` 与缓冲里的 `message.timestamp` 都在**原始时间戳域**，因此判据只与原始域水位 `lastBoundaryAt` 比较；不比较逻辑时间 `lastSettledTime`（逻辑时间可能因未来戳 / 投递滞后永久领先，跨域比较会把每条合法切点都判成陈旧）。「已交付不复切」由 `lastBoundaryAt` + 缓冲区间判据共同保证：缓冲只保存未交付消息。
-- 交付：`timestamp < at` 的消息作为独立 `DiscussionSession`（`partial: true`，`endTime = max(该段最后一条, sessionStartTime)`，`triggerReason` 追加 `；话题边界切分（t=<at>）`），其余留在缓冲；`sessionStartTime` 推进到 `at`、`peakRate` 归零、`completedSessions += 1`、`lastSettledTime` 取最大值。
+- 交付：`timestamp < at` 的消息作为独立 `DiscussionSession`（`partial: true`，`endTime = max(该段最后一条, sessionStartTime)`，`triggerReason` 追加 `；话题边界切分（t=<at>）`），其余留在缓冲；`sessionStartTime` 推进到 `at`、`peakRate` 归零、`sessionPeakQuality` 归零、`completedSessions += 1`、`lastSettledTime` 取最大值。
+- **势能侧**：交付前段之后对跟踪器执行 `PotentialTracker.applyBoundary(BOUNDARY_ENERGY_FACTOR = 0.5)`（$E$ / $N$ 同乘 ⇒ $\rho$ 不变、$Q$ 折半，二元组窗口清空），详见 §4.7；`lastPotential` 同步刷新，冷却闭式解不会沿用折半前的 $E$。
 - **相位不变**：不进入 `SUMMARIZING`、不重算 $t_{\text{cool}}$、不重置平息定时器。
 
 **主动书记员**：`startManualSession` 置 `manualRecording = true` 并强制 `BURSTING`（不清空缓冲、冻结基线学习）；录制期**跳过全部自动相位迁移**（`BURSTING → COOLING` 与自动结算都不触发），缓冲只受三道保护：
@@ -279,14 +280,22 @@ $$
 
 $$
 \Theta_{\text{burst}} = \max\bigl(\Theta_{\min},\; b_Q \cdot \text{burstMultiplier}\bigr), \qquad
-\Theta_{\text{cool}} = \text{coolingRatioThreshold} \cdot \max\Bigl(\tfrac{\Theta_{\min}}{\text{burstMultiplier}},\; b_Q\Bigr)
+\Theta_{\text{cool}} = \min\Bigl(\max\bigl(\text{coolingRatioThreshold} \cdot \max\bigl(\tfrac{\Theta_{\min}}{\text{burstMultiplier}},\; b_Q\bigr),\; Q_{\text{peak}} \cdot \text{peakCoolFraction}\bigr),\; \Theta_{\text{burst}} \cdot 0.99\Bigr)
 $$
 
-- 突发就绪：$Q > \Theta_{\text{burst}}$ **且** $\rho \ge \rho_{\min}$（$Q$ = 有效讨论势能，$\rho$ = 信息密度，见 `potential.ts`）。
+$$
+\rho_{\text{eff}} = \max\bigl(\rho_{\min},\; \text{densityMultiplier} \cdot b_\rho\bigr)
+$$
+
+- 突发就绪：$Q > \Theta_{\text{burst}}$ **且** $\rho \ge \rho_{\text{eff}}$（$Q$ = 有效讨论势能，$\rho$ = 信息密度，见 `potential.ts`）。状态机、`evaluateVerdicts` 与 `metrics.potential`（`rhoEff` / `baselineDensity` 字段）共用同一个 $\rho_{\text{eff}}$，不存在「观测一套、裁决一套」。
 - 冷却起点：$Q$ 触到 $\Theta_{\text{cool}}$ 的时刻。$S_{\text{turn}}$ 在无新消息时恒定，故
   $$t_{\text{cool}} = t_k + \tau \log_2\!\left(\frac{E(t_k)}{\Theta_{\text{cool}} / S_{\text{turn}}}\right)$$
   其中 $t_k$、$E(t_k)$ 取**最后一次入环的消息快照**；$S_{\text{turn}} = 0$（单人独白）或 $Q$ 已越界时取 $t_k$。
 - 冷却门限的种子基线 $\Theta_{\min}/\text{burstMultiplier}$ 只在 $b_Q$ 尚未学到正常值时生效（冷启动 $b_Q = 0$ 时若直接取 $b_Q \cdot \text{coolingRatioThreshold} = 0$，$Q > 0$ 恒不冷却，群会常驻 `BURSTING`）；$b_Q$ 一旦大于种子即退化为原式。
+- **峰值比例冷却**（`peakCoolFraction`，默认 `0.5`）：$\Theta_{\text{cool}}$ 再与 $Q_{\text{peak}} \cdot \text{peakCoolFraction}$ 取大，并**封顶到 $\Theta_{\text{burst}} \times 0.99$**。$Q_{\text{peak}}$ 是本轮 `BURSTING` / `COOLING` 期观测到的最高 $Q$（`GroupCadenceState.sessionPeakQuality`，触发消息本身由 `startBurst` 播种），结算后清零。语义：门限随本轮峰值抬升 ⇒ 高势能场次在仍保有相当残余时就确认回落，避免 $\tau$ 量级的长尾把结算拖到几十分钟；低峰值、或尚未观测到峰值（$Q_{\text{peak}} = 0$）时逐位退化为纯基线口径。封顶保证迟滞带恒成立——$\Theta_{\text{cool}}$ 一旦越过 $\Theta_{\text{burst}}$，相位会在 `BURSTING` / `COOLING` 之间抖动。
+- **密度基线** $b_\rho$（`densityMultiplier`，默认 `1.0`）：与 $b_Q$ 同构的第三个 `BaselineEstimator`（冷启动 `initialRate = 0`，样本是每条入环消息的 `density`），闸门逐条对齐 $b_Q$——`IDLE` 才学 / 突发期冻结 / 静默衰减（底噪下限 0）/ 前 `POTENTIAL_BASELINE_WARMUP = 20` 个样本无条件预热 / 上行滞回参照 $\max(b_\rho, \rho_{\min}) \cdot 1.3 + 0.5$ 且样本须低于 $\rho_{\min} \times 0.85$。$\rho_{\text{eff}} = \max(\rho_{\min}, \text{densityMultiplier} \cdot b_\rho)$：ADR-021 已证 $\rho$ 不是跨群分离轴，该倍数只让下限随本群量级浮动，`0` 表示只用固定 $\rho_{\min}$；冷启动 $b_\rho = 0$ 时逐位退化。`updateOptions` 切回 `rate`、`reset()` / `dispose()` 与 $b_Q$ 同步清理。
+- **话题边界势能衰减**：`noteBoundary → sliceAt` 交付前段之后，对跟踪器执行 `applyBoundary(BOUNDARY_ENERGY_FACTOR = 0.5)`——`E_u` 与同核计数 `N` 同乘系数，因此 $\rho = E/N$ 不变、$Q = E \cdot S_{\text{turn}}$ 折半；`recent` / `gramCounts` 清空，跨话题重复出现的术语不再被 $\nu$ 判成「重复」（否则新话题的正常讨论会被压成噪声）。`lastPotential` 同步刷新，冷却闭式解不会沿用折半前的 $E$。
+- **会话峰值**：`finalize` 与 `flushSlice` / `sliceAt` 在非 `rate` 模式且本轮观测到峰值时，给交付的 `DiscussionSession` 填 `potentialPeak = { quality, density, burstThreshold }`（`density` 取最后一次入环快照的密度）。调度质量门（`dispatchMargin`，见 `plugin/index.ts` 的 `handleQuiescence`）只读这个字段。
 - $b_Q$ 是与速率基线**完全独立**的 `BaselineEstimator`（冷启动 `initialRate = 0`）。学习闸门：`IDLE` 才学、突发期冻结、静默衰减按 `BASELINE_DECAY_HALF_LIFE_MS`（底噪下限 0），并通过两段冷启动兜底，否则逐群自适应在数学上无法启动：
   1. **预热**：前 `POTENTIAL_BASELINE_WARMUP = 20` 个 `IDLE` 样本无条件入库——`b_Q` 从 0 起步时上行滞回退化为 $Q \le 0.5$，而稳态闲聊的 $Q$ 在数十量级，一个样本也学不到；
   2. **冷启动上行参照**：预热后上行滞回的参照取 $\max(b_Q, \Theta_{\min})$，即 $Q \le \max(b_Q,\Theta_{\min}) \cdot 1.3 + 0.5$ 且 $Q < \Theta_{\min} \times 0.85$。$Q$ 从 ~1 爬到数十，若始终用 $b_Q \cdot 1.3$，基线只能按 30% 步进、永远追不上本群日常量级；$b_Q \ge \Theta_{\min}$ 后退化为 §4.3 的原式。
@@ -380,11 +389,13 @@ size: number
 
 `startManualSession` / `stopManualSession` / `restoreManualSession` 的语义见 §4.6（录制期屏蔽自动相位迁移，结束/熔断以 ≥ 2 条为交付下限）。
 
-`GroupCadenceState` 相对初版新增只读字段 `quiescenceFactor: number`：本轮平息期实际采用的动态倍率（未延长为 `1`，延长为 `1.2 ~ 2.2`），供 UI / 诊断读取。
+`GroupCadenceState` 相对初版新增只读字段 `quiescenceFactor: number`：本轮平息期实际采用的动态倍率（未延长为 `1`，延长为 `1.2 ~ 2.2`），供 UI / 诊断读取；`sessionPeakQuality: number`：本轮观测到的最高 $Q$（`BURSTING` / `COOLING` 期逐条更新，结算后清零），供峰值冷却门限与 `DiscussionSession.potentialPeak` 使用。
 
-模块级导出：`DEFAULT_TRIGGER_OPTIONS`、`BUFFER_SOFT_SLICE_MESSAGES`、`DYNAMIC_QUIESCENCE_SAMPLE`、`QUIESCENCE_EXTENSION_BASE / STEP / MAX`、`LONG_MESSAGE_THRESHOLD`、`DEFAULT_MAX_BURST_CEILING_RATIO`、`normalizeTriggerOptions()`、`burstThreshold()`、`computeDynamicQuiescence()`；并再导出 `filter.ts` 的 `evaluateWindow()` / `evaluateWindowEntries()` / `stripMessageMarkup()` / `effectiveTextLength()` / `codePointLength()` 以及 `MIN_EFFECTIVE_TEXT_LENGTH` / `ENTROPY_PREFIX_LENGTH` / `MIN_UNIQUE_SPEAKERS` / `MIN_ENTROPY_RATIO`。
+模块级导出：`DEFAULT_TRIGGER_OPTIONS`、`BUFFER_SOFT_SLICE_MESSAGES`、`DYNAMIC_QUIESCENCE_SAMPLE`、`QUIESCENCE_EXTENSION_BASE / STEP / MAX`、`LONG_MESSAGE_THRESHOLD`、`DEFAULT_MAX_BURST_CEILING_RATIO`、`POTENTIAL_BASELINE_WARMUP`、`BOUNDARY_ENERGY_FACTOR`、`normalizeTriggerOptions()`、`burstThreshold()`、`potentialBurstThreshold()`、`potentialCoolThreshold()`、`effectiveRhoMin()`、`computeDynamicQuiescence()`；并再导出 `filter.ts` 的 `evaluateWindow()` / `evaluateWindowEntries()` / `stripMessageMarkup()` / `effectiveTextLength()` / `codePointLength()` 以及 `MIN_EFFECTIVE_TEXT_LENGTH` / `ENTROPY_PREFIX_LENGTH` / `MIN_UNIQUE_SPEAKERS` / `MIN_ENTROPY_RATIO`。
 
-类型导出：`GroupCadenceState | WindowEntry | DetectorConfig | DetectorDiscardInfo | QuiescenceHandler | TriggerScheduler | CancelTimer | QuiescenceSignals | DynamicQuiescence | WindowEvaluation | WindowMessage`。
+类型导出：`GroupCadenceState | WindowEntry | DetectorConfig | DetectorDiscardInfo | QuiescenceHandler | TriggerScheduler | CancelTimer | QuiescenceSignals | DynamicQuiescence | WindowEvaluation | WindowMessage | TriggerVerdicts`。
+
+`PotentialMetrics`（`types.ts`）新增 `rhoEff: number` 与 `baselineDensity: number`——`metrics.potential.rhoEff` / `baselineDensity` 与状态机裁决同源，消费者无需复算 $b_\rho$；`TriggerVerdicts.potential` 同样带 `rhoEff` / `baselineDensity`，并保留 `rhoMin` 供对照。
 
 `DetectorDiscardInfo`（8 字段）：`{ channelId: string; messageCount: number; minDiscussionMessages: number; peakRate: number; triggerReason: string; startTime: number; endTime: number; messages: ChatMessage[] }`——缓冲不足丢弃时的完整判定依据（`messageCount` 为实际被丢弃的缓冲条数，`triggerReason` 含次级突发波数，`startTime` / `endTime` 为本轮讨论起止的逻辑时间，`messages` 为**被丢弃的消息全集**的只读副本，供宿主留证落盘）。
 
@@ -457,10 +468,13 @@ detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { res
 | `baselineEwmaAlpha` | 0.05 | [1e-4, 1] | 基线学习平滑系数 |
 | `triggerMode` | `'rate'` | `'rate' \| 'potential' \| 'shadow'` | 判据层：`rate` 速率双门限；`potential` 由信息势能裁决相位；`shadow` 仍由速率裁决、只把 `metrics.potential` 写进观测 |
 | `thetaMin` | 20 | **正数** [1e-3, 1e6] | 势能突发门限下限 $\Theta_{\min}$（nat 累加）；`0` 会让冷启动 $\Theta_{\text{cool}} = 0$、永不冷却，故拒绝 |
-| `rhoMin` | 1.2 | [0, 1e6] | 信息密度下限 $\rho_{\min}$（Δnat/条），与 $Q > \Theta_{\text{burst}}$ 构成 AND 双判据 |
+| `rhoMin` | 1.2 | [0, 1e6] | 信息密度下限 $\rho_{\min}$（Δnat/条）；实际闸门用 $\rho_{\text{eff}} = \max(\rho_{\min}, \text{densityMultiplier} \cdot b_\rho)$ |
+| `densityMultiplier` | 1.0 | [0, 100] | 密度基线倍率：让 $\rho$ 的生效下限随本群量级浮动；`0` = 只用固定 `rhoMin`（冷启动 $b_\rho = 0$ 时逐位退化） |
+| `peakCoolFraction` | 0.5 | [0, 1] | 峰值冷却分数：$\Theta_{\text{cool}}$ 叠加本轮峰值 $Q \cdot$ 该分数，封顶 $\Theta_{\text{burst}} \times 0.99$；`0` = 纯基线口径 |
+| `dispatchMargin` | 0（关闭） | [0, 10] | 调度质量门倍数：完整结算的 `potentialPeak.quality < Θ_burst × 该倍数` 时跳过云端调度（判据在 `plugin/index.ts` 的 `handleQuiescence`，本模块只负责填 `potentialPeak`） |
 | `potentialAutoTuning` | 未设置（视同 `false`） | 布尔 | `shadow` 对照时让两套门限同步参与 AIMD（`both` 目标）；关闭时势能侧只吃时间衰减 |
 
-越界、非数值、`maxBufferMessages` 非整数、`triggerMode` 非枚举值、`potentialAutoTuning` 非布尔、以及 `coolingRatioThreshold >= burstMultiplier`（迟滞带消失）一律抛 `RangeError`，不做静默纠正。
+越界、非数值、`maxBufferMessages` 非整数、`triggerMode` 非枚举值、`potentialAutoTuning` 非布尔、以及 `coolingRatioThreshold >= burstMultiplier`（迟滞带消失）一律抛 `RangeError`，不做静默纠正。三个可选增强（`densityMultiplier` / `peakCoolFraction` / `dispatchMargin`）走同一套数值域校验；持久化快照缺字段时分别按 `1.0` / `0.5` / `0`（关闭）解释。
 
 ---
 
@@ -495,6 +509,10 @@ detector.baseline.setInitialRate(channelId, snapshot.metrics.baselineRate, { res
 | **DISCARD-02** | 完备性标记 | 正常 `finalize` 交付 `partial === false` |
 | **DISCARD-03** | 软切片标记 | `flushSlice` 交付 `partial === true`、`triggerReason` 含「软切片」、相位不变 |
 | **DISCARD-04** | 回调异常隔离 | `onDiscard` 抛错仅转交 `onError`；相位仍回 `IDLE`，随后可再次进入 `BURSTING` |
+| **POTENTIAL-13** | 密度基线 $\rho_{\text{eff}}$ | 20 条高密度长文预热后 $b_\rho > \rho_{\min}$、$\rho_{\text{eff}} = b_\rho$；补 2 条四字短句令 $\rho \in (\rho_{\min}, \rho_{\text{eff}})$ 且 $Q > \Theta_{\text{burst}}$ 时 `verdict.ready === false`；`densityMultiplier=0` 对照就绪、`2.0` 时 $\rho_{\text{eff}} = 2b_\rho$；裁决与 `metrics` 同口径 |
+| **POTENTIAL-14** | 峰值比例冷却 | 峰值 0 / 缺省退化基线；$120 \times 0.5 = 60$ 高于基线；任意峰值封顶 $\Theta_{\text{burst}} \times 0.99$；`peakCoolFraction=0` 关闭；扫掠下 $\Theta_{\text{cool}} < \Theta_{\text{burst}}$ 恒成立 |
+| **POTENTIAL-15** | 边界势能衰减 | `applyBoundary(0.5)` 后 $E$ / $N$ 折半、$\rho$ 不变、$Q$ 折半，`recent` / `gramCounts` 清空 ⇒ 跨话题重述仍有 $I > 0$；越界系数抛 `RangeError`；`noteBoundary → sliceAt` 后真实残余势能折半 |
+| **POTENTIAL-16** | 会话峰值 | 势能模式 `finalize` 会话携带 `potentialPeak`（`quality ≥ burstThreshold`、`density > 0`），结算后 `sessionPeakQuality` 归零，$\Theta_{\text{cool}}$ 接线含峰值项且不越 $\Theta_{\text{burst}}$；rate 模式会话无 `potentialPeak` |
 | **DECAY-A** | 静默衰减 + 慢热爬坡 | 基线 4.0、静默 3 小时后首条消息使基线回落至 ~`MIN_BASELINE_FLOOR`；慢热递增流在 01:28~01:30 进入 `BURSTING`，触发速率 ≤ `minBurstRate × 1.8` |
 | **DECAY-B** | 下行学习收敛 | 基线 4.5、持续 3 条/分 5 分钟：基线单调不增并跌破 4.0，相位恒 `IDLE`，无高位死锁 |
 
@@ -508,6 +526,7 @@ node node_modules/typescript/bin/tsc --noEmit   # 0 error
 
 | 日期 | 变更 |
 | :--- | :--- |
+| 2026-11-13 | 势能引擎四项增强（ADR-021 回放落地，均为**代码级**、默认口径尽量保守）：① 新增逐群密度基线 $b_\rho$（与 $b_Q$ 同构的 `BaselineEstimator`，同三层闸门 + 20 样本预热 + 静默衰减），密度闸门改为 $\rho_{\text{eff}} = \max(\rho_{\min}, \text{densityMultiplier} \cdot b_\rho)$，`TriggerVerdicts.potential` 与 `metrics.potential` 增 `rhoEff` / `baselineDensity`（保留 `rhoMin` 对照），冷启动 $b_\rho = 0$ 逐位退化；② `Θ_cool` 叠加本轮峰值 $Q \cdot$ `peakCoolFraction`（默认 0.5）并封顶 $\Theta_{\text{burst}} \times 0.99$，`GroupCadenceState` 新增 `sessionPeakQuality`（触发时播种、结算清零）；③ 话题边界 `sliceAt` 交付前段后执行 `PotentialTracker.applyBoundary(0.5)`（$E$ / $N$ 同乘 ⇒ $\rho$ 不变、$Q$ 折半，二元组窗口清空，`lastPotential` 刷新）；④ `finalize` / `flushSlice` / `sliceAt` 给非 `rate` 模式的会话填 `potentialPeak`，供 `dispatchMargin` 调度质量门使用。新增用例 POTENTIAL-13..16。**注意**：`densityMultiplier` 默认 1.0 会让 `potential` / `shadow` 的密度闸门随群抬升（`rhoMin=0` 不再等价于「关闭密度闸门」，须显式 `densityMultiplier=0`）；`peakCoolFraction` 默认 0.5 会改变 `potential` 模式的冷却时刻；`rate` 模式逐位不变。 |
 | 2026-10-25 | 初版：`BaselineEstimator` + `BurstQuiescenceDetector` + 本 L2/L3 声明；确立双门限迟滞、精确回落时刻、降速学习与 `SUMMARIZING` 闩锁语义 |
 | 2026-11-13 | 线上再标定（ADR-021）：shadow 49 h 对照后全量语料回放（96 A + 40 discards）证明 ρ 与判别无关、`Θ_min=20` 偏低；线上 `thetaMin` 改为 **28**（`koishi.yml` 锚点 + `store.json` 逐群 cadence 同步，两处都要改否则重启被快照覆盖），`rhoMin` 维持 1.2。冻结门限下 A 89% / C1 0% / C2 11%，三天窗口调度精确率 86%。`potential` 切换继续挂起，新门限下再观察 ≥3 天。 |
 | 2026-11-11 | AIMD 新增 `both` 目标：`shadow` 对照时 `potentialAutoTuning=true` 让 `minBurstRate` 与 `thetaMin` 在同一控制器、同一时钟、同一信号下各走一步（`minDiscussionMessages` 只加一次、衰减只算一次）。原因：`shadow` 原先只调 `minBurstRate`，势能侧门限仅吃时间衰减，追不上本群量级——那样比较两套判据等于给势能引擎让子。 |

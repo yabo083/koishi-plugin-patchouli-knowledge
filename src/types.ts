@@ -200,10 +200,10 @@ export interface PotentialMetrics {
    * 冷启动 `b_Q = 0` 时用种子基线保证迟滞带成立（否则 Q > 0 恒不冷却 → 常驻 BURSTING）。
    */
   coolThreshold: number;
-  /** ρ 的逐群日常基线 b_ρ（`densityMultiplier` 生效后的参照，potential/shadow 模式下填充）。 */
-  baselineDensity?: number;
-  /** 生效的密度下限 ρ_eff = max(rhoMin, densityMultiplier × b_ρ)（potential/shadow 模式下填充）。 */
-  rhoEff?: number;
+  /** ρ 的逐群日常基线 b_ρ（`densityMultiplier` 生效后的参照）。 */
+  baselineDensity: number;
+  /** 本次裁决实际生效的密度下限 ρ_eff = max(rhoMin, densityMultiplier × b_ρ)。 */
+  rhoEff: number;
 }
 
 export interface CadenceMetrics {

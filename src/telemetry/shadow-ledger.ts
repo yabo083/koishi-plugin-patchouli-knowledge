@@ -66,6 +66,10 @@ export interface ShadowPotentialSide {
   burstThreshold: number;
   /** 冷却门限 Θ_cool。 */
   coolThreshold: number;
+  /** 本次裁决实际生效的密度下限 ρ_eff（0.8.31+，旧记录缺省）。 */
+  rhoEff?: number;
+  /** ρ 的逐群学习基线 b_ρ（0.8.31+，旧记录缺省）。 */
+  baselineDensity?: number;
 }
 
 /** 相位裁决点：两套判据在同一时刻的结论并列落盘。 */

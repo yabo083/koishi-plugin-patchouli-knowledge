@@ -144,19 +144,23 @@ function isDiscussionSession(value: unknown): value is DiscussionSession {
   return isRecord(value) && typeof value.channelId === 'string' && typeof value.sessionId === 'string';
 }
 
-/** 遥测向量的势能层五元组（`CadenceMetrics.potential` 的子集，口径完全一致）。 */
+/** 遥测向量的势能层七元组（`CadenceMetrics.potential` 的子集，口径完全一致）。 */
 interface PotentialVector {
   quality: number;
   density: number;
   interaction: number;
   baselineQuality: number;
   coolThreshold: number;
+  /** 本次裁决实际生效的密度下限 ρ_eff（旧版探测对象缺失时为 undefined）。 */
+  rhoEff?: number;
+  /** 逐群学习的密度基线 b_ρ。 */
+  baselineDensity?: number;
 }
 
 /** 五个值全部有限才接受该向量；任一缺失即整体放弃，绝不伪造 0。 */
 function readPotentialVector(value: unknown): PotentialVector | null {
   if (!isRecord(value)) return null;
-  const { quality, density, interaction, baselineQuality, coolThreshold } = value;
+  const { quality, density, interaction, baselineQuality, coolThreshold, rhoEff, baselineDensity } = value;
   if (
     !isFiniteNumber(quality) ||
     !isFiniteNumber(density) ||
@@ -166,7 +170,15 @@ function readPotentialVector(value: unknown): PotentialVector | null {
   ) {
     return null;
   }
-  return { quality, density, interaction, baselineQuality, coolThreshold };
+  return {
+    quality,
+    density,
+    interaction,
+    baselineQuality,
+    coolThreshold,
+    ...(isFiniteNumber(rhoEff) ? { rhoEff } : {}),
+    ...(isFiniteNumber(baselineDensity) ? { baselineDensity } : {}),
+  };
 }
 
 /** 读取实例上的方法（含 TS `private` 方法：`private` 只是编译期约束）。 */
@@ -640,14 +652,14 @@ export class PatchouliInspector {
     const ratioThreshold = this.nearMissRatio * gate.threshold;
     const potential =
       gate.rhoMin !== undefined && gate.quality !== undefined && gate.density !== undefined
-        ? { quality: gate.quality, density: gate.density, rhoMin: gate.rhoMin }
+        ? { quality: gate.quality, density: gate.density, rhoMin: gate.rhoMin, rhoEff: gate.rhoEff }
         : null;
     const headline =
       potential === null
         ? `擦肩而过：有效速率 ${gate.rate.toFixed(2)} ≥ ${ratioThreshold.toFixed(2)}` +
           `（门限 ${gate.threshold.toFixed(2)}），发言人 ${gate.speakers}，未进入 BURSTING`
         : `擦肩而过：有效势能 Q ${potential.quality.toFixed(2)} ≥ ${ratioThreshold.toFixed(2)}` +
-          `（Θ_burst ${gate.threshold.toFixed(2)}，ρ ${potential.density.toFixed(2)} ≥ ρ_min ${potential.rhoMin}），` +
+          `（Θ_burst ${gate.threshold.toFixed(2)}，ρ ${potential.density.toFixed(2)} ≥ ρ_eff ${potential.rhoEff?.toFixed(2) ?? potential.rhoMin}），` +
           `发言人 ${gate.speakers}，未进入 BURSTING`;
     this.emit(
       runtime,
@@ -1273,7 +1285,8 @@ export class PatchouliInspector {
     const ready =
       gated === null
         ? rate >= this.nearMissRatio * threshold && evaluation.uniqueSpeakers >= 2
-        : gated.quality >= this.nearMissRatio * threshold && gated.density >= options.rhoMin;
+        : gated.quality >= this.nearMissRatio * threshold &&
+          gated.density >= (gated.rhoEff ?? options.rhoMin);
     const nearMiss = state.phase === 'IDLE' && threshold > 0 && ready;
 
     return {
@@ -1288,7 +1301,7 @@ export class PatchouliInspector {
       buffered: state.buffer.length,
       lastMessageTime: anchor,
       ...(potential ?? {}),
-      ...(gated === null ? {} : { rhoMin: options.rhoMin }),
+      ...(gated === null ? {} : { rhoMin: options.rhoMin, rhoEff: gated.rhoEff ?? options.rhoMin }),
     };
   }
 
