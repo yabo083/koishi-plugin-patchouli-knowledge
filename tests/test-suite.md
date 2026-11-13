@@ -257,6 +257,10 @@
 | **SHADOW-LEDGER-07** | 双判据同口径 | `evaluateVerdicts` 的门限与状态机同一函数（ρ_min / Θ_burst），未知群返回 null | 禁止两套公式 |
 | **TELEMETRY-12** | shadow 裁决落盘接线 | 真实系统三发言人密集消息 → 产生 decision 记录，两侧门限/Q 均为数值，同一结论不重复落盘 | 织入点 + 去重 |
 | **TUNING-10** | AIMD 双轨目标 | `target:'both'` 时 `minBurstRate` 与 `thetaMin` 各走一步，`minDiscussionMessages` 只加一次，衰减只算一次 | shadow 对照公平性 |
+| **TUNING-11** | `LOW_DENSITY` 按质量分连续步进 | `q=0.15` → `thetaMin +2.625` / `minBurstRate +0.44`；`q=0.45` → `+1.875` / `+0.32`：判废越狠收紧越多；`both` 目标两侧各走自身步进、`minDiscussionMessages` 仍只 +1；评分缺失 / `NaN` / 非数值退化为原固定 `+1.5` / `+0.25`，越界评分夹到 `[0,1]`；`FRAGMENTED` / `NOISE_SPAM` / `HIGH_QUALITY` 与评分无关 | `updateParameters` 条件步进断言 |
+| **GATE-06** | 调度质量门跳过 | `trigger.dispatchMargin=1.3`、`potentialPeak={quality:21,burstThreshold:20}`、`partial:false` | 不调 judge、不调 dispatcher、零词条；info 日志含 `peakQ=21.000 < 26.000 = Θ_burst 20.000 × 1.3`；`recordDiscard(kind:'GATE', qualityScore:21)`；门限零步进、无 AIMD 快照 | `handleQuiescence` 真系统 + 手工注入峰值 |
+| **GATE-07** | 关闭与软切片不受影响 | `dispatchMargin=0`（Schema 默认）与 `partial:true` | 同一份「勉强过阈」峰值照常走 judge + dispatcher；软切片仍只走原 AIMD 隔离日志 | 同上 + `Config({}).trigger.dispatchMargin === 0` |
+| **GATE-08** | `GATE` 留证可回放 | `dispatchMargin=1.3` 跳过轮次 | 落一份 `.patchouli/discards/<date>-<sessionId>.json`，`readDiscardDump` 读回 `verdict.kind==='GATE'`、`qualityScore` 为峰值、无 `discardReason`、`recordedAt` 为数值、消息条数与会话一致 | `listDiscardDumps` + `readDiscardDump` |
 | **MASK-12** | 双链人名精确替换 | `[[夜]]` 替换成假名、`[[数值膨胀]]` 原样保留、复合昵称各自映射 | 结构优先（ADR-019） |
 | **LONGIMAGE-09** | 双链渲染 | 人名双链剥括号后包 chip，概念双链保留 | 正文与脱敏同源 |
 | **LONGIMAGE-06** | 降级链共用同一份脱敏视图 | 长图截图整体抛错 → 返回 `null` → 短卡出图，短卡 HTML 不含真实昵称与号码；控制组喂原始视图必须泄露（证明渲染器本身不脱敏、脱敏只在插件侧做一次） | 假 page 渲染链 |
@@ -284,7 +288,7 @@
 ### 三、沉淀与存储维（知识落盘）
 7. **双轨数据自洽**：每次成功沉淀必须同时生成 `raw/sessions/<id>.json`（只读可信源）与 `wiki/debates/<id>.md`（双链词条），二者消息 ID 与时间戳严格对齐。
 8. **索引增量闭环**：`data/llmwiki/index.md` 必须增量写入单行摘要，`data/llmwiki/log.md` 必须追加流水，且不破坏存量格式。
-9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），并在 `.patchouli/discards/` 留下该轮消息全集与判定依据（`kind` 区分 `MODEL` / `FLOOR` / `FAILURE`），不得静默吞没。
+9. **静默舍弃透明度**：讨论消息不足（$<15$ 条）或纯水群触发的丢弃，必须完整上报 `onDiscard` 诊断日志（含 `messageCount`、`peakRate`、`reason`），并在 `.patchouli/discards/` 留下该轮消息全集与判定依据（`kind` 区分 `MODEL` / `FLOOR` / `FAILURE` / `GATE`），不得静默吞没。
 
 ---
 

@@ -509,6 +509,11 @@ export const Config: Schema<PluginOptions> = Schema.object({
     potentialAutoTuning: Schema.boolean()
       .default(false)
       .description('shadow 对照时两套判据门限同步参与 AIMD（同一控制器同一时钟；默认关，仅做对照时开启）'),
+    dispatchMargin: Schema.number()
+      .default(0)
+      .description(
+        '调度质量门：结算后 peakQ < Θ_burst × 此值时跳过云端调度（0=关闭；1.3 表示「过阈 30% 以内不烧一次大模型」）',
+      ),
     rhoMin: Schema.number().default(POTENTIAL_SEEDING.rhoMin).description('信息密度下限 ρ_min（每条平均 nat 增量）'),
   }).description('自适应突发与平息触发器配置（面板按群校准，控制台不展示）').hidden(),
   dispatcher: dispatcherSchema,
@@ -1132,6 +1137,28 @@ export class PatchouliKnowledgeSystem {
     );
 
     try {
+      // 调度质量门（`trigger.dispatchMargin`）：峰值只是**勉强过阈**时不值得烧一次云端大模型。
+      // 判据由势能侧给出（`potentialPeak` 由 detector 在 potential/shadow 结算时填充），
+      // 放在 judge 门控之前：门控要调本地裁判，这一层连裁判都不用调。
+      // 自家闸门不构成证据——跳过时不再做 AIMD 步进（否则「门越紧 → 门限越高」自激）。
+      const margin = this.config.trigger.dispatchMargin ?? 0;
+      const peak = session.potentialPeak;
+      if (
+        session.partial !== true &&
+        peak !== undefined &&
+        margin > 0 &&
+        peak.quality < peak.burstThreshold * margin
+      ) {
+        const threshold = peak.burstThreshold * margin;
+        this.logger?.info(
+          `[Patchouli] 群 ${session.channelId} 峰值质量未达调度门限，跳过云端调度` +
+            `（peakQ=${peak.quality.toFixed(3)} < ${threshold.toFixed(3)}` +
+            ` = Θ_burst ${peak.burstThreshold.toFixed(3)} × ${margin}）`,
+        );
+        await this.recordDiscard(session, { kind: 'GATE', qualityScore: peak.quality });
+        return;
+      }
+
       // §7.3 门控：软切片（partial）语义不完整，不参与门控；裁判未启用时整段跳过。
       // 判为低密度时直接舍弃并把概率交给 AIMD，省下整轮云端大模型调度。
       if (session.partial !== true && this.judgeClient.options.enabled) {

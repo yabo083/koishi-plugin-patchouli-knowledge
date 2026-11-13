@@ -43,15 +43,22 @@ export const DISCARD_DUMP_MAX_BYTES = 8 * 1024 * 1024;
 /** 单条消息内容的落盘截断长度：留证只需要判断"有没有料"，不需要全文。 */
 export const DISCARD_MESSAGE_MAX_CHARS = 2000;
 
-/** 丢弃来源枚举。 */
-export type DiscardKind = 'MODEL' | 'FLOOR' | 'FAILURE';
+/**
+ * 丢弃来源枚举。
+ *
+ * - `MODEL`：云端模型判废；
+ * - `FLOOR`：缓冲不足，根本没调到模型；
+ * - `FAILURE`：运行时失败（网络 / 解析）；
+ * - `GATE`：调度质量门（`trigger.dispatchMargin`）在调用模型前短路——峰值勉强过阈。
+ */
+export type DiscardKind = 'MODEL' | 'FLOOR' | 'FAILURE' | 'GATE';
 
 /** 一轮讨论被丢弃的判定依据。 */
 export interface DiscardVerdict {
   kind: DiscardKind;
   /** 仅 `MODEL` 有值：模型给出的结构化归因。 */
   discardReason?: DiscardReason | null;
-  /** 模型自评知识密度（`FLOOR` 时无值，不调用模型）。 */
+  /** 知识密度评分；`FLOOR` 无值，`GATE` 为门限比较用的峰值质量。 */
   qualityScore?: number;
   /** 仅 `FAILURE` 有值：人类可读的失败说明。 */
   failureReason?: string;

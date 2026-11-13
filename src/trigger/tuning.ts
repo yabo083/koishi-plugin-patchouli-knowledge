@@ -18,8 +18,9 @@
  * 2. **步进反馈**（非对称，小步且方向可逆）：步进只作用于当前判据层的绝对门限
  *    （`rate` / `shadow` → `minBurstRate`，`potential` → `thetaMin`），`minDiscussionMessages`
  *    两层共用：
- *    - `LOW_DENSITY`（日常闲聊误触）：加性增 `minBurstRate +0.25` / `thetaMin +1.5`、
- *      `minDiscussionMessages +1`；
+ *    - `LOW_DENSITY`（日常闲聊误触）：加性增、且**按质量分连续化**——判废越狠（`qualityScore`
+ *      越低）收紧越多：`thetaMin += 0.5 + 2.5×(1−q)`、`minBurstRate += 0.1 + 0.4×(1−q)`、
+ *      `minDiscussionMessages +1`；评分缺失 / 非法退化为原固定步进 `+0.25` / `+1.5`（`q` 夹到 `[0,1]`）；
  *    - `FRAGMENTED`（切太早、话题碎片化）：更看重完整度，`minDiscussionMessages +2`、
  *      同时略降绝对门限 `minBurstRate -0.2` / `thetaMin -1.0`（让稍慢但更完整的讨论也能进入）；
  *    - `NOISE_SPAM`（复读发癫）：物理门限**不动**，交给信息熵/确定性噪声滤波拦截；
@@ -117,7 +118,8 @@ export const HIGH_QUALITY_THRESHOLD = 0.8;
  * 各反馈分支的小步增量：正数收紧门限，负数放宽门限。
  *
  * `rate` 层用 `minBurstRate`，`potential` 层用 `thetaMin`；两者互为镜像（收紧 = 抬高门限），
- * `minDiscussionMessages` 两层共用同一组步进。
+ * `minDiscussionMessages` 两层共用同一组步进。`STEP_LOW_DENSITY` 只在评分缺失 / 非法时兜底，
+ * 有 `qualityScore` 时走 {@link resolveLowDensityStep} 的连续化步进。
  */
 const STEP_LOW_DENSITY: Readonly<TuningParameters> = {
   minBurstRate: 0.25,
@@ -134,6 +136,27 @@ const STEP_HIGH_QUALITY: Readonly<TuningParameters> = {
   minDiscussionMessages: -0.5,
   thetaMin: -1.0,
 };
+
+/**
+ * `LOW_DENSITY` 连续化系数：步进随 `1−q` 线性放大（`q` 已在 `[0,1]` 内）。
+ *
+ * 固定小步分不出「过阈且勉强」与「纯水」两种情况——q=0.45 与 q=0.05 的一轮被同样收紧，
+ * 判废证据白丢。连续化后收缩量 = 下界 + 跨度 × (1−q)：
+ * `thetaMin ∈ [0.5, 3.0]`、`minBurstRate ∈ [0.1, 0.5]`，缺省评分才退回固定 1.5 / 0.25。
+ */
+const LOW_DENSITY_STEP_FLOOR = { minBurstRate: 0.1, thetaMin: 0.5 } as const;
+const LOW_DENSITY_STEP_SPAN = { minBurstRate: 0.4, thetaMin: 2.5 } as const;
+
+/** 本轮 `LOW_DENSITY` 的实际步进：评分缺失 / 非法退化为固定小步。 */
+function resolveLowDensityStep(qualityScore: number | undefined): Readonly<TuningParameters> {
+  if (qualityScore === undefined) return STEP_LOW_DENSITY;
+  const pressure = 1 - qualityScore;
+  return {
+    minBurstRate: LOW_DENSITY_STEP_FLOOR.minBurstRate + LOW_DENSITY_STEP_SPAN.minBurstRate * pressure,
+    minDiscussionMessages: STEP_LOW_DENSITY.minDiscussionMessages,
+    thetaMin: LOW_DENSITY_STEP_FLOOR.thetaMin + LOW_DENSITY_STEP_SPAN.thetaMin * pressure,
+  };
+}
 
 const HOUR_MS = 3_600_000;
 
@@ -247,7 +270,8 @@ export function updateParameters(
     if (reason === 'FRAGMENTED') {
       applyStep(STEP_FRAGMENTED);
     } else if (reason === 'LOW_DENSITY') {
-      applyStep(STEP_LOW_DENSITY);
+      // 判废越狠（q 越低）收紧越多；q 缺失 / 非有限值走固定小步兜底。
+      applyStep(resolveLowDensityStep(qualityScore));
     }
   } else if (qualityScore !== undefined && qualityScore >= HIGH_QUALITY_THRESHOLD) {
     action = 'HIGH_QUALITY';

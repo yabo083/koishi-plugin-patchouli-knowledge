@@ -58,7 +58,8 @@ test('TUNING-03: 舍弃归因驱动非对称小步反馈', () => {
     NOW,
   );
   assert.equal(lowDensity.action, 'LOW_DENSITY');
-  closeTo(lowDensity.parameters.minBurstRate, 6.25, 'LOW_DENSITY 加性增 0.25');
+  // 连续化步进：minBurstRate += 0.1 + 0.4×(1−q)，q=0.1 → +0.46。
+  closeTo(lowDensity.parameters.minBurstRate, 6.46, 'LOW_DENSITY 按质量分收紧 0.46');
   closeTo(lowDensity.parameters.minDiscussionMessages, 13, 'LOW_DENSITY 加性增 1');
 
   const fragmented = updateParameters(
@@ -87,7 +88,7 @@ test('TUNING-03: 舍弃归因驱动非对称小步反馈', () => {
     NOW,
   );
   assert.equal(unknown.action, 'LOW_DENSITY', '未知归因按日常闲聊误触保守收紧');
-  closeTo(unknown.parameters.minBurstRate, 6.25, '未知归因走 LOW_DENSITY 步进');
+  closeTo(unknown.parameters.minBurstRate, 6.46, '未知归因走 LOW_DENSITY 连续步进');
 });
 
 test('TUNING-04: 高价值讨论才放宽，且舍弃判定优先于评分', () => {
@@ -109,7 +110,8 @@ test('TUNING-04: 高价值讨论才放宽，且舍弃判定优先于评分', () 
     NOW,
   );
   assert.equal(discardWins.action, 'LOW_DENSITY');
-  closeTo(discardWins.parameters.minBurstRate, 6.25, '舍弃时无视高分');
+  // 高分舍弃的收紧量更小：minBurstRate += 0.1 + 0.4×(1−0.95) = +0.12。
+  closeTo(discardWins.parameters.minBurstRate, 6.12, '舍弃时无视高分，但只按该分值小幅收紧');
 });
 
 test('TUNING-05: 硬限幅恒成立（minBurstRate 3~8 / minDiscussionMessages 6~16 / thetaMin 10~60）', () => {
@@ -172,7 +174,8 @@ test('AIMD-08: target=potential 时步进作用于 Θ_min，速率门限零步�
     potential,
   );
   assert.equal(lowDensity.action, 'LOW_DENSITY');
-  closeTo(lowDensity.parameters.thetaMin, 21.5, 'LOW_DENSITY 抬高 Θ_min 1.5');
+  // 连续化：thetaMin += 0.5 + 2.5×(1−q)，q=0.1 → 0.5 + 2.25 = +2.75。
+  closeTo(lowDensity.parameters.thetaMin, 22.75, 'LOW_DENSITY 按质量分抬高 Θ_min 2.75');
   closeTo(lowDensity.parameters.minBurstRate, 6, '势能层的步进不移动速率门限');
   closeTo(lowDensity.parameters.minDiscussionMessages, 13, '完整度门限照常加性增 1');
 
@@ -261,4 +264,72 @@ test('TUNING-10: target=both 同步步进两套绝对门限，衰减只算一次
     'minDiscussionMessages 只加一次，不能两倍步进',
   );
   closeTo(both.decayFactor, 1, '同一时刻调用衰减为 1，不存在双倍衰减');
+});
+
+test('TUNING-11: LOW_DENSITY 按质量分连续收紧，both 目标两侧同步', () => {
+  const atAnchor = { ...ANCHOR, lastUpdated: NOW };
+  const tune = (signal, target) => updateParameters(atAnchor, signal, ANCHOR, NOW, { target });
+  const lowSignal = { shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.15 };
+  const mildSignal = { shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.45 };
+
+  const lowBoth = tune(lowSignal, 'both');
+  const mildBoth = tune(mildSignal, 'both');
+  const lowRate = tune(lowSignal, 'rate');
+  const lowPotential = tune(lowSignal, 'potential');
+
+  // q=0.15 → Θ_min +2.625（≈+2.6）、速率 +0.44；q=0.45 → Θ_min +1.875（≈+1.9）、速率 +0.32。
+  closeTo(lowBoth.parameters.thetaMin, 20 + 2.625, '低分判废的 Θ_min 步进 = 0.5 + 2.5×0.85');
+  closeTo(lowBoth.parameters.minBurstRate, 6 + 0.44, '低分判废的速率步进 = 0.1 + 0.4×0.85');
+  closeTo(mildBoth.parameters.thetaMin, 20 + 1.875, '中低分判废的 Θ_min 步进 = 0.5 + 2.5×0.55');
+  closeTo(mildBoth.parameters.minBurstRate, 6 + 0.32, '中低分判废的速率步进 = 0.1 + 0.4×0.55');
+
+  assert.ok(
+    lowBoth.parameters.thetaMin > mildBoth.parameters.thetaMin,
+    '判废越狠（q 越低）Θ_min 收紧越多',
+  );
+  assert.ok(
+    lowBoth.parameters.minBurstRate > mildBoth.parameters.minBurstRate,
+    '判废越狠（q 越低）速率门限收紧越多',
+  );
+
+  // both：两侧各走自身步进，完整度门限只加一次，衰减只算一次。
+  closeTo(lowBoth.parameters.minBurstRate, lowRate.parameters.minBurstRate, 'both 的速率侧等于 rate 分支');
+  closeTo(lowBoth.parameters.thetaMin, lowPotential.parameters.thetaMin, 'both 的势能侧等于 potential 分支');
+  closeTo(lowBoth.parameters.minDiscussionMessages, 13, 'minDiscussionMessages 恒 +1，不双倍');
+  closeTo(lowBoth.decayFactor, 1, '同一时刻调用衰减为 1');
+
+  // 评分缺失 / 非法：退化为原固定步进 +0.25 / +1.5（老信号行为逐位不变）。
+  const cases = [
+    ['缺失', { shouldDiscard: true, discardReason: 'LOW_DENSITY' }],
+    ['NaN', { shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: Number.NaN }],
+    ['非数值', { shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: '0.2' }],
+  ];
+  for (const [label, signal] of cases) {
+    const update = tune(signal, 'both');
+    closeTo(update.parameters.thetaMin, 21.5, `${label}评分退化为固定 Θ_min +1.5`);
+    closeTo(update.parameters.minBurstRate, 6.25, `${label}评分退化为固定速率 +0.25`);
+  }
+
+  // 评分越界夹到 [0,1]：只剩步进下界 / 上界。
+  closeTo(tune({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 2 }, 'both').parameters.thetaMin, 20.5, '上限夹紧后 Θ_min 步进 = 0.5');
+  closeTo(tune({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 2 }, 'both').parameters.minBurstRate, 6.1, '上限夹紧后速率步进 = 0.1');
+  closeTo(tune({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: -1 }, 'both').parameters.thetaMin, 23, '下限夹紧后 Θ_min 步进 = 3.0');
+  closeTo(tune({ shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: -1 }, 'both').parameters.minBurstRate, 6.5, '下限夹紧后速率步进 = 0.5');
+
+  // 其余分支与评分无关（连续化只作用于 LOW_DENSITY）。
+  const fragmentedLow = tune({ shouldDiscard: true, discardReason: 'FRAGMENTED', qualityScore: 0.05 }, 'both');
+  const fragmentedHigh = tune({ shouldDiscard: true, discardReason: 'FRAGMENTED', qualityScore: 0.95 }, 'both');
+  closeTo(fragmentedLow.parameters.thetaMin, 19, 'FRAGMENTED 的 Θ_min 步进与评分无关');
+  closeTo(fragmentedLow.parameters.minBurstRate, 5.8, 'FRAGMENTED 的速率步进与评分无关');
+  closeTo(fragmentedHigh.parameters.thetaMin, fragmentedLow.parameters.thetaMin, 'FRAGMENTED 不随评分漂移');
+  assert.deepEqual(
+    tune({ shouldDiscard: true, discardReason: 'NOISE_SPAM', qualityScore: 0.02 }, 'both').parameters,
+    ANCHOR,
+    'NOISE_SPAM 恒零步进',
+  );
+  closeTo(
+    tune({ shouldDiscard: false, qualityScore: 0.8 }, 'both').parameters.thetaMin,
+    19,
+    'HIGH_QUALITY 固定放宽 1.0，与评分高低无关',
+  );
 });

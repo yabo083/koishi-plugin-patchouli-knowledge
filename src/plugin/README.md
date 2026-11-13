@@ -154,7 +154,8 @@ Schema.object({
 
 ### 3.4 软切片反馈隔离（AIMD 跳过条件）
 
-`handleQuiescence` 里质量信号 → AIMD 门限步进的链路有唯一一个跳过条件：
+`handleQuiescence` 里质量信号 → AIMD 门限步进的链路有两个跳过条件：软切片（本节）与
+调度质量门（§3.4.1，在更早的位置直接 `return`，连调度都不发生）。软切片的代码如下：
 
 ```ts
 if (session.partial === true) {           // 软切片：进行中讨论的中间段
@@ -174,6 +175,32 @@ if (session.partial === true) {           // 软切片：进行中讨论的中�
 - **缓冲不足未沉淀**：`DetectorConfig.onDiscard` 已接到 `logger.info`，文案形如
   `[Patchouli] 群 <id> 讨论不足未沉淀：缓冲 N 条 < 下限 M 条（峰值 R/m）`；
   这是「本轮什么都没发生」的唯一解释来源，与插件故障严格可区分。
+
+### 3.4.1 调度质量门（`trigger.dispatchMargin`）
+
+AIMD 之外的**省钱闸门**：结算峰值只是勉强过阈时，不必烧一次云端大模型。
+
+```ts
+const margin = this.config.trigger.dispatchMargin ?? 0;   // 默认 0 = 关闭
+if (session.partial !== true && peak !== undefined && margin > 0 &&
+    peak.quality < peak.burstThreshold * margin) {
+  logger.info(`… 峰值质量未达调度门限，跳过云端调度（peakQ=… < … = Θ_burst … × ${margin}）`);
+  await this.recordDiscard(session, { kind: 'GATE', qualityScore: peak.quality });
+  return;                                                 // 不调 judge、不调 dispatcher、不做 AIMD
+}
+```
+
+| 项 | 值 |
+| :--- | :--- |
+| 配置 | `trigger.dispatchMargin`，默认 **0（关闭）**；`1.3` ≈「过阈 30% 以内不调度」 |
+| 判据来源 | `session.potentialPeak`（`{ quality, density, burstThreshold }`，由 detector 在 potential/shadow 结算时填充） |
+| 生效范围 | 仅 `partial !== true` 的完整结算；软切片与 rate 模式（无 `potentialPeak`）天然不受影响 |
+| 位置 | judge 门控**之前**：连本地裁判都不调，更不调云端模型 |
+| 留证 | `recordDiscard(session, { kind: 'GATE', qualityScore })`，日志 `info` 级 |
+| 反馈 | **不做 AIMD 步进**——自家闸门不构成证据，否则「门越紧 → 门限越高」自激 |
+
+为什么默认关：判废口径来自 shadow 对照（三天窗口 13/14 次调度被模型判废，多数是「过阈但勉强」），
+`dispatchMargin=1.3` 能把这类调用整轮省掉；但对照实验期间必须保持默认 0，否则对照组数据被污染。
 
 ### 3.5 公开面已下线；长图改走管理面 `/api/card/:id`
 
@@ -349,3 +376,11 @@ if (!filename2.startsWith(this.root) && !filename2.includes('node_modules')) ret
   `inject.optional` 已声明 `console`，未安装控制台时静默跳过；
 - 客户端产物 `client/dist/index.js` 为纯 ESM（`export default function (ctx)`），零外部依赖，
   不使用 `window.open` 与 iframe，静置 5 秒自动收回为右下角胶囊徽章（可拖动，位置仅当前会话保留）。
+
+---
+
+## 6. 变更记录
+
+| 日期 | 变更 |
+| :--- | :--- |
+| 2026-11-13 | 新增调度质量门 `trigger.dispatchMargin`（默认 0 = 关闭）：结算后 `potentialPeak.quality < Θ_burst × margin` 时在 judge 门控之前短路，留证 `kind:'GATE'` 且不做 AIMD 步进；AIMD 的 `LOW_DENSITY` 步进同时按 `qualityScore` 连续化（判废越狠收紧越多），`FRAGMENTED` / `NOISE_SPAM` / `HIGH_QUALITY` 不变。 |

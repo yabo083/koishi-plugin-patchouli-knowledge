@@ -170,13 +170,14 @@ sequenceDiagram
 | `listDiscardDumps(dir)` | `(string) => Promise<string[]>` | 列出留证绝对路径，**按写入时间升序**；目录不存在返回 `[]` |
 | `pruneDiscardDumps(dir, { limit?, maxBytes? })` | `(string, DiscardRetention) => Promise<string[]>` | 按份数 + 字节双重上限滚动删除，返回被删路径 |
 
-`DiscardVerdict.kind` 三态严格区分丢弃来源：
+`DiscardVerdict.kind` 四态严格区分丢弃来源：
 
 | kind | 触发点 | 携带字段 |
 | :--- | :--- | :--- |
 | `MODEL` | 模型明确判定不值得沉淀 | `discardReason` + `qualityScore` |
 | `FLOOR` | 未调用模型，缓冲条数 `< minDiscussionMessages`（L-01 冷群保护） | `minDiscussionMessages` |
 | `FAILURE` | 运行时失败（模型 / 网络 / 输出不可解析） | `failureReason` + `qualityScore` |
+| `GATE` | 调度质量门（插件 `trigger.dispatchMargin`）在调用模型前短路：`potentialPeak.quality < Θ_burst × margin` | `qualityScore`（本轮峰值质量） |
 
 调用方（`src/plugin`）把落盘包在 `try/catch` 内：留证失败只记告警，**绝不影响沉淀主流程与 AIMD 闭环**。
 
