@@ -193,11 +193,17 @@ export interface PotentialMetrics {
   /** 突发门限 Θ_burst = max(thetaMin, b_Q × burstMultiplier)。 */
   burstThreshold: number;
   /**
-   * 冷却门限 Θ_cool = coolingRatioThreshold × max(thetaMin / burstMultiplier, b_Q)。
+   * 冷却门限 Θ_cool = max(coolingRatioThreshold × max(thetaMin / burstMultiplier, b_Q),
+   *                      sessionPeakQuality × peakCoolFraction)，
+   * 封顶在 Θ_burst × 0.99 之下，迟滞带恒成立。
    *
    * 冷启动 `b_Q = 0` 时用种子基线保证迟滞带成立（否则 Q > 0 恒不冷却 → 常驻 BURSTING）。
    */
   coolThreshold: number;
+  /** ρ 的逐群日常基线 b_ρ（`densityMultiplier` 生效后的参照，potential/shadow 模式下填充）。 */
+  baselineDensity?: number;
+  /** 生效的密度下限 ρ_eff = max(rhoMin, densityMultiplier × b_ρ)（potential/shadow 模式下填充）。 */
+  rhoEff?: number;
 }
 
 export interface CadenceMetrics {
