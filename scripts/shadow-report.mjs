@@ -376,7 +376,7 @@ function buildConclusion(stats) {
     );
   }
   sentences.push(
-    `会话共结算 ${sessionStats.total} 轮：finalized ${sessionStats.finalized}、discarded ${sessionStats.discarded}，实际投递 ${sessionStats.delivered} 条。`,
+    `会话共结算 ${sessionStats.total} 轮：finalized ${sessionStats.finalized}、discarded ${sessionStats.discarded}；其中 ${sessionStats.delivered} 轮进入调度管线，真实产出以「调度产出」的 success 为准（session.delivered 只表示结算出了会话对象，不代表群里拿到词条）。`,
   );
   return sentences.join('');
 }
@@ -437,11 +437,11 @@ function renderMarkdown(stats, meta) {
   lines.push('| --- | --- |');
   lines.push(`| finalized | ${sessionStats.finalized} |`);
   lines.push(`| discarded | ${sessionStats.discarded} |`);
-  lines.push(`| 投递条数合计 | ${sessionStats.delivered} |`);
+  lines.push(`| 进入调度的轮次 | ${sessionStats.delivered} |`);
   lines.push(`| messages min/median/max | ${fmt(sessionStats.msgMin)} / ${fmt(sessionStats.msgMedian)} / ${fmt(sessionStats.msgMax)} |`);
   lines.push('');
   if (byChannel.size > 0) {
-    lines.push('| 群 | finalized | discarded | 投递 | messages 中位数 |');
+    lines.push('| 群 | finalized | discarded | 进入调度 | messages 中位数 |');
     lines.push('| --- | --- | --- | --- | --- |');
     for (const [channelId, agg] of [...byChannel.entries()].sort()) {
       lines.push(`| ${channelId} | ${agg.finalized} | ${agg.discarded} | ${agg.delivered} | ${fmt(median(agg.messages))} |`);
