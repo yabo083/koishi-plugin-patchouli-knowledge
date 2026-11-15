@@ -9,7 +9,7 @@
  */
 
 /** 端点协议标识。新增协议时扩展此联合类型并在注册表登记。 */
-export type ProtocolId = 'responses' | 'chat-completions';
+export type ProtocolId = 'responses' | 'gemini' | 'chat-completions';
 
 /** 输出格式三态：JSON 对象 / 严格 Schema / 纯文本。 */
 export type ProtocolFormat = 'json_object' | 'structured' | 'text';
@@ -61,8 +61,11 @@ export interface ModelProtocol {
   readonly id: ProtocolId;
   /** 人类可读名称，用于日志。 */
   readonly label: string;
-  /** 实际请求端点（`baseURL` 已归一化）。 */
-  url(baseURL: string): string;
+  /**
+   * 实际请求端点（`baseURL` 已归一化）。
+   * `model` 只在 URL 里嵌模型名的协议（Gemini `.../models/{model}:generateContent`）使用。
+   */
+  url(baseURL: string, model?: string): string;
   build(input: ProtocolBuildInput): ProtocolHttpRequest;
   /** 读取 HTTP 响应：可自行决定 JSON / SSE 流式解析。 */
   read(response: Response): Promise<ProtocolCompletion>;

@@ -55,16 +55,17 @@
 | **TELEMETRY-07** | 挂载语法糖与可注入阈值 | `attachTelemetry(system)` 与 `new PatchouliInspector().attachTelemetry(system)` 等价且重复挂载幂等；`nearMissRatio=0.5` 时 3 条/分即判定擦肩而过（默认 0.7 需 4.2 条/分），`nearMissCooldownMs` 原样透出到 trace | 自定义 Inspector 行为断言 |
 | **TELEMETRY-08** | `GET <base>/api/telemetry` 契约 | 已挂载时回 `attached: true` + 频道快照（闸门 / 动量 / 基线账本 / traces / counters）+ 全局 totals，可 JSON 序列化；宿主替身无 inspector 时回基础空结构（`attached: false`、空 channels/traces），载荷形状恒定 | 注册模拟 Router 后调用处理器 |
 
-### 配置联动与发言人链路补充用例 (CONFIG-01 ~ CONFIG-05 / API-PROMPT-01 ~ API-PROMPT-04 / DISPATCH-03 ~ DISPATCH-06 / API-ENTRY-01)
+### 配置联动与发言人链路补充用例 (CONFIG-01 ~ CONFIG-05 / API-PROMPT-01 ~ API-PROMPT-04 / DISPATCH-03 ~ DISPATCH-08 / PROTOCOL-01 ~ PROTOCOL-11 / API-ENTRY-01)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
-| **CONFIG-01** | 全新安装默认配置 | `dispatcher.provider='chatluna'`；解析结果**不含** `chatlunaPreset` / `systemPromptPreset` / `customSystemPrompt` / `baseURL` / `apiKey` / `responseFormat`；表单字段集恒为 `provider` / `model` / `temperature` / `maxTokens` / `enableAutoTuning` | `Config({})` 解析断言 + 分支 `dict` 键集断言 |
-| **CONFIG-02** | chatluna 分支字段集 | chatluna 分支只声明 `provider/model`（ChatLuna 角色预设彻底移除）；`apiKey`、`baseURL` 仅存在于 standalone 分支 | 遍历 `Schema.intersect`/`union` 分支 `dict` |
-| **CONFIG-03** | standalone 默认值与必填 | `baseURL='https://api.openai.com/v1'`、`model='gpt-4o-mini'`、`responseFormat='json_object'`；缺 `apiKey` 抛 `ValidationError` | `Config(...)` 解析 / `assert.throws` |
-| **CONFIG-04** | 响应协议三态 | `json_object` / `structured` / `text` 均通过；非法值被拒绝 | 枚举解析断言 |
-| **CONFIG-05** | Schema 序列化契约 | 序列化 JSON 含 `role:"dynamic"` 的 `model` 键、`chatluna`/`standalone` 分支、`json_object`/`structured`、`enableAutoTuning`，且**不含** `systemPromptPreset` / `customSystemPrompt` / `role:"textarea"`、无 `preset` 动态键、`auto` 与 `_preview` | `Config.toJSON()` 字符串断言 |
+| **CONFIG-01** | dispatcher 条件表单与默认值 | `dispatcher` 是 `intersect([object, union, object])`；provider 下拉**只有** `chatluna` / `custom`（`standalone` / `auto` 留在枚举里但 `meta.hidden`）；`Config({})` → `provider='chatluna'`、`model='无'`、`temperature=0.3`、`maxTokens=6000`、`enableAutoTuning=true`，且解析结果不含 `chatlunaPreset` / `systemPromptPreset` / `customSystemPrompt` | `Config({})` 解析 + 分支 `dict` / `meta.hidden` 断言 |
+| **CONFIG-02** | 分支字段集 | ChatLuna 分支只有 `provider` + `model`（`role:dynamic`、`extra.name='model'`、默认 `无`），其 const **不带** `required`（默认值省略兼容）；custom 分支为 `baseURL` / `apiKey`(`secret`) / `model` / `protocol` / `responseFormat`，其中 `protocol` 默认 `auto` 且与 `responseFormat` 均 `.hidden()`；公共段 `temperature` / `maxTokens` / `enableAutoTuning` 全 `.hidden()` | 遍历 `intersect` 元素与分支 `dict` |
+| **CONFIG-03** | custom 默认值 | 只给 `provider:'custom'` + 三个可见项时补齐 `protocol='auto'`、`responseFormat='json_object'`、`maxTokens=6000`；给定端点字段原样保留 | `Config(...)` 解析断言 |
+| **CONFIG-04** | 历史 provider 兼容 | `provider:'standalone'` / `'auto'` 通过校验且解析后保持原值，`baseURL` / `apiKey` / `model` 不丢（运行时再归一化为 custom） | `Config(...)` 解析断言 |
+| **CONFIG-05** | Schema 序列化契约 | 序列化 JSON 含 `role:"dynamic"`（模型下拉与相册候选）、`role:"secret"`、`chatluna`/`custom`/`auto`、`responses`/`gemini`/`chat-completions`、`json_object`/`structured`，且**不含** `systemPromptPreset` / `customSystemPrompt` / `role:"textarea"` / `_preview` / `iframe` | `Config.toJSON()` 字符串断言 |
 | **CONFIG-06** | 知识周报表单 | `topicDelivery.cron` 是「知识周报」分组的**第一个**字段（string，默认 `30 4 * * 1`）；`albums` 内层为 `any` + `role:dynamic` + `extra.name='patchouli.album'` | `Config.dict.topicDelivery.dict` 键序 / meta 断言 |
+| **CONFIG-07** | provider 写回幂等 | `Config({dispatcher:{provider:'custom',…}})` 解析后 `provider==='custom'`；二次 / 三次写回字段完全一致 | 反复 `Config(Config(...))` |
 | **API-PROMPT-01** | 提示词查阅接口 | `GET <base>/api/prompt` 回传 `defaultPrompt` / `concisePrompt` 全文、`customPrompt=''`、`isCustom=false`，且 `effectivePrompt === defaultPrompt`；载荷不再含 `preset`；GET 纯读：不写配置、不创建落盘文件 | 注册模拟 Router 后调用处理器 + 文件存在性断言 |
 | **API-PROMPT-02** | 提示词热更新与落盘 | `POST <base>/api/prompt` 写入 `customPrompt` 后回传 `isCustom=true` 并自动补齐输出契约，同时原子写入 `<wikiDir>/.patchouli/custom-prompt.txt`（内容与提交逐字一致）；共享同一份配置对象的 `ModelDispatcher` 下一轮请求的系统消息即为新提示词；`customPrompt:''` 一键恢复：清空内存、删除落盘文件、回落内置提示词 | 捕获 `fetch` 请求体 + 真实临时文件断言 |
 | **API-PROMPT-03** | 缺省与非法载荷 | 未提供 `customPrompt` 收敛为空串（恢复默认）；非对象请求体返回 400 且不改动现有配置 | 处理器返回码与配置快照断言 |
@@ -72,10 +73,18 @@
 | **DISPATCH-03** | Markdown 降级保留发言人 | `## 参与者` → `participants`；`- 质疑者：X` → `opponents`；`buildWikiEntry` 合并会话发言人后不丢人 | `parseMarkdownAnalysis` + `buildWikiEntry` 断言 |
 | **DISPATCH-04** | 端点协议与格式映射 | 默认请求 `POST /responses`：system → `instructions`、其余 → `input[]`、`max_output_tokens`、`stream:true`、`store:false`、`prompt_cache_key`；`json_object` → `text.format={type:'json_object'}`；`structured` → `text.format={type:'json_schema',name:'patchouli_wiki_entry',strict:true,schema}`；`text` 不发 `text`；400 提及 `text.format` 时去掉格式重发一次；显式 `protocol:'chat-completions'` 时回到 `/chat/completions` + `messages` + `response_format` | 捕获 `fetch` 请求体与 URL 断言 |
 | **DISPATCH-05** | 自评与失败三态 | 同原 DISPATCH-02/05：舍弃归一化、`qualityScore` 恒存在、运行时失败可区分 | 返回值断言 |
+| **DISPATCH-07** | provider 二值与历史值兼容 | `normalizeDispatcherProvider`：`custom` / `standalone` → `custom`，`chatluna` / `auto` / 未知 → `chatluna`；`custom` 即使注入 ChatLuna 也不调用 invoker；旧 `auto` 在 ChatLuna 异常时回退自定义端点；旧 `standalone` 恒走自定义端点 | `normalizeDispatcherProvider` + `route` / invoker 计数断言 |
+| **DISPATCH-08** | 历史配置 + auto 协议探测 | `provider:'standalone'` + Gemini `baseURL`：未发请求前 `protocolId='gemini'`、`chatUrl` 以 `:generateContent` 结尾；`probe()` 命中 `/v1beta/models/gemini-2.5-flash:generateContent` 且 `probe.protocol='gemini'` | 捕获 `fetch` URL + 自检结果断言 |
 | **PROTOCOL-01** | 未知协议回退 | `protocol:'future-rpc'` → `protocolId='responses'`，`chatUrl` 以 `/responses` 结尾，构造期告警但不阻断 | `ModelDispatcher.protocolId` |
 | **PROTOCOL-02** | Responses 流式 | SSE `response.output_text.delta` 累加；`response.completed` 提供完整 output 与 usage；`cached_tokens` 透传；`[DONE]` 忽略 | 手工 `ReadableStream` 事件序列 |
 | **PROTOCOL-03** | 流式缺 output | 只有 delta、completed 不含 output 时用累加正文 + completed usage 还原 | 同上 |
 | **PROTOCOL-04** | 流式失败 | `response.failed` / `error` 事件转成不可重试的协议错误 | `ProtocolParseError` |
+| **PROTOCOL-06** | Gemini 请求形状 | URL 容忍 bare host / `.../v1beta[/]` / 完整 `.../models/<m>:generateContent`；system → `systemInstruction`，user/assistant → `contents[]`（`user` / `model`，相邻同角色合并）；`json_object` / `structured` → `responseMimeType='application/json'`，`text` 省略；鉴权走 `x-goog-api-key` 头，URL 不含 `key=` | 请求体 / 头 / URL 断言 |
+| **PROTOCOL-07** | Gemini 响应解析 | `candidates[0].content.parts[].text` 拼接（跳过 thought 分片）、`usageMetadata.totalTokenCount` → `tokensUsed`、`MAX_TOKENS` → `length`；`promptFeedback.blockReason` / 空 `candidates` 抛 `ProtocolParseError` | `geminiProtocol.parse` 断言 |
+| **PROTOCOL-08** | 探测链顺序 | `auto` + Gemini 端点 → `gemini` → `chat-completions`；其余端点 → `responses` → `chat-completions`；显式协议单元素；未知 id 回退 `responses`；`auto` 不在 `MODEL_PROTOCOLS` | `resolveProtocolChain` / `MODEL_PROTOCOLS` 断言 |
+| **PROTOCOL-09** | 自动降级与缓存 | `/responses` 404 → 同一次调度改发 `/chat/completions` 并成功；`protocolId` 固定为 `chat-completions`，第二次调度不再请求 `/responses`；日志只含协议切换与状态码，无正文与密钥 | 捕获 `fetch` 序列 + 日志断言 |
+| **PROTOCOL-10** | Gemini 端点自动走原生协议 | 未发请求前主候选即 `gemini`；请求 `/v1beta/models/{model}:generateContent` 且带 `x-goog-api-key`；`probe().protocol === 'gemini'` | 捕获 URL / 头 + 自检透出断言 |
+| **PROTOCOL-11** | 降级边界 | 400 `Unknown url` → 顺延；Gemini 400 `API key not valid`、429、显式协议 404 均不切换协议（各自只发一次请求）；链尾 404 两条协议各试一次后按普通 HTTP 失败返回 | 捕获 `fetch` 序列 + `protocolId` 断言 |
 | **API-ENTRY-01** | 词条详情 API 发言人回传 | `/api/entries/:id` 返回 `participants[]`、`debateMatrix[].proponents/opponents/counterArguments`、共识/未决/引用，且 `markdown` 含 `Participants: [[...]]` | 注册模拟 Router 后调用详情处理器 |
 
 ### 词条编辑 / 删除 / 清空补充用例 (API-EDIT-00 ~ API-EDIT-08)
@@ -237,7 +246,7 @@
 | **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
 | **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |
 | **LONGIMAGE-05** | 截图路径 | `fullPage` 优先；超 `maxHeight` 走视口 + `clip`；宿主不支持 `fullPage` 时回退；任何路径 `page.close()` 恰好一次 | 截图调用序列断言 |
-| **CONFIG-07** | provider 持久化回归 | `Config({dispatcher:{provider:'standalone',apiKey:'sk-test'}})` 解析后 `provider==='standalone'`；二次/三次写回幂等；端点字段不再被分支默认值覆盖 | 扁平 Schema 直接回归线上事故 |
+| **CONFIG-07** | provider 写回幂等 | `Config({dispatcher:{provider:'custom',apiKey:'sk-test',baseURL:'https://x.example/v1',model:'m'}})` 解析后 `provider==='custom'`；二次/三次写回字段完全一致；历史 `standalone` / `auto` 由 CONFIG-04 覆盖 | 条件 Schema 反复写回回归 |
 | **SCRIBE-01** | 主动书记员启停 | `startManualSession` 即入 `BURSTING`；随后 4 条消息间隔 10 分钟**不**自动平息、不交付、不丢弃；`stopManualSession` 立即交付全部 4 条（`partial:false`）并进入 `SUMMARIZING`，`completeSummarizing` 回 `IDLE` | 真实探测器 + 注入时钟/调度器 |
 | **SCRIBE-02** | 录制期软切片与 2h 熔断 | 125 条时第 120 条触发一次软切片（`partial:true`、120 条、相位仍 `BURSTING`、`manualRecording` 保持）；随后静默 2h1m 由录制期专用定时器熔断，交付剩余 5 条并复位 | `MAX_MANUAL_IDLE_MS` 熔断路径 |
 | **SCRIBE-03** | 进程重启恢复 | 落盘 10 条 → 销毁实例 → `restoreScribeSessions` 恢复 `manualRecording` 与 10 条缓冲 → 续写 5 条 → `rec off` 一次交付 15 条 | `ScribeStore` + `detector.restoreManualSession` 端到端 |
@@ -314,6 +323,14 @@
 | **DELIVERY-BATCH-03** | 无投递服务时结构化失败，不抛出 | `delivery-batch.test.mjs` |
 | **DELIVERY-BATCH-04** | 空目标表直接成功返回，不发任何请求 | `delivery-batch.test.mjs` |
 | **PROTOCOL-05** | 流式读取超时归类为可重试传输失败，而不是「响应不可解析」 | `dispatcher.test.mjs` |
+| **DISPATCH-07** | provider 二值归一化与通道语义（历史 `auto` / `standalone` 兼容） | `dispatcher.test.mjs` |
+| **DISPATCH-08** | 历史配置 + Gemini 端点自动探测原生协议 | `dispatcher.test.mjs` |
+| **PROTOCOL-06** | Gemini URL 归一化与请求体形状（systemInstruction / contents / generationConfig） | `protocols.test.mjs` |
+| **PROTOCOL-07** | Gemini 响应解析（parts 拼接、usage、MAX_TOKENS、blockReason） | `protocols.test.mjs` |
+| **PROTOCOL-08** | 协议注册表与自动探测链顺序 | `protocols.test.mjs` |
+| **PROTOCOL-09** | auto 探测在 404 时顺延协议并缓存结果 | `protocols.test.mjs` |
+| **PROTOCOL-10** | Gemini 端点自动走原生协议并把生效协议透出自检 | `protocols.test.mjs` |
+| **PROTOCOL-11** | 降级边界：凭据 / 限流 / 显式协议都不切换协议 | `protocols.test.mjs` |
 | **ENTRY-DELIVER-02** | 配置改道后只发该群聊天，相册列表被忽略 | `entry-delivery.test.mjs` |
 | **ENTRY-DELIVER-03** | 改道目标允许带平台前缀，且不会重复加前缀 | `entry-delivery.test.mjs` |
 | **ENTRY-DELIVER-04** | 非法与重复的相册目标被丢弃 | `entry-delivery.test.mjs` |

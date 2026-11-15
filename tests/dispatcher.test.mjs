@@ -554,3 +554,101 @@ test('PROTOCOL-05: 流式读取超时归类为可重试传输失败，而不是�
   assert.match(result.failureReason ?? '', /超时/u);
   assert.doesNotMatch(result.failureReason ?? '', /无法解析/u);
 });
+
+test('DISPATCH-07: provider 二值归一化与通道语义（历史值兼容）', async () => {
+  const { normalizeDispatcherProvider } = await import('../lib/index.js');
+
+  assert.equal(normalizeDispatcherProvider('custom'), 'custom');
+  assert.equal(normalizeDispatcherProvider('standalone'), 'custom', '旧 standalone → custom');
+  assert.equal(normalizeDispatcherProvider('chatluna'), 'chatluna');
+  assert.equal(normalizeDispatcherProvider('auto'), 'chatluna', '旧 auto → chatluna（回退语义保留）');
+  assert.equal(normalizeDispatcherProvider(undefined), 'chatluna');
+  assert.equal(normalizeDispatcherProvider('future-provider'), 'chatluna', '未知值一律 chatluna');
+
+  let invoked = 0;
+  const chatlunaOk = async () => {
+    invoked += 1;
+    return { content: 'OK', tokensUsed: 1 };
+  };
+  const responsesFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => responsesPayload('{"title":"通道语义"}', 3),
+    text: async () => '',
+  });
+
+  // custom 即使注入了 ChatLuna 也绝不走 ChatLuna
+  const custom = new ModelDispatcher(
+    { provider: 'custom', apiKey: 'k', model: 'gpt-4o-mini' },
+    { fetch: responsesFetch, chatluna: chatlunaOk },
+  );
+  assert.equal(custom.route, 'standalone');
+  assert.equal(custom.protocolId, 'responses');
+  const customProbe = await custom.probe();
+  assert.equal(customProbe.ok, true);
+  assert.equal(customProbe.protocol, 'responses');
+  assert.equal(invoked, 0, 'custom 通道从不触碰 ChatLuna');
+
+  // 旧值 auto：优先 ChatLuna，异常时回退自定义端点（需显式模型）
+  const auto = new ModelDispatcher(
+    { provider: 'auto', apiKey: 'k', model: 'gpt-4o-mini' },
+    {
+      fetch: responsesFetch,
+      chatluna: async () => {
+        invoked += 1;
+        throw new Error('chatluna down');
+      },
+      logger: { warn: () => undefined },
+    },
+  );
+  assert.equal(auto.route, 'chatluna');
+  const autoProbe = await auto.probe();
+  assert.equal(autoProbe.ok, true, 'ChatLuna 异常后回退自定义端点');
+  assert.match(autoProbe.content ?? '', /通道语义/u);
+  assert.equal(autoProbe.protocol, 'responses');
+  assert.equal(invoked, 1);
+
+  // 旧值 standalone：只走自定义端点
+  const standalone = new ModelDispatcher(
+    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+    { fetch: responsesFetch, chatluna: chatlunaOk },
+  );
+  assert.equal(standalone.route, 'standalone');
+  assert.equal((await standalone.probe()).ok, true);
+  assert.equal(invoked, 1, 'standalone 不触碰 ChatLuna');
+});
+
+test('DISPATCH-08: 历史配置 + auto 协议探测（Gemini 端点自动用原生协议）', async () => {
+  const calls = [];
+  const dispatcher = new ModelDispatcher(
+    {
+      provider: 'standalone',
+      apiKey: 'k',
+      model: 'gemini-2.5-flash',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+    },
+    {
+      fetch: async (url) => {
+        calls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: '{"title":"旧配置也能探到 Gemini"}' }] }, finishReason: 'STOP' }],
+            usageMetadata: { totalTokenCount: 9 },
+          }),
+          text: async () => '',
+        };
+      },
+    },
+  );
+
+  assert.equal(dispatcher.protocolId, 'gemini', '未发请求前主候选即 gemini');
+  assert.match(dispatcher.chatUrl, /:generateContent$/u);
+
+  const probe = await dispatcher.probe();
+  assert.equal(probe.ok, true);
+  assert.equal(probe.protocol, 'gemini');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\/v1beta\/models\/gemini-2\.5-flash:generateContent$/u);
+});

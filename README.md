@@ -226,7 +226,7 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 - **ChatLuna 模式下不需要配置 `apiKey` / `baseURL`**：凭据与渠道全部由 ChatLuna 平台的 platformService 接管，插件从不读取这两项；
 - `dispatcher.model` 留空时自动继承 ChatLuna 平台的当前默认模型（`config.defaultModel`），也可显式写成 `<platform>/<model>`；
 - 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）；
-- **端点协议只作用于 standalone**：默认 `responses`（OpenAI Responses `POST /responses`，`input` + `max_output_tokens` + `text.format`，**SSE 流式**，`prompt_cache_key` 稳定缓存路由），可切 `chat-completions` 兼容旧网关；ChatLuna 通道由 ChatLuna 自身适配器负责，启动日志会明确提示，`provider=chatluna` 而服务缺失时打印告警。
+- **端点协议只作用于 custom**：默认 `auto` 自动探测——先试 OpenAI Responses（`POST /responses`，`input` + `max_output_tokens` + `text.format`，**SSE 流式**，`prompt_cache_key` 稳定缓存路由），Gemini 端点（`generativelanguage.googleapis.com` / `/v1beta`）直接走原生 `models/<m>:generateContent`，两者都不被端点接受时回退 `chat-completions`；探测结果在首次成功后固定，可显式钉死 `responses` / `gemini` / `chat-completions`。ChatLuna 通道由 ChatLuna 自身适配器负责，启动日志会明确提示，`provider=chatluna` 而服务缺失时打印告警。
 
 ### 3.5 llmwiki 规范沉淀
 - 目录架构与本地 `llmwiki` 仓库逐字对齐（`wikiDir` 默认落在 Koishi 实例 data 目录下的 `llmwiki`）：
@@ -260,7 +260,7 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 - 索引布局：词条索引标题行右端提供卡片 / 列表分段切换（26px 胶囊、24×22 双按钮，几何恒定），选择持久化到 `patchouli-view-mode`（缺省卡片），设置页「索引视图」提供同一份状态的双向绑定配置项；列表模式为单列紧凑横向条（最小 46px、垂直居中、标题单行截断省略并隐藏多行摘要，保留日期 / 状态 / 向右箭头），三端共用同一份状态与样式。
 - 编辑与治理：`PUT /api/entries/:id` 接受 `{ title?, summary?, status?, tags?, markdown? }`（`status` 仅 verified / tentative / open），正文按需落盘并触发 `index.md` 单行索引同步，响应回传与 `GET /api/entries/:id` 完全同构的详情（含解析出的观点矩阵 / 共识 / 分歧 / 金句）；`DELETE /api/entries/:id` 删除词条正文、原始会话与元数据；`POST /api/clear` 清空知识库并保留目录骨架与群聊节奏快照。宿主缺少对应能力时按 `LocalStore` / `WikiEngine` 逐级回退，绝不伪造成功；
 - 面板设置：侧栏底部齿轮进入独立设置页，集中控制闲置自动收纳、最新词条轮播条数（默认6，范围1–20）与间隔（默认5秒，范围3–60秒）；修改立即生效并保存到当前站点的 `patchouli.panel-settings`。设置页左栏提供「大纲」快捷跳转，每个分区可单独折叠；另设「触发器门限」分区，就地校准当前群聊的突发倍率、平息等待与沉淀下限 `minDiscussionMessages`；Console 不再展示 `trigger.*` 与 `topics.*`，其余触发参数全部内部常量（走 `POST /api/tune`，保存即热生效）；「主题校准」分区可调每日触发时刻、回看天数、聚类门限与最少词条（`GET/POST /api/topics/settings`，落盘 `.patchouli/topics-settings.json`，保存即热生效），并用只读状态行展示 provider / protocol / model 与上轮创建 / 更新 / 归入计数；凭据、模型路由、库路径、投递目标与白名单仍只在 Console。监控页只做观测，不再承载调参控件。可拖动窗口四边与四角调整尺寸，最小尺寸随视口缩小。
-- 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher` 的 ChatLuna 分支只保留 provider / model（standalone 分支另留 baseURL / apiKey），temperature / maxTokens / responseFormat / enableAutoTuning / protocol 全部内部常量），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；同端点以 `customTopicPrompt` 独立管理「主题聚合提示词」（落盘 `.patchouli/custom-topic-prompt.txt`），两套提示词互不覆盖；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
+- 系统提示词：**控制台配置表单不提供任何提示词项**（`dispatcher.provider` 只有 `chatluna` / `custom`：前者下面只剩模型下拉，后者才有 baseURL / apiKey / model；temperature / maxTokens / responseFormat / enableAutoTuning / protocol 全部内部常量），默认即内置最高品质的帕秋莉专属知识沉淀提示词（`PATCHOULI_SYSTEM_PROMPT`）；要改就去悬浮窗设置页「系统提示词」区，编辑卡片复用原生 `.ptx-editor` + `.ptx-input.ptx-editor-area.ptx-editor-md` 组件（等宽字面量、随内容增高到上限后内部滚动），状态行区分「默认预设生效中 / 自定义提示词生效中」。读写走 `GET/POST <base>/api/prompt`，保存即热生效（无需重启），并原子落盘到 `<wikiDir>/.patchouli/custom-prompt.txt`；同端点以 `customTopicPrompt` 独立管理「主题聚合提示词」（落盘 `.patchouli/custom-topic-prompt.txt`），两套提示词互不覆盖；插件启动时自动回灌，跨服务重启不丢失；「恢复默认」清空内存并删除该文件。与 ChatLuna 的角色预设彻底解耦。
 - 管理端：群聊频率监控、AIMD 门限与触发器参数校准全部就地完成，绝不跳转外部页面；监控页呈现实时流量、四项检测指标与当前两个物理闸门、硬限幅区间、时间衰减底数与上次校准时刻（`/api/status` 的 `tuning` 字段），门限本身在设置页「触发器门限」区校准，`POST /api/tune` 的两个闸门按键自动夹进硬限幅并刷新时间基准，响应回传夹紧字段；非法取值（宿主抛 `RangeError`）归 400，不伪装成服务端故障；`/api/status` 的 `observability` 对缺台账能力的宿主回 `{written:0,failed:0,lastWriteAt:null}`，不让监控页整页 500；
 - 实时流量图：位于监控页上方，四项指标位于其下。横轴为真实本地时间（服务器墙钟对齐），持续滚动显示最近5分钟；纵轴为每个5秒周期接收到的消息条数，使用整数刻度。最多60个闭合周期，未监测历史留空，已监测静默周期为真实0；四项检测器指标仍分别使用条/分、倍率与缓存条数。
 - 无闪烁局部更新：首次进入监控页才创建 DOM；后续轮询、手动刷新与分群切换只修改指标文本、坐标标签和同一个 SVG path，不重建面板。最新消息根据消息 ID 与富消息元素指纹更新，仅新消息才重建预览节点。正在播放/展开内容得以保留；后台回前台立即获取快照，不按请求次数追加历史。缺失周期不补造 0。
@@ -313,18 +313,18 @@ plugins:
       maxBufferMessages: 500  # 缓冲区最大容纳消息数
       baselineEwmaAlpha: 0.05 # 基准平滑因子
     dispatcher:
-      provider: chatluna     # chatluna (继承平台凭据，模型实时下拉) | standalone (直连兼容 API)
+      provider: chatluna     # chatluna (继承平台凭据与模型清单) | custom (自定义端点，协议自动探测)
       # --- provider: chatluna ---
-      # model：控制台从 ChatLuna 已有渠道实时下拉；留空 = 继承平台 defaultModel
-      model: null
+      # model：控制台下拉直接来自 ChatLuna 已加载的模型清单（ChatLuna 的 model 动态 Schema，
+      #        与 ChatLuna 自身 defaultModel / livingmemory mainModel 同源）；「无」= 继承平台 defaultModel
+      model: 无
       # 此分支不呈现、不校验 baseURL / apiKey / protocol，凭据与端点协议完全由 ChatLuna 平台接管
-      # ChatLuna 角色预设（sydney 等）已彻底移除：系统提示词统一由本插件接管
-      # --- provider: standalone ---
-      # protocol: responses             # responses (OpenAI Responses，默认) | chat-completions (旧版兼容)
-      # baseURL: https://api.openai.com/v1
-      # apiKey: sk-xxx                  # 必填，role: secret
-      # model: gpt-4o-mini              # 手填模型标识符
-      # responseFormat: json_object     # json_object | structured | text（按协议映射到 text.format / response_format）
+      # --- provider: custom ---
+      # baseURL: https://api.openai.com/v1        # 也可以是 Gemini 原生 https://generativelanguage.googleapis.com/v1beta
+      # apiKey: sk-xxx                            # role: secret
+      # model: gpt-5                              # 端点侧的模型名（自由文本）
+      # protocol: auto                            # auto (默认，Responses → Gemini → Chat Completions) | responses | gemini | chat-completions
+      # responseFormat: json_object               # json_object | structured | text（按协议映射到各自的格式字段）
       temperature: 0.3
       maxTokens: 3000
       # 系统提示词不在这里配置：默认即内置最高品质的帕秋莉专属提示词

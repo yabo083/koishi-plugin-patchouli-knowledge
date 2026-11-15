@@ -68,7 +68,7 @@ import {
   type TuningSignal,
   type TuningTarget,
 } from '../trigger/tuning';
-import { ModelDispatcher } from '../dispatcher/dispatcher';
+import { ModelDispatcher, normalizeDispatcherProvider } from '../dispatcher/dispatcher';
 import { WikiEngine } from '../wiki/engine';
 import { LocalStore } from '../wiki/storage';
 import type { WikiEntryRecord } from '../wiki/storage';
@@ -148,12 +148,13 @@ interface ChatLunaHostService {
 }
 
 /**
- * 解析本次实际请求的模型标识：显式配置优先；留空时继承 ChatLuna 平台的当前默认模型
- * （`config.defaultModel`）。因此 ChatLuna 模式下既不需要配置模型名，也不需要 apiKey / baseURL。
+ * 解析本次实际请求的模型标识：显式配置优先；留空或「无」（下拉里的不指定值）时继承
+ * ChatLuna 平台的当前默认模型（`config.defaultModel`）。因此 ChatLuna 模式下既不需要
+ * 配置模型名，也不需要 apiKey / baseURL。
  */
 function resolveChatLunaModel(host: ChatLunaHostService, configured?: string): string | undefined {
   const explicit = typeof configured === 'string' ? configured.trim() : '';
-  if (explicit.length > 0) return explicit;
+  if (explicit.length > 0 && explicit !== CHATLUNA_MODEL_INHERIT) return explicit;
   for (const cfg of [host.config, host.currentConfig]) {
     const candidate = cfg?.defaultModel;
     if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
@@ -368,71 +369,102 @@ export function registerConsoleEntry(ctx: Context, logger: PluginLogger): void {
   logger.info(`[Patchouli] LLMWiki 阅读器 Console 组件已挂载: ${uiPath}/@plugin-${handle.id}/index.js`);
 }
 
+/** ChatLuna 模型下拉的「不指定」值：与 ChatLuna 自身 `defaultModel` 的默认值同字面。 */
+export const CHATLUNA_MODEL_INHERIT = '无';
+
 /**
- * 调度器配置（扁平 Schema）。
+ * 大模型调度器配置（条件表单）。
  *
- * 旧版用 intersect + union 做条件表单：provider 决定渲染 chatluna 还是 standalone
- * 分支。线上实测该结构在配置写回时会丢失 `provider: standalone`（被公共默认值
- * chatluna 覆盖），重启后静默退回 ChatLuna。因此改为一份扁平声明：所有字段始终
- * 存在、写回稳定；运行时再按 provider 取舍。端点字段只对 standalone 生效：
- * `protocol` / `responseFormat` 是高级覆盖，始终 `.hidden()`；`baseURL` / `apiKey`
- * 保持可见（扁平单实例无法按 provider 条件渲染，若一并收起则 standalone 用户
- * 在控制台无处填写），ChatLuna 通道下它们不被读取。
+ * provider 二值：
+ * - `chatluna`：继承 ChatLuna 平台的凭据与适配器，下面**只有一个模型下拉框**——候选项由
+ *   ChatLuna 注册的 `model` 动态 Schema 提供（与 livingmemory 的 `mainModel` 同源）；
+ *   选「无」= 继承平台默认模型。
+ * - `custom`：自定义端点，填 baseURL + API Key + 模型；协议自动探测
+ *   （Responses → Gemini 原生 → Chat Completions），无需手选。
+ *
+ * 结构是 schemastery 的条件渲染写法：`intersect([判别字段, union([各分支])])`，
+ * 分支用 `Schema.const(<provider>)` 认领自己的值。两条硬约束（控制台实测）：
+ * 1. 首个分支（chatluna）**不能**加 `.required()`——provider 等于公共默认值时控制台会把
+ *    该键从表单值里省略，required 让分支判为不匹配、塌成空白并把配置存成 `{}`；
+ * 2. 其余分支必须 `.required()`——缺省时 const 在不匹配时不报错，union 会在第一个分支上
+ *    就地成功，写回时 `provider` 被公共默认值覆盖（旧版踩过的坑）。
+ *
+ * 历史值 `auto` / `standalone` 不再出现在下拉里；运行时仍把它们归一化为
+ * `chatluna` / `custom`（`normalizeDispatcherProvider`）。旧配置打开表单重选一次即被改写。
  * 系统提示词固定使用内置最高品质的帕秋莉提示词，需要改动就去悬浮窗设置页
  * （`POST <base>/api/prompt`），控制台配置表单不提供任何提示词项。
  */
 const dispatcherCommonFields = () => ({
-  model: Schema.string().default('').description('留空继承 ChatLuna 默认模型'),
   temperature: Schema.number().default(0.3).description('采样温度（高级覆盖）').hidden(),
   maxTokens: Schema.number().default(6000).description('单次总结最大生成 Token（高级覆盖）').hidden(),
   enableAutoTuning: Schema.boolean().default(true).description('允许调度器自动微调触发参数（高级覆盖）').hidden(),
 });
 
-const dispatcherStandaloneFields = (hidden = false) => ({
-  protocol: Schema.union(['responses', 'chat-completions'] as const)
-    .default('responses')
-    .hidden()
-    .description('端点协议（高级覆盖，默认 responses）'),
+/** custom 分支的端点字段：ChatLuna 通道下这些键不渲染、也不被读取。 */
+const dispatcherCustomFields = () => ({
   baseURL: Schema.string()
     .default('https://api.openai.com/v1')
-    .hidden(hidden)
-    .description('OpenAI 兼容 API 基础地址（按所选协议拼出 /responses 或 /chat/completions）'),
-  apiKey: Schema.string()
-    .role('secret')
-    .hidden(hidden)
-    .description('API Key（绝不写入日志或词条）'),
+    .description('端点根地址（OpenAI 兼容 /v1 或 Gemini 原生 /v1beta）；协议自动探测：Responses → Gemini → Chat Completions'),
+  apiKey: Schema.string().role('secret').default('').description('API Key（绝不写入日志或词条）'),
+  model: Schema.string().default('').description('端点侧的模型名（如 gpt-5 / gemini-2.5-pro / deepseek-chat）'),
+  protocol: Schema.union(['auto', 'responses', 'gemini', 'chat-completions'] as const)
+    .default('auto')
+    .hidden()
+    .description('端点协议（高级覆盖；默认 auto 自动探测）'),
   responseFormat: Schema.union(['json_object', 'structured', 'text'] as const)
     .default('json_object')
     .hidden()
     .description('输出格式（高级覆盖，默认 json_object）'),
 });
 
-/**
- * 调度器配置：单份扁平声明，provider 只决定运行时通道，不决定表单结构。
- *
- * 所有字段始终存在：控制台保存回读时不会再出现「provider 被分支默认值覆盖」，
- * 也不会因为缺键而静默退回 ChatLuna。standalone 端点字段在 ChatLuna 通道下用
- * `.hidden()` 收起，字段本身仍在配置里，切换通道不丢值。
- */
-const dispatcherSchema = Schema.object({
-  provider: Schema.union(['auto', 'chatluna', 'standalone'] as const)
-    .default('chatluna')
-    .description('auto / chatluna / standalone'),
-  ...dispatcherCommonFields(),
-  ...dispatcherStandaloneFields(false),
-})
-  .description('大模型调度器')
-  .default({
-    provider: 'chatluna',
-    model: '',
-    temperature: 0.3,
-    maxTokens: 6000,
-    enableAutoTuning: true,
-    protocol: 'responses',
-    baseURL: 'https://api.openai.com/v1',
-    apiKey: '',
-    responseFormat: 'json_object',
-  });
+const dispatcherSchema = Schema.intersect([
+  Schema.object({
+    provider: Schema.union([
+      Schema.const('chatluna').description('ChatLuna'),
+      Schema.const('custom').description('自定义端点'),
+      // 旧配置里的 `auto` / `standalone`：留在枚举里才能通过配置校验（`.hidden()` 使其不进下拉），
+      // 由下面的历史分支认领并原样保留，运行时归一化为 chatluna / custom。
+      Schema.const('standalone').hidden(),
+      Schema.const('auto').hidden(),
+    ])
+      .default('chatluna')
+      .description('chatluna = 继承平台模型与凭据；custom = 自定义端点'),
+  })
+    // 分区标题挂在这个元素上：intersect 的 meta 会被复制到每个元素（3 个元素 = 3 个重复标题），
+    // 所以标题只能放在单个元素上。
+    .description('大模型调度器'),
+  Schema.union([
+    // 首个分支**不能**写 `.required()`：provider 等于公共默认值 `chatluna` 时控制台会把该键
+    // 从表单值里省略，带 required 的 const 会因此判为不匹配、整个分支塌成空白（实测）。
+    // 省略 required 后 const 仍会拒绝不匹配的值（如 `custom`），只是容忍「键不存在」。
+    Schema.object({
+      provider: Schema.const('chatluna'),
+      model: Schema.dynamic('model')
+        .default(CHATLUNA_MODEL_INHERIT)
+        .description('ChatLuna 模型（候选项来自已加载的平台模型；选「无」继承平台默认模型）'),
+    }),
+    Schema.object({
+      provider: Schema.const('custom').required(),
+      ...dispatcherCustomFields(),
+    }),
+    // 历史值：只在校验旧配置文件时用到，不出现在 provider 下拉里；运行时归一化为 custom。
+    Schema.object({
+      provider: Schema.const('standalone').required(),
+      ...dispatcherCustomFields(),
+    }),
+    Schema.object({
+      provider: Schema.const('auto').required(),
+      ...dispatcherCustomFields(),
+    }),
+  ]),
+  Schema.object(dispatcherCommonFields()),
+]).default({
+  provider: 'chatluna',
+  model: CHATLUNA_MODEL_INHERIT,
+  temperature: 0.3,
+  maxTokens: 6000,
+  enableAutoTuning: true,
+});
 
 export const Config: Schema<PluginOptions> = Schema.object({
   enabled: Schema.boolean().default(true).description('启用沉淀监听'),
@@ -1437,6 +1469,8 @@ export function createWebUiRegistrar(
 
 export function apply(ctx: Context, config: PluginOptions): void {
   const logger = ctx.logger('patchouli');
+  // 历史值 auto / standalone 在运行时归一化为 chatluna / custom（调度器内部同一套映射）。
+  const provider = normalizeDispatcherProvider(config.dispatcher.provider);
 
   // ChatLuna 服务位于注入作用域内：Koishi 4.18 的服务按配置分组隔离，插件 ctx 直接读取会得到 undefined，
   // 因此必须在 ctx.inject(['chatluna']) 的回调里取得句柄。
@@ -1444,35 +1478,33 @@ export function apply(ctx: Context, config: PluginOptions): void {
   ctx.inject(['chatluna'], (injectedCtx: Context) => {
     chatlunaHost = getChatLunaHost(injectedCtx);
     if (chatlunaHost) {
-      const isPrimary = config.dispatcher.provider !== 'standalone';
       logger.info(
-        `[Patchouli] ChatLuna 服务可用（当前 provider=${config.dispatcher.provider ?? 'auto'}，` +
-          `${isPrimary ? '优先使用 ChatLuna 适配器' : '仅作后备，当前走 standalone'}）`,
+        `[Patchouli] ChatLuna 服务可用（当前 provider=${provider}，` +
+          `${provider === 'chatluna' ? '沉淀走 ChatLuna 适配器' : '当前配置走自定义端点，ChatLuna 不参与'}）`,
       );
     }
   });
 
-  // 协议选择只在 standalone 生效；ChatLuna 通道由 ChatLuna 自己的适配器负责。
-  const protocolId = config.dispatcher.protocol ?? 'responses';
+  // 端点字段只在 custom 生效；ChatLuna 通道由 ChatLuna 自己的适配器负责。
+  const protocolId = config.dispatcher.protocol ?? 'auto';
   const formatId = config.dispatcher.responseFormat ?? 'json_object';
-  if (config.dispatcher.provider !== 'chatluna') {
+  if (provider === 'custom') {
     logger.info(
-      `[Patchouli] standalone 端点协议: ${protocolId}` +
-        `（流式=${protocolId === 'responses'}，缓存键=${protocolId === 'responses' ? 'patchouli-knowledge' : 'n/a'}，` +
-        `输出格式 ${formatId}；baseURL=${config.dispatcher.baseURL ?? '默认'}）`,
+      `[Patchouli] 自定义端点已启用：协议=${protocolId === 'auto' ? '自动探测（Responses → Gemini → Chat Completions）' : protocolId}` +
+        `，输出格式=${formatId}，baseURL=${config.dispatcher.baseURL ?? '默认'}，model=${config.dispatcher.model?.trim() || '未填写'}`,
     );
   }
   ctx.on('ready', () => {
-    if (config.dispatcher.provider !== 'chatluna') return;
+    if (provider !== 'chatluna') return;
     if (chatlunaHost) {
       logger.info(
-        `[Patchouli] ChatLuna 通道已就绪：端点协议由 ChatLuna 适配器决定，` +
-          `dispatcher.protocol=${protocolId} 仅对 standalone 生效（当前模型: ${config.dispatcher.model?.trim() || '继承平台默认'}）`,
+        `[Patchouli] ChatLuna 通道已就绪：端点协议由 ChatLuna 适配器决定` +
+          `（当前模型: ${config.dispatcher.model?.trim() && config.dispatcher.model !== CHATLUNA_MODEL_INHERIT ? config.dispatcher.model : '继承平台默认'}）`,
       );
     } else {
       logger.warn(
         '[Patchouli] 配置要求 ChatLuna 通道，但 ChatLuna 服务未就绪：沉淀将失败。' +
-          '请确认 koishi-plugin-chatluna 已加载且平台凭据有效，或把 provider 改为 standalone。',
+          '请确认 koishi-plugin-chatluna 已加载且平台凭据有效，或把 provider 改为 custom 并填写端点。',
       );
     }
   });
@@ -1482,7 +1514,8 @@ export function apply(ctx: Context, config: PluginOptions): void {
     if (!host) {
       throw new Error('ChatLuna 服务尚未就绪');
     }
-    const configuredModel = (model || config.dispatcher.model || '').trim();
+    const rawModel = (model || config.dispatcher.model || '').trim();
+    const configuredModel = rawModel === CHATLUNA_MODEL_INHERIT ? '' : rawModel;
     const targetModel = resolveChatLunaModel(host, configuredModel);
     const inherited = configuredModel.length === 0;
     if (!targetModel) {

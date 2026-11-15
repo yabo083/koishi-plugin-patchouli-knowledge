@@ -393,7 +393,7 @@ test('API-TOPIC-01: 主题校准参数读写、夹紧与只读状态', async () 
   const read = promptCtx();
   await getHandler(read);
   assert.deepEqual(read.body.settings, topics);
-  assert.equal(read.body.dispatcher.provider, 'standalone');
+  assert.equal(read.body.dispatcher.provider, 'custom', '历史 standalone 在只读状态里归一化为 custom');
   assert.equal(read.body.lastRun, null);
 
   const write = promptCtx({ hour: 99, minute: -5, lookbackDays: 999, mergeThreshold: 2, minEntries: 0 });

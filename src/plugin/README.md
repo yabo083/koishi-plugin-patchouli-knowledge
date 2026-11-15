@@ -75,40 +75,37 @@ sequenceDiagram
 - `PatchouliKnowledgeSystem`: 核心服务聚合类，可脱离 Koishi 独立测试与模拟驱动。知识库编辑 / 删除 / 清空由 `deleteEntry(id): Promise<boolean>` 与 `clearKnowledgeBase(): Promise<void>` 两个门面方法统一编排（词条 md + raw dump + index/log 托管行 + `.patchouli` 元数据），并保留各群 `cadence` 节奏快照。
 - `PatchouliKnowledgeSystem.inspector`: 可观测性 AOP 检查器（`src/telemetry`），构造即通过实例级猴子补丁织入 `detector.onMessage / startBurst / enterCooling / finalize / invokeHandler`、`dispatcher.dispatch`、`applyAimdTuning` 与 `baseline.record / decay`，`dispose()` 逆序 100% 还原（原型方法与 `hasOwnProperty` 全部回到挂载前）。只产出 trace 与 `GET <base>/api/telemetry` 快照，**不参与任何决策**，观测异常只累加 `errors` 计数。
 
-### 3.1 配置 Schema：单份扁平声明（禁止回到 intersect + union）
+### 3.1 配置 Schema：条件表单（provider 二值 + 分支渲染）
 
-`dispatcher` 是**单个 `Schema.object`**，所有字段始终存在、写回稳定；`provider` 只决定运行时通道，不决定表单结构：
+`dispatcher` 是 `Schema.intersect([判别字段, 分支 union, 公共高级项])`，`provider` 决定下面渲染哪一组字段：
 
 ```ts
-Schema.object({
-  provider: Schema.union(['auto', 'chatluna', 'standalone']).default('chatluna'),
-  model, temperature, maxTokens, enableAutoTuning,          // 公共段
-  protocol, baseURL, apiKey, responseFormat,                 // 端点段（只对 standalone 生效）
-}).default({ provider: 'chatluna', /* 9 个键全给 */ })
+Schema.intersect([
+  Schema.object({ provider: Schema.union([chatluna, custom, /* hidden: */ standalone, auto]).default('chatluna') }),
+  Schema.union([
+    Schema.object({ provider: Schema.const('chatluna'), model: Schema.dynamic('model').default('无') }),
+    Schema.object({ provider: Schema.const('custom').required(), baseURL, apiKey, model, protocol, responseFormat }),
+    Schema.object({ provider: Schema.const('standalone').required(), ...端点段 }),  // 历史值，仅校验用
+    Schema.object({ provider: Schema.const('auto').required(), ...端点段 }),
+  ]),
+  Schema.object({ temperature, maxTokens, enableAutoTuning })                        // 全部 .hidden()
+])
 ```
 
-为什么不能再回条件表单（线上复现两次）：旧实现用 `Schema.intersect([公共段, Schema.union([三分支])])`，
-控制台写回时 `provider` 会被公共段默认值覆盖回 `chatluna`，重启后静默退回 ChatLuna 通道；
-2026-11-09 恢复事故里实例 `koishi.yml` 的 `dispatcher` 段**完全没有 `provider` 键**，只能靠默认值推定。
-
-约束与实测行为：
-
-- **`baseURL` / `apiKey` 保持可见**：扁平单实例无法按 provider 条件渲染，若一并 `.hidden()`，
-  standalone 用户在控制台无处填写（`CONFIG-02` 直接断言 `meta.hidden === false`）；
-  `protocol` / `responseFormat` 仍是高级覆盖，`.hidden()`。
-- **`apiKey` 不再条件必填**：扁平表单不做分支校验，缺省为空串；`role('secret')` 保留。
-- `model` 是普通 `Schema.string()`（留空继承 ChatLuna 默认模型），**不是** `Schema.dynamic`；
-  相册候选才是 `Schema.dynamic(ALBUM_SCHEMA_KEY)`（见 §2.2）。
-- 回归测试：`CONFIG-07` 断言 `Config({ dispatcher: { provider: 'standalone', apiKey: 'sk-test' } })`
-  解析后 `provider === 'standalone'`，且二次 / 三次写回幂等。
-- **配置表单不含任何提示词项**：`systemPromptPreset` 与 `customSystemPrompt` 已彻底删除，
-  全新安装默认使用内置最高品质帕秋莉提示词（`PATCHOULI_SYSTEM_PROMPT`）。
-- 自定义提示词只由悬浮窗设置页写内存 + 落盘（`POST <base>/api/prompt` →
-  `<wikiDir>/.patchouli/custom-prompt.txt`，原子写入），`PatchouliKnowledgeSystem`
-  构造即 `void` 启动 `ready` 并在骨架建好后回灌该文件；「恢复默认」清空内存并删除文件。
-  公共面：`saveCustomPrompt(prompt)` / `restoreCustomPrompt()` / `ready`，以及
-  `persistCustomPrompt` / `readCustomPromptFile` / `writeCustomPromptFile` / `resolveCustomPromptPath`。
-- `provider` 保留 `auto` 仅用于兼容历史配置；`ModelDispatcher.provider` 缺省即退化为 `auto` 语义。
+- **ChatLuna 分支只有一个下拉框**：`model: Schema.dynamic('model')` 读 ChatLuna 注册的模型清单
+  （与 ChatLuna 自身 `defaultModel`、livingmemory `mainModel` 同一个键），选 `无` 即继承平台默认模型。
+- **custom 分支**：`baseURL` + `apiKey` + `model` 可见；`protocol`（默认 `auto`，自动探测
+  Responses → Gemini → Chat Completions）与 `responseFormat` 是 `.hidden()` 高级覆盖。
+- **历史值 `auto` / `standalone`**：仍留在 provider 枚举里（`.hidden()` 不进下拉），否则旧配置过不了
+  `resolveConfig` 校验、插件直接加载失败；运行时由 `normalizeDispatcherProvider` 归一化为
+  `chatluna` / `custom`，打开表单重选一次即被改写。
+- **两条实测约束，改 Schema 前必读**：
+  1. **ChatLuna 分支的 `Schema.const('chatluna')` 不能加 `.required()`**。`provider` 等于公共默认值时
+     控制台会把该键从表单值里省略，带 `required` 的 const 会判为不匹配，整个分支塌成空白且保存成 `{}`。
+     不加 `required` 时 const 仍拒绝不匹配的值，只是容忍「键不存在」。
+  2. **分区标题只能挂在第一个 intersect 元素上**。`intersect` 的 `meta` 会被复制到每个元素，
+     挂在 intersect 本身会让每个元素各渲染一个重复标题。
+- `CONFIG-01..07` 覆盖：两个可见选项、分支字段集、custom 默认值、历史值保留、序列化契约、写回幂等。
 
 ### 3.1.1 新增的两处运行时配置（均 opt-in / fail closed）
 

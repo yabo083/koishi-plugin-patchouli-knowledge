@@ -554,3 +554,5 @@ $$\mathcal{Q}(t) = E(t) \cdot S_{\text{turn}}$$
 3. `node --test "tests/*.test.mjs"` 全绿。
 
 **顺带**：线上部署不再用 `lib/` + `client/dist/` 覆盖，任何版本变更都 `npm pack` 出同版本 tarball 并同步实例 `package.json`（见 `.context/STATE.md` 的 2026-11-09 运维事件）。
+
+> **2026-11-15 撤回**：扁平方案被用户判为「面板不可用」（provider 三态 + 端点字段与 ChatLuna 无关却常驻）。条件表单重新上场，但这次把写回丢 `provider` 的两个真因钉死了：①ChatLuna 分支的 `Schema.const('chatluna')` **不能** `.required()`——provider 等于公共默认值时控制台会省略该键，required 会判不匹配、分支塌成空白并把配置存成 `{}`；②`intersect` 的 `meta` 会被复制到每个元素，分区标题只能挂第一个元素。旧值 `auto` / `standalone` 保留在枚举里但 `.hidden()`（不出现于下拉），运行时归一化为 `chatluna` / `custom`。详见 `.context/STATE.md` 的 0.8.32 条与 `src/plugin/README.md §3.1`。

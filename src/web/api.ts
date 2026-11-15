@@ -23,6 +23,7 @@ import {
 } from '../trigger/tuning';
 import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-message';
 import { createEmptyTelemetrySnapshot } from '../telemetry/types';
+import { normalizeDispatcherProvider } from '../dispatcher/dispatcher';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
 import { readFileSync } from 'node:fs';
@@ -965,7 +966,7 @@ export function registerWebUi(
       limits: TOPIC_SETTING_LIMITS,
       lastRun: system.lastTopicRun,
       dispatcher: {
-        provider: String(system.config.dispatcher.provider ?? 'auto'),
+        provider: normalizeDispatcherProvider(system.config.dispatcher.provider),
         protocol: system.dispatcher?.protocolId ?? 'responses',
         model: String(system.config.dispatcher.model ?? ''),
       },
@@ -1255,7 +1256,7 @@ export function registerWebUi(
       tuning: readTuningSnapshot(system, channelId, options),
       // 只读部署状态：provider / protocol / model 由 Console 管，面板只展示。
       dispatcher: {
-        provider: String(dispatcherConfigOf(system)?.provider ?? 'auto'),
+        provider: normalizeDispatcherProvider(dispatcherConfigOf(system)?.provider),
         protocol: system.dispatcher?.protocolId ?? 'responses',
         model: String(dispatcherConfigOf(system)?.model ?? ''),
       },

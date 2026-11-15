@@ -3,8 +3,9 @@
  *
  * 职责：
  * 1. 接收触发器结算出的 `DiscussionSession`，装配 Prompt 矩阵（`./prompts.ts`）；
- * 2. 通过 Node 原生 fetch 调用可插拔端点协议（默认 OpenAI Responses `/responses`；
- *    `chat-completions` 保留为兼容选项），传输层统一处理超时 / 重试 / 降级；
+ * 2. 通过 Node 原生 fetch 调用可插拔端点协议（`auto` 时按端点形状自动探测：
+ *    Gemini 端点 → `gemini`，其余 → `responses`，都可顺延到 `chat-completions`），
+ *    传输层统一处理超时 / 重试 / 输出格式降级；
  * 3. 解析模型返回的 JSON 或 Markdown，严格校验并修补为 `WikiEntry` 契约对象；
  * 4. 输出 `DispatcherResult`（`entry` / `qualityScore` / `discardReason` / `tokensUsed`）；
  * 5. 全链路降级：JSON 代码块 → 裸 JSON → Markdown 结构、字段缺失修补、非知识讨论安全舍弃。
@@ -40,7 +41,7 @@ import {
   isProtocolId,
   normalizeBaseURL,
   protocolUrl,
-  resolveProtocol,
+  resolveProtocolChain,
   ProtocolParseError,
   type ModelProtocol,
   type ProtocolCompletion,
@@ -53,12 +54,33 @@ export {
   DEFAULT_PROTOCOL_ID,
   MODEL_PROTOCOLS,
   chatCompletionsUrl,
+  geminiBaseURL,
+  geminiProtocol,
+  geminiUrl,
+  isGeminiEndpoint,
   isProtocolId,
   normalizeBaseURL,
   protocolUrl,
   resolveProtocol,
+  resolveProtocolChain,
 } from './protocols';
 export type { ModelProtocol, ProtocolFormat, ProtocolId } from './protocols';
+
+/* ------------------------------------------------------------------ *
+ * 通道归一化（历史配置兼容）
+ * ------------------------------------------------------------------ */
+
+export type DispatcherProvider = 'chatluna' | 'custom';
+
+/**
+ * 历史 provider 值收敛：
+ * - `custom` / `standalone` → `custom`（旧 standalone 直连语义）；
+ * - `chatluna` / `auto` / 未知 → `chatluna`（`auto` 的「优先 ChatLuna，异常回退自定义端点」语义保留）。
+ */
+export function normalizeDispatcherProvider(value: unknown): DispatcherProvider {
+  if (value === 'custom' || value === 'standalone') return 'custom';
+  return 'chatluna';
+}
 
 /* ------------------------------------------------------------------ *
  * 一、对外运行时类型
@@ -134,6 +156,22 @@ class JsonModeUnsupportedError extends Error {
   constructor() {
     super('端点不支持当前输出格式');
     this.name = 'JsonModeUnsupportedError';
+  }
+}
+
+/**
+ * 端点明确不认识当前协议（路由不存在 / 方法不支持 / 路径非法）。
+ *
+ * 这是自动探测链**唯一**的顺延条件；凭据错误、限流、5xx、网络错误与输出格式降级
+ * 都不会切换协议。
+ */
+class ProtocolUnsupportedError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`端点不支持当前协议（HTTP ${status}）`);
+    this.name = 'ProtocolUnsupportedError';
+    this.status = status;
   }
 }
 
@@ -1028,6 +1066,17 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
 }
 
+/**
+ * 400 里的凭据错误：Gemini 的 `API key not valid` 之类即便文案含 not found / invalid
+ * 也绝不视为「协议缺失」，否则一次配错密钥会白跑整条探测链。
+ */
+const CREDENTIAL_REJECTION_PATTERN =
+  /(api[ _-]?key not valid|api_key_invalid|invalid api key|incorrect api key|unauthenticated|permission denied)/iu;
+
+/** 端点不实现该路由的形状文案（new-api / one-api / 各厂商网关的常见措辞）。 */
+const UNSUPPORTED_ENDPOINT_PATTERN =
+  /(unknown url|unknown endpoint|unknown method|no route|not found|not_found|unsupported|not supported|invalid endpoint|invalid url|does not exist|unrecognized)/iu;
+
 /* ------------------------------------------------------------------ *
  * 九、调度器
  * ------------------------------------------------------------------ */
@@ -1043,16 +1092,28 @@ function isRetryableStatus(status: number): boolean {
  * ```
  */
 export class ModelDispatcher {
-  /** 当前协议的实际端点（字段名为兼容旧调用方保留；随 `protocol` 变化） */
-  readonly chatUrl: string;
-  /** 当前生效的端点协议 id。 */
-  readonly protocolId: ProtocolId;
+  /**
+   * 当前生效协议的实际端点（字段名为兼容旧调用方保留）。
+   * 自动探测成功后随生效协议变化；Gemini 的 URL 内嵌模型名。
+   */
+  get chatUrl(): string {
+    return protocolUrl(this.activeProtocol, this.config.baseURL, this.model);
+  }
+
+  /** 当前生效的端点协议 id；尚未发出任何请求时为主候选（Gemini 端点 → `gemini`，否则 `responses`）。 */
+  get protocolId(): ProtocolId {
+    return this.activeProtocol.id;
+  }
+
   /** 显式模型标识；留空 = 继承 ChatLuna 平台默认模型 */
   readonly model: string;
   readonly temperature: number;
   readonly maxTokens: number;
 
-  private readonly protocol: ModelProtocol;
+  /** 自动探测链：链首为主候选，顺延只在「协议不被端点支持」时发生。 */
+  private readonly protocolChain: readonly ModelProtocol[];
+  /** 当前生效协议（探测成功后固定，后续请求直接复用）。 */
+  private activeProtocol: ModelProtocol;
   private readonly apiKey?: string;
   /** 配置对象的实时引用：系统提示词（尤其是 `customSystemPrompt`）必须随热更新即时生效。 */
   private readonly config: DispatcherConfig;
@@ -1062,17 +1123,21 @@ export class ModelDispatcher {
   private readonly retryDelayMs: number;
   private readonly responseFormat: ResponseFormatMode;
   private readonly logger?: DispatcherLogger;
-  private readonly provider: 'auto' | 'chatluna' | 'standalone';
+  private readonly provider: DispatcherProvider;
   private readonly chatlunaInvoker?: ChatLunaInvoker;
   constructor(config: DispatcherConfig, runtime: DispatcherRuntimeOptions = {}) {
     // 模型标识允许留空：ChatLuna 模式下留空即继承平台的默认模型（config.defaultModel），
-    // 只有回退到 standalone 直连 API 时才必须具备显式模型（见 complete()）。
+    // 只有回退到自定义端点时才必须具备显式模型（见 complete()）。
     this.model = typeof config.model === 'string' ? config.model.trim() : '';
     this.logger = runtime.logger;
-    this.protocol = resolveProtocol(config.protocol);
-    this.protocolId = this.protocol.id;
-    this.chatUrl = protocolUrl(this.protocol, config.baseURL);
-    if (config.protocol !== undefined && !isProtocolId(config.protocol)) {
+    const chain = resolveProtocolChain({
+      baseURL: config.baseURL,
+      model: this.model,
+      protocol: config.protocol,
+    });
+    this.protocolChain = chain;
+    this.activeProtocol = chain[0];
+    if (config.protocol !== undefined && config.protocol !== 'auto' && !isProtocolId(config.protocol)) {
       this.logger?.warn?.(
         `[patchouli] 未知端点协议 "${String(config.protocol)}"，已回退 ${DEFAULT_PROTOCOL_ID}`,
       );
@@ -1101,7 +1166,7 @@ export class ModelDispatcher {
     this.maxRetries = Math.max(0, Math.floor(runtime.maxRetries ?? 1));
     this.retryDelayMs = Math.max(0, Math.floor(runtime.retryDelayMs ?? 800));
     this.responseFormat = runtime.jsonMode === false ? 'text' : (config.responseFormat ?? 'json_object');
-    this.provider = config.provider ?? 'auto';
+    this.provider = normalizeDispatcherProvider(config.provider);
     this.chatlunaInvoker = runtime.chatluna;
   }
 
@@ -1220,8 +1285,7 @@ export class ModelDispatcher {
 
   /** 本次调度/自检实际使用的通道：chatluna 继承平台凭据 / standalone 直连 API。 */
   get route(): 'chatluna' | 'standalone' {
-    const invoker = this.chatlunaInvoker;
-    return invoker && (this.provider === 'chatluna' || this.provider === 'auto') ? 'chatluna' : 'standalone';
+    return this.chatlunaInvoker && this.provider === 'chatluna' ? 'chatluna' : 'standalone';
   }
 
   /** 是否显式配置了模型标识；留空表示由 ChatLuna 平台默认模型接管。 */
@@ -1246,7 +1310,9 @@ export class ModelDispatcher {
   /**
    * 统一的模型调用通道：
    * - chatluna 通道把模型标识原样透传给桥接器（留空即由平台默认模型接管），完全不读取 apiKey / baseURL；
-   * - auto 模式下仅在 ChatLuna 异常时才降级到 standalone，此时必须显式配置模型。
+   * - provider=chatluna 时仅在 ChatLuna 异常时才降级到自定义端点，此时必须显式配置模型
+   *   （旧配置值 `auto` 的语义保留在此）；
+   * - provider=custom 时恒走自定义端点，从不触碰 ChatLuna。
    */
   private async complete(
     messages: readonly PromptMessage[],
@@ -1265,17 +1331,16 @@ export class ModelDispatcher {
         });
         return { text: res.content, tokensUsed: res.tokensUsed };
       } catch (chatlunaErr) {
-        if (this.provider === 'chatluna') throw chatlunaErr;
         if (!this.hasExplicitModel) {
           throw new Error(`ChatLuna 调度异常，且未配置独立模型（dispatcher.model 为空）：${describeError(chatlunaErr)}`);
         }
-        this.logger?.warn?.(`[patchouli] ChatLuna 调度异常，降级回退至独立 API: ${describeError(chatlunaErr)}`);
+        this.logger?.warn?.(`[patchouli] ChatLuna 调度异常，降级回退至自定义端点: ${describeError(chatlunaErr)}`);
         return this.requestChat(messages, signal, formatOverride);
       }
     }
 
     if (!this.hasExplicitModel) {
-      throw new Error('未配置模型（dispatcher.model 为空），且 ChatLuna 服务不可用，无法执行沉淀');
+      throw new Error('未配置模型（dispatcher.model 为空），无法执行沉淀');
     }
     return this.requestChat(messages, signal, formatOverride);
   }
@@ -1295,6 +1360,7 @@ export class ModelDispatcher {
       return {
         ok: true,
         route: this.route,
+        protocol: this.protocolId,
         model: this.model,
         latencyMs: Date.now() - startedAt,
         content: truncateText(completion.text.trim(), 200),
@@ -1303,6 +1369,7 @@ export class ModelDispatcher {
       return {
         ok: false,
         route: this.route,
+        protocol: this.protocolId,
         model: this.model,
         latencyMs: Date.now() - startedAt,
         error: this.redact(describeError(error)),
@@ -1351,16 +1418,24 @@ export class ModelDispatcher {
         const completion = await this.postCompletion(messages, format, signal);
         if (completion.cachedTokens !== undefined && completion.cachedTokens > 0) {
           this.logger?.info?.(
-            `[patchouli] ${this.protocol.label} 缓存命中 ${completion.cachedTokens} tokens`,
+            `[patchouli] ${this.activeProtocol.label} 缓存命中 ${completion.cachedTokens} tokens`,
           );
         }
         return completion;
       } catch (error) {
         if (error instanceof ProtocolParseError) throw new ModelResponseError(error.message);
         if (signal?.aborted) throw new RequestAbortedError();
+        if (error instanceof ProtocolUnsupportedError) {
+          // postCompletion 只在探测链还有候选时抛这个错误；守卫仅防止链被改坏后原地打转。
+          if (!this.advanceProtocol(error.status)) {
+            throw new ModelResponseError(`端点不支持该协议路由（HTTP ${error.status}）`);
+          }
+          attempt = 0;
+          continue;
+        }
         if (error instanceof JsonModeUnsupportedError && format !== 'text') {
           this.logger?.debug?.(
-            `[patchouli] ${this.protocol.label} 不支持 ${format} 输出，降级为纯文本 JSON 输出`,
+            `[patchouli] ${this.activeProtocol.label} 不支持 ${format} 输出，降级为纯文本 JSON 输出`,
           );
           format = 'text';
           continue;
@@ -1373,6 +1448,36 @@ export class ModelDispatcher {
         await sleep(this.retryDelayMs * 2 ** (attempt - 1), signal);
       }
     }
+  }
+
+  /**
+   * 顺延自动探测链到下一个候选协议。
+   * @returns 是否发生了切换（`false` 表示已到链尾，当前协议确实不可用）
+   */
+  private advanceProtocol(status: number): boolean {
+    const next = this.nextProtocol();
+    if (next === undefined) return false;
+    // 只记录协议切换与状态码：不落消息正文，也不落密钥。
+    this.logger?.warn?.(
+      `[patchouli] 端点不支持 ${this.activeProtocol.label}（HTTP ${status}），切换为 ${next.label}`,
+    );
+    this.activeProtocol = next;
+    return true;
+  }
+
+  /** 探测链上当前协议之后的下一个候选；显式协议与链尾均为 `undefined`。 */
+  private nextProtocol(): ModelProtocol | undefined {
+    const index = this.protocolChain.indexOf(this.activeProtocol);
+    return index < 0 ? undefined : this.protocolChain[index + 1];
+  }
+
+  /** 4xx 是否意味着「这个端点没有这条协议」（而非凭据 / 格式 / 限流问题）。 */
+  private isEndpointRejection(status: number, detail: string): boolean {
+    if (status === 404 || status === 405) return true;
+    if (status !== 400) return false;
+    if (this.activeProtocol.isFormatRejection(detail)) return false;
+    if (CREDENTIAL_REJECTION_PATTERN.test(detail)) return false;
+    return UNSUPPORTED_ENDPOINT_PATTERN.test(detail);
   }
 
   private async postCompletion(
@@ -1390,7 +1495,7 @@ export class ModelDispatcher {
     external?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const request = this.protocol.build({
+      const request = this.activeProtocol.build({
         baseURL: normalizeBaseURL(this.config.baseURL),
         apiKey: this.apiKey,
         model: this.model,
@@ -1409,20 +1514,26 @@ export class ModelDispatcher {
 
       if (!response.ok) {
         const detail = await readErrorBody(response);
-        if (response.status === 400 && format !== 'text' && this.protocol.isFormatRejection(detail)) {
+        if (response.status === 400 && format !== 'text' && this.activeProtocol.isFormatRejection(detail)) {
           throw new JsonModeUnsupportedError();
+        }
+        // 只有在探测链还有候选时才把「端点不认识这条路由」当成协议不匹配；
+        // 显式协议 / 链尾仍按原来的 HTTP 失败语义返回，文案与旧行为一致。
+        if (this.nextProtocol() !== undefined && this.isEndpointRejection(response.status, detail)) {
+          throw new ProtocolUnsupportedError(response.status);
         }
         const message = `模型接口返回 HTTP ${response.status}${detail ? `：${detail}` : ''}`;
         if (isRetryableStatus(response.status)) throw new RetryableTransportError(message);
         throw new ModelResponseError(message);
       }
 
-      return await this.protocol.read(response);
+      return await this.activeProtocol.read(response);
     } catch (error) {
       if (
         error instanceof ModelResponseError ||
         error instanceof RetryableTransportError ||
         error instanceof JsonModeUnsupportedError ||
+        error instanceof ProtocolUnsupportedError ||
         error instanceof ProtocolParseError
       ) {
         throw error;

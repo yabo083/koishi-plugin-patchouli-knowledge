@@ -23,7 +23,7 @@
 | :--- | :--- |
 | Prompt 文本与输出契约 | 讨论是否值得沉淀（触发器判定） |
 | 单次模型的 HTTP 调用、超时、重试、格式降级 | 定时、队列、并发控制 |
-| 端点协议映射（Responses / Chat Completions）、请求体与响应解析 | 各业务的 Prompt 内容（由 `prompts.ts` 负责） |
+| 端点协议映射（Responses / Gemini 原生 / Chat Completions）与自动探测、请求体与响应解析 | 各业务的 Prompt 内容（由 `prompts.ts` 负责） |
 | 噪声预过滤与会话转写 | 群聊白名单、消息采集、缓存 |
 | JSON / Markdown 解析、字段修补、契约校验 | Markdown 文件落盘、`index.md` / `log.md` 维护 |
 | 参数建议的白名单校验与区间钳制 | 参数是否真正写回触发器（插件决定） |
@@ -34,7 +34,7 @@
 | :--- | :--- |
 | `prompts.ts` | 系统提示矩阵、输出契约、参数白名单、噪声过滤、会话转写、`buildMessages` |
 | `dispatcher.ts` | `ModelDispatcher`、HTTP 传输、JSON/Markdown 解析、`WikiEntry` 构造与校验 |
-| `protocols/` | 可插拔端点协议：`responses.ts`（默认）、`chat-completions.ts`（兼容）、注册表与端点归一化 |
+| `protocols/` | 可插拔端点协议：`responses.ts`（默认）、`gemini.ts`（Gemini 原生）、`chat-completions.ts`（兼容）、注册表 / 端点归一化 / 自动探测链 |
 | `README.md` | 本文件（L2 声明 + L3 时序） |
 
 ---
@@ -49,8 +49,9 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 
 | 成员 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `chatUrl` | `string` | 当前协议的实际端点（兼容字段名：Responses 为 `/responses`，Chat 为 `/chat/completions`） |
-| `protocolId` | `'responses' \| 'chat-completions'` | 当前生效的端点协议 |
+| `chatUrl` | `string`（getter） | 当前生效协议的实际端点（兼容字段名：Responses 为 `/responses`，Gemini 为 `/models/{model}:generateContent`，Chat 为 `/chat/completions`） |
+| `protocolId` | `ProtocolId`（getter） | 当前生效的端点协议；未发出任何请求前 = 主候选（Gemini 端点 → `gemini`，否则 `responses`），自动探测成功后固定 |
+| `route` | `'chatluna' \| 'standalone'` | 实际通道：`chatluna` 继承平台凭据 / `standalone` 直连自定义端点 |
 | `model` | `string` | 模型名（构造期校验非空） |
 | `temperature` | `number` | 已钳制到 `0 ~ 2` |
 | `maxTokens` | `number` | 已钳制到 `128 ~ 32000` |
@@ -95,7 +96,7 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 );
 ```
 
-- 内部直接复用私有 `complete()`：ChatLuna 通道优先、`auto` 模式下异常回退 standalone、`response_format` 降级与有界重试全部一致；
+- 内部直接复用私有 `complete()`：ChatLuna 通道优先、`provider=chatluna` 时异常回退自定义端点、输出格式降级、协议自动探测与有界重试全部一致；
 - 与 `dispatch()` 的区别有两条：① **不做沉淀输出校验**（不解析 `qualityScore` / `discardReason`，不构造 `WikiEntry`），失败直接向上抛，由调用方决定零写入还是降级；② **不继承 `responseFormat` 的 structured 契约**——`structured` 下发的是词条 JSON Schema（15 个必填字段、`additionalProperties:false`），主题校准返回 `{topics:[…]}` 必然不符；`invokeRaw` 固定按 `json_object`（`responseFormat==='text'` 时按 `text`）请求，主题输出由提示词骨架 + 本地校验约束；
 - 因此 `invokeRaw` 不得被用来绕过 dispatcher 的沉淀契约写入词条。
 
@@ -106,7 +107,7 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 | `entry` | 通过契约校验的 `WikiEntry` |
 | `discardReason` | 词条被安全舍弃的**或**调度失败的原因（失败原因以「模型调度失败：」「模型输出…」开头） |
 | `parameterFeedback` | 通过白名单与区间校验的参数建议；`enableAutoTuning === false` 时为 `undefined` |
-| `tokensUsed` | 端点返回的 `usage.total_tokens`（若提供） |
+| `tokensUsed` | 端点返回的用量总数（Responses / Chat：`usage.total_tokens`；Gemini：`usageMetadata.totalTokenCount`），未提供时为 `undefined` |
 
 ### 2.4 导出的纯函数
 
@@ -127,7 +128,10 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 
 | 导出 | 用途 |
 | :--- | :--- |
-| `chatCompletionsUrl` / `normalizeBaseURL` | 端点归一化（容忍尾斜杠与完整 endpoint） |
+| `normalizeBaseURL` | 端点归一化（容忍尾斜杠、完整 `/responses` / `/chat/completions` 与 Gemini `/models/<m>:generateContent`） |
+| `chatCompletionsUrl` / `geminiUrl` / `geminiBaseURL` | 各协议的实际端点拼接（Gemini 补 `/v1beta` 并把模型名嵌进路径） |
+| `resolveProtocolChain(config)` / `isGeminiEndpoint(baseURL)` | 自动探测链与端点形状判定 |
+| `normalizeDispatcherProvider(value)` | 历史 provider 值收敛为 `chatluna` / `custom`（插件层日志共用） |
 | `parseModelOutput(text)` | JSON 代码块 → 裸 JSON → 平衡括号 → Markdown 链路解析 |
 | `parseMarkdownAnalysis(text)` | Markdown 小节降级解析 |
 | `buildWikiEntry(payload, context)` | 契约构造与字段修补；无知识要素时返回 `undefined` |
@@ -138,14 +142,23 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 
 ### 2.5 端点协议 Seam (`protocols/`)
 
-`DispatcherConfig.protocol` 选择协议，默认 `responses`；未知 id 自动回退 `responses` 并告警。
+`DispatcherConfig.provider` 只有两个值（历史值在运行时归一化，见 `normalizeDispatcherProvider`）：
+
+| provider | 语义 |
+| :--- | :--- |
+| `chatluna`（默认） | 优先走 ChatLuna 服务；异常且配置了 `model` 时回退自定义端点。历史值 `auto` 归一化到此，旧「异常回退」语义保留 |
+| `custom` | 恒直连自定义端点，从不触碰 ChatLuna。历史值 `standalone` 归一化到此 |
+
+`DispatcherConfig.protocol` 选择协议，默认 `auto`（自动探测）；显式值锁定单一协议，未知 id 回退 `responses` 并告警。
 
 ```ts
 interface ModelProtocol {
-  id: 'responses' | 'chat-completions';
+  id: 'responses' | 'gemini' | 'chat-completions';
   label: string;
-  url(baseURL: string): string;
+  /** Gemini 的模型名内嵌在路径里，故 `url` 带可选的 `model`。 */
+  url(baseURL: string, model?: string): string;
   build(input: ProtocolBuildInput): { url; headers; body };
+  read(response: Response): Promise<{ text; tokensUsed?; cachedTokens?; finishReason? }>;
   parse(payload: unknown): { text; tokensUsed?; finishReason? };
   isFormatRejection(detail: string): boolean;
 }
@@ -154,16 +167,35 @@ interface ModelProtocol {
 | 协议 | 端点 | 请求形状 | 结构化输出 |
 | :--- | :--- | :--- | :--- |
 | `responses`（默认） | `POST {baseURL}/responses` | `instructions` + `input[]` + `max_output_tokens` + `stream:true` + `store:false` + `prompt_cache_key` | `text.format = {type:'json_schema'\|'json_object'}` |
+| `gemini` | `POST {baseURL}/v1beta/models/{model}:generateContent` | `systemInstruction:{parts[]}` + `contents[]`（`user` / `model`，相邻同角色合并）+ `generationConfig:{temperature,maxOutputTokens,responseMimeType}` | `responseMimeType='application/json'`（`text` 时省略）；响应取 `candidates[0].content.parts[].text` 拼接，`usageMetadata.totalTokenCount` → `tokensUsed`，`finishReason='MAX_TOKENS'` → `length` |
 | `chat-completions`（兼容） | `POST {baseURL}/chat/completions` | `messages[]` + `max_tokens` | `response_format = {type:'json_schema'\|'json_object'}` |
 
+#### 自动探测（`protocol: 'auto'`）
+
+`resolveProtocolChain({ baseURL, model, protocol })` 给出候选顺序，构造期取链首为主候选
+（`protocolId` / `chatUrl` 始终反映当前生效协议）：
+
+| 端点形状 | 探测链 |
+| :--- | :--- |
+| Gemini（host 含 `generativelanguage.googleapis.com`，或 baseURL 含 `v1beta` / `:generateContent`） | `gemini` → `chat-completions` |
+| 其余（OpenAI 兼容 / 未知网关） | `responses` → `chat-completions` |
+| 显式 `protocol`（`responses` / `gemini` / `chat-completions`） | 单元素，永不切换 |
+
+- **顺延只由「协议不被该端点支持」触发**：HTTP 404 / 405，或 400 且错误体命中 `unknown url` / `not found` / `unsupported` / `invalid endpoint` 之类措辞——且该措辞不匹配当前协议的 `isFormatRejection`、也不是凭据错误（如 Gemini 的 `API key not valid`）。
+- 网络错误 / 408 / 409 / 425 / 429 / 5xx 仍在**同一协议**上按 `maxRetries` 重试；400 的格式拒绝只把输出格式降为 `text`。两者都不切换协议。
+- 切换成功后固定生效协议（`activeProtocol`），后续请求不再重探；一路失败到链尾时按普通 HTTP 失败语义返回。
+- 日志只记录协议切换与状态码，**不记录**消息正文与密钥。
+
+- Gemini 鉴权走 `x-goog-api-key` 头而非 `?key=` 查询参数（query 更易被代理与访问日志留存）；`normalizeBaseURL` / `geminiBaseURL` 容忍 `https://generativelanguage.googleapis.com`、`.../v1beta`、`.../v1beta/` 与完整 `.../v1beta/models/<m>:generateContent`。
+- Gemini 响应出现 `promptFeedback.blockReason` 或空 `candidates` 时抛 `ProtocolParseError`（安全策略拦截不属于可重试错误）。
 - Responses 默认 **SSE 流式**：`read()` 按 `content-type: text/event-stream` 分流，累加 `response.output_text.delta`，从 `response.completed` 取 usage 与完整 output；网关忽略 `stream` 返回 JSON 时自动退回普通解析。
 - 缓存：`prompt_cache_key = 'patchouli-knowledge'` 提升同前缀请求的缓存路由命中率；`usage.input_tokens_details.cached_tokens` 解析为 `cachedTokens` 并以 info 日志输出。`store:false` 只关闭响应留存，不影响前缀缓存。
 - 流式失败（`response.failed` / `error` 事件）转 `ProtocolParseError`，不进入重试。
 
 - 传输层（fetch、超时、取消、重试、鉴权头之外的降级）不属于协议；协议模块只做「URL / 请求体 / 响应体」三件事。
-- 新增协议：在 `protocols/types.ts` 扩展 `ProtocolId`，实现 `ModelProtocol`，在 `protocols/index.ts` 的 `MODEL_PROTOCOLS` 登记一行；配置 Schema 的枚举同步加值。
+- 新增协议：在 `protocols/types.ts` 扩展 `ProtocolId`，实现 `ModelProtocol`，在 `protocols/index.ts` 的 `MODEL_PROTOCOLS` 登记一行并在 `resolveProtocolChain` 里决定候选位置；配置 Schema 的枚举同步加值。
 - 响应解析失败抛 `ProtocolParseError`，调度器转成不可重试的 `ModelResponseError`；400 且 `isFormatRejection` 为真时把输出格式降为 `text` 重试一次。
-- ChatLuna 通道完全绕过协议层：协议配置只对 standalone 生效，插件启动时会打印一行提示并在 ChatLuna 缺失时给出明确告警。
+- ChatLuna 通道完全绕过协议层：协议配置只对 `provider=custom` 生效，插件启动时会打印一行提示并在 ChatLuna 缺失时给出明确告警。
 
 ## 3. L3 调度时序图
 
@@ -333,11 +365,12 @@ flowchart LR
 
 | 字段 | 默认 / 回退 | 说明 |
 | :--- | :--- | :--- |
-| `provider` | `auto` | `chatluna` / `standalone`；`auto` 仅作为旧配置兼容，Schema 面板只暴露前两者 |
-| `model` | 留空 = 继承 ChatLuna 默认模型 | ChatLuna 通道可留空；降级到 standalone 时必须显式填写 |
-| `baseURL` | `https://api.openai.com/v1` | 仅 standalone 使用；容忍尾斜杠与完整 `/chat/completions` |
+| `provider` | `chatluna` | `chatluna` / `custom`；历史值 `auto` → `chatluna`（保留「异常回退自定义端点」）、`standalone` → `custom`，统一经 `normalizeDispatcherProvider` 收敛 |
+| `model` | 留空 = 继承 ChatLuna 默认模型 | ChatLuna 通道可留空；回退到自定义端点时必须显式填写 |
+| `baseURL` | `https://api.openai.com/v1` | 仅 `custom` 使用；容忍尾斜杠、完整 `/responses` / `/chat/completions`，以及 Gemini 的 `.../v1beta` 与 `.../v1beta/models/<m>:generateContent` |
+| `protocol` | `auto` | `auto`（按端点形状探测，见 §2.5）/ `responses` / `gemini` / `chat-completions`；未知 id 回退 `responses` 并告警 |
 | `responseFormat` | `json_object` | `json_object` / `structured`（OpenAI Structured Outputs，`json_schema` + `MODEL_OUTPUT_JSON_SCHEMA`）/ `text`；运行时 `jsonMode: false` 强制为 `text` |
-| `apiKey` | `PATCHOULI_API_KEY` → `OPENAI_API_KEY` | 缺失时不发 `Authorization` 头（适配本地端点） |
+| `apiKey` | `PATCHOULI_API_KEY` → `OPENAI_API_KEY` | 缺失时不发鉴权头（适配本地端点）；Gemini 协议下作为 `x-goog-api-key` 头发送，绝不拼进 URL |
 | `temperature` | `0.35` | 钳制 `0 ~ 2` |
 | `maxTokens` | `2048` | 钳制 `128 ~ 32000`，映射为 `max_tokens` |
 | `customSystemPrompt` | 空串（= 内置完整矩阵） | **不受配置表单控制**：由悬浮窗设置页写入并落盘，启动时回灌；非空即整段覆盖内置提示词并自动补齐输出契约 |
@@ -347,9 +380,10 @@ flowchart LR
 | 场景 | 行为 |
 | :--- | :--- |
 | 网络错误 / 超时 / 429 / 5xx | 指数退避重试 ≤ `maxRetries`，仍失败则 `discardReason: 模型调度失败：…` |
-| 400 且提及 `response_format` / `json_schema` / `json_object` | 自动降级为 `text`（不带 `response_format`）重发一次（不计重试次数） |
-| 401 / 403 / 其他 4xx | 不重试，返回脱敏后的 HTTP 状态与片段 |
-| 响应体不可解析 / 缺 `choices[0]` | `模型调度失败：…` |
+| 400 且提及 `response_format` / `json_schema` / `json_object` / `responseMimeType` | 自动降级为 `text`（不带格式声明）重发一次（不计重试次数） |
+| 404 / 405，或 400 命中 `unknown url` / `not found` / `unsupported` / `invalid endpoint`（且非格式拒绝、非凭据错误） | `auto` 时顺延探测链到下一协议（成功后固定）；显式协议直接失败，不再切换 |
+| 401 / 403 / 其他 4xx | 不重试，返回脱敏后的 HTTP 状态与片段（Gemini `API key not valid` 归此类，绝不触发协议切换） |
+| 响应体不可解析 / 缺 `choices[0]` / 缺 `candidates[0]` | `模型调度失败：…` |
 | 外部 `AbortSignal` | `调度已取消（AbortSignal 触发）` |
 
 密钥脱敏：错误文本中的 `sk-*` 与配置的 `apiKey` 均替换为 `***`。
@@ -383,5 +417,5 @@ if (result.success && result.entry) {
 ## 8. 验证与 CDC 维护
 
 - **类型**：`npx tsc --noEmit`（本模块零 `any`，外部数据一律 `unknown` + 类型守卫）。
-- **离线测试**：注入 `runtime.fetch` 即可覆盖正常沉淀、Markdown 降级、`response_format` 降级、5xx 重试、401 脱敏、纯噪声舍弃与参数钳制，无需真实端点。
-- **防腐同步**：修改 Prompt 段落、参数白名单区间、解析链路或 `DispatcherResult` 语义时，必须同步更新本 README 与 `tests/test-suite.md` 中 `DISPATCH-*` 用例。
+- **离线测试**：注入 `runtime.fetch` 即可覆盖正常沉淀、Markdown 降级、输出格式降级、5xx 重试、401 脱敏、纯噪声舍弃、参数钳制、Gemini 请求/响应形状与协议自动探测（`tests/protocols.test.mjs` 的 `PROTOCOL-06..11`），无需真实端点。
+- **防腐同步**：修改 Prompt 段落、参数白名单区间、解析链路、协议注册表 / 探测链或 `DispatcherResult` 语义时，必须同步更新本 README 与 `tests/test-suite.md` 中 `DISPATCH-*` / `PROTOCOL-*` 用例。

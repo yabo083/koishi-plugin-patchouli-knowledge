@@ -2,6 +2,8 @@
  * Patchouli Knowledge (不动的大图书馆) - 核心类型与契约定义
  */
 
+import type { ProtocolId } from './dispatcher/protocols/types';
+
 export interface ChatMessage {
   id: string;
   channelId: string; // 群聊/频道 ID
@@ -409,6 +411,11 @@ export interface ModelProbeResult {
   ok: boolean;
   /** 本次实际走的通道：chatluna 继承平台凭据 / standalone 直连 API */
   route: 'chatluna' | 'standalone';
+  /**
+   * 本次（或当前生效的）端点协议 id；ChatLuna 通道不经过协议层时为主候选。
+   * 自动探测成功后即为固定下来的协议。
+   */
+  protocol?: ProtocolId;
   /** 显式配置的模型标识；留空表示继承 ChatLuna 平台默认模型 */
   model: string;
   latencyMs: number;
@@ -455,24 +462,38 @@ export interface DispatcherResult {
 }
 
 export interface DispatcherConfig {
-  /** AI 基座提供者：auto (优先 ChatLuna，缺失回退 standalone) | chatluna | standalone */
-  provider?: 'auto' | 'chatluna' | 'standalone';
-  /** 仅 standalone 独立 API 模式使用；ChatLuna 模式完全忽略（凭据由 ChatLuna 平台接管） */
+  /**
+   * 模型通道：
+   * - `chatluna`（默认）：优先走 ChatLuna 服务；异常时若配置了独立模型则回退自定义端点
+   *   （旧值 `auto` 归一化到此）；
+   * - `custom`：始终直连自定义端点，凭据与协议完全由本配置决定（旧值 `standalone` 归一化到此）。
+   *
+   * 插件层用 `normalizeDispatcherProvider()` 收敛历史配置值。
+   */
+  provider?: 'chatluna' | 'custom';
+  /** 仅 `provider=custom` 使用；ChatLuna 通道完全忽略（凭据由 ChatLuna 平台接管） */
   apiKey?: string;
-  /** 仅 standalone 独立 API 模式使用；ChatLuna 模式完全忽略 */
+  /** 仅 `provider=custom` 使用；ChatLuna 通道完全忽略 */
   baseURL?: string;
   /**
-   * 端点协议（仅 standalone 直连 API 生效；ChatLuna 通道由 ChatLuna 适配器负责）：
-   * - `responses`：OpenAI Responses API `POST /v1/responses`（默认，`input` + `max_output_tokens` + `text.format`）；
+   * 端点协议（仅自定义端点生效；ChatLuna 通道由 ChatLuna 适配器负责）：
+   * - `auto`（默认）：按端点形状自动探测，顺序见 `resolveProtocolChain()`——
+   *   Gemini 端点 `gemini` → `chat-completions`，其余 `responses` → `chat-completions`；
+   *   探测只在「协议不被该端点支持」（404 / 405 / 明确的 endpoint 400）时顺延，成功后固定；
+   * - `responses`：OpenAI Responses API `POST /v1/responses`（`input` + `max_output_tokens` + `text.format`）；
+   * - `gemini`：Gemini 原生 `POST /v1beta/models/{model}:generateContent`（`contents` + `systemInstruction`）；
    * - `chat-completions`：旧版 Chat Completions `POST /v1/chat/completions`（兼容未实现 `/responses` 的网关）。
    *
    * 协议实现位于 `src/dispatcher/protocols/`，新增协议只需实现 `ModelProtocol` 并注册。
    */
-  protocol?: 'responses' | 'chat-completions';
-  /** 模型标识（`platform/model`）。留空 = 继承 ChatLuna 平台默认模型 */
+  protocol?: 'auto' | 'responses' | 'gemini' | 'chat-completions';
+  /**
+   * 模型标识。`chatluna` 通道写 `<platform>/<model>`（留空或「无」= 继承平台默认模型）；
+   * `custom` 通道写端点侧的模型名（自由文本）。
+   */
   model?: string;
   /**
-   * 输出格式（仅 standalone 直连 API 生效，两种协议各自映射到自己的字段）：
+   * 输出格式（仅 `provider=custom` 生效，各协议映射到自己的字段）：
    * - `json_object`：Responses 的 `text.format={"type":"json_object"}` / Chat 的 `response_format`（默认）；
    * - `structured`：严格 JSON Schema（`MODEL_OUTPUT_JSON_SCHEMA`）；
    * - `text`：不声明响应格式，靠系统提示约束并本地解析。
@@ -481,9 +502,9 @@ export interface DispatcherConfig {
   temperature?: number;
   maxTokens?: number;
   /**
-   * 自定义系统提示词：**不来自 Koishi 配置表单**（表单只留 provider / model /
-   * temperature / maxTokens / enableAutoTuning），默认空串 = 使用内置最高品质的
-   * 帕秋莉专属提示词。非空时整段覆盖内置提示词并自动补齐输出契约。
+   * 自定义系统提示词：**不来自 Koishi 配置表单**（表单只留 provider 与其分支字段：
+   * ChatLuna 分支只有 model，custom 分支另有 baseURL / apiKey / model），默认空串 =
+   * 使用内置最高品质的帕秋莉专属提示词。非空时整段覆盖内置提示词并自动补齐输出契约。
    *
    * 唯一写入点是悬浮窗设置页的 `POST /api/prompt`：保存即原子落盘到
    * `<wikiDir>/.patchouli/custom-prompt.txt` 并热更新本字段，插件启动时自动回灌。
