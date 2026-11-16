@@ -14,6 +14,7 @@ src/wiki/
 ├── layout.ts      # 目录布局：raw/ · wiki/ · .patchouli/ 的路径推导与骨架创建
 ├── engine.ts      # WikiEngine：DiscussionSession → raw/sessions；WikiEntry → wiki/debates；维护 index.md / log.md
 ├── storage.ts     # LocalStore：本地 JSON 仓储（词条元数据 + 节奏快照 + 检索）
+├── plain-text.ts  # 内联数学去标记：LaTeX（`$\rightarrow$`）→ Unicode 纯文本，卡片 / 展厅 / 落盘共用
 ├── discard-dump.ts # 丢弃轮次留证：被判定不沉淀的整轮消息 + 判定依据（有界轮转）
 └── README.md      # 本文件（L2 契约声明）
 ```
@@ -231,6 +232,9 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
 - 词条头部**不再渲染 `Metrics:` 行**：规模信息（消息数 / 参与人数 / 时长 / 峰值速率）保留在 `.patchouli/store.json` 的 `metadata` 与 `log.md` 的「共 N 条消息」中，头部只留 llmwiki 规范字段。
 - 观点碰撞矩阵的「反驳 / 质疑」列在正文后追加 `(质疑者: A、B)`（来自 `WikiDebatePoint.opponents`）；`### 论据细分` 使用 `- **质疑/反驳** (质疑者: A、B)：` 标题行，无障碍地暴露反方发言人。
 - 表格单元格内 `|` 转义为 `\|`；所有正文段落折叠换行为单行（`sanitizeInline`），因此词条**不会出现非预期断行**。
+- 内联数学一律摊平为纯文本（`plain-text.ts`）：`$\rightarrow$` → `→`、`\le` → `≤`、`\times` → `×`，
+  成对美元之间没有 LaTeX 记号的片段（价格 `$5`）原样保留；卡片长图、展厅详情与落盘正文同口径，
+  因为三者的消费方都没有数学渲染器。提示词层同时禁止模型输出 LaTeX。
 - 五个空集合章节都有占位文案（如 `_（本轮讨论未收敛出明确共识）_`），保证文件结构恒完整，便于外部 Agent 解析。
 - 语气/声称完全来自 `WikiEntry`，引擎不生成、不改写内容。
 

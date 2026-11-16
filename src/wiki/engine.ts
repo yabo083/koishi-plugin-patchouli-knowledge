@@ -21,6 +21,7 @@ import {
   RAW_SESSIONS_SUBDIR,
   WIKI_DEBATES_SUBDIR,
 } from './layout';
+import { plainText } from './plain-text';
 
 /** 词条默认子目录（与 ADR-003 对齐：`wiki/debates/<id>.md`）。 */
 const DEFAULT_ENTRY_SUBDIR = WIKI_DEBATES_SUBDIR;
@@ -849,7 +850,7 @@ function renderNarrative(value: string): string[] {
   const paragraphs = value
     .replace(/\r\n?/gu, '\n')
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => plainText(line).trim())
     .filter((line) => line.length > 0);
   const out: string[] = [];
   paragraphs.forEach((paragraph, index) => {
@@ -1127,7 +1128,8 @@ function assertDiscussionSession(session: DiscussionSession): void {
 
 /** 折叠所有空白（含换行）为单空格，保证 Markdown 单行语义。 */
 function sanitizeInline(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
+  // 内联数学在落盘前摊平：词条 Markdown 的消费方（卡片 / 展厅 / 外部 Agent）都不渲染 LaTeX。
+  return plainText(value).replace(/\s+/g, ' ').trim();
 }
 
 /** 标题既用作文件名来源也用作 `[[双链]]` 键，折叠空白后去首尾。 */
@@ -1147,7 +1149,7 @@ function cell(value: string): string {
 
 /** 引用块内容：换行转为 `>` 续行。 */
 function sanitizeBlockquote(value: string): string {
-  return value
+  return plainText(value)
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((line) => line.trim())

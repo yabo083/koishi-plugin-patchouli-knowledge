@@ -13,6 +13,7 @@
  *  - HTML 自包含：无脚本、无外链字体、无外部资源，所有文本经 `escapeHtml`。
  */
 
+import { plainText } from './plain-text';
 import type { WikiEntryRecord } from './storage';
 
 /** 词条内的一句话原话采撷（发言人 + 原话）。 */
@@ -319,7 +320,8 @@ function splitNames(raw: string): string[] {
 
 /** 去掉 Markdown 内联标记与 llmwiki 双链括号，折叠空白。 */
 function cleanInline(raw: string): string {
-  return raw
+  // 先摊平内联数学（`$\rightarrow$` → `→`）：卡片 / 展厅都是纯文本渲染，LaTeX 会原样露出。
+  return plainText(raw)
     .replace(/\[\[([^\]]*)\]\]/gu, '$1')
     .replace(/\*\*|__|`/gu, '')
     .replace(/^>\s*/u, '')
@@ -345,11 +347,11 @@ function readPublicSources(parsed: ParsedMarkdown, entryId: string): string[] {
 function emptyView(record: WikiEntryRecord): PublicWikiView {
   const view: PublicWikiView = {
     id: record.id,
-    title: record.title,
+    title: plainText(record.title),
     date: record.date,
     status: String(record.status ?? ''),
-    tags: Array.isArray(record.tags) ? [...record.tags] : [],
-    summary: record.summary ?? '',
+    tags: Array.isArray(record.tags) ? record.tags.map(plainText) : [],
+    summary: plainText(record.summary ?? ''),
     background: '',
     consensus: [],
     divergence: [],

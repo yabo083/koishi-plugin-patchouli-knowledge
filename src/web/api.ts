@@ -39,6 +39,7 @@ import {
 import { renderTacticalDockComponent } from './tactical-dock';
 import { renderEntryCard } from '../plugin/card-pipeline';
 import { maskPublicView } from '../wiki/mask';
+import { plainText } from '../wiki/plain-text';
 import { toPublicView } from '../wiki/public-view';
 export { renderLibraryHtml, renderTacticalDockComponent };
 
@@ -555,21 +556,39 @@ async function buildEntryDetail(record: WikiEntryRecord): Promise<Record<string,
     const related = parseMarkdownRelated(md);
     return {
       ...record,
+      title: plainText(record.title),
+      summary: plainText(record.summary),
       kind: record.kind ?? parseMarkdownKind(md),
       participants: parsedParticipants.length > 0 ? parsedParticipants : record.participants,
       markdown: md,
-      debateMatrix: parseMarkdownDebateMatrix(md),
-      consensus: parseMarkdownBulletSection(md, '共识'),
-      openQuestions: parseMarkdownBulletSection(md, '分歧'),
-      keyQuotes: parseMarkdownQuotes(md),
-      ...(narrative !== '' ? { narrative } : {}),
-      ...(glossary.length > 0 ? { glossary } : {}),
-      ...(related.length > 0 ? { related } : {}),
+      debateMatrix: parseMarkdownDebateMatrix(md).map(plainDebatePoint),
+      consensus: parseMarkdownBulletSection(md, '共识').map(plainText),
+      openQuestions: parseMarkdownBulletSection(md, '分歧').map(plainText),
+      keyQuotes: parseMarkdownQuotes(md).map((quote) => ({
+        author: plainText(quote.author),
+        quote: plainText(quote.quote),
+      })),
+      ...(narrative !== '' ? { narrative: plainText(narrative) } : {}),
+      ...(glossary.length > 0
+        ? { glossary: glossary.map((item) => ({ term: plainText(item.term), note: plainText(item.note) })) }
+        : {}),
+      ...(related.length > 0 ? { related: related.map(plainText) } : {}),
     };
   } catch {
     // 正文不可读：仍然回传元数据，绝不 500——列表与编辑元数据不应被正文故障拖死。
     return { ...record };
   }
+}
+
+/** 观点矩阵单元的展示文本摊平（与卡片路径的 `toPublicView` 同口径）。 */
+function plainDebatePoint(point: ParsedDebatePoint): ParsedDebatePoint {
+  return {
+    viewpoint: plainText(point.viewpoint),
+    proponents: point.proponents.map(plainText),
+    opponents: point.opponents.map(plainText),
+    arguments: point.arguments.map(plainText),
+    counterArguments: point.counterArguments.map(plainText),
+  };
 }
 
 /**
