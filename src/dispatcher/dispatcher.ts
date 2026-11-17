@@ -334,7 +334,7 @@ export const CONTRACT_REPAIR_INSTRUCTIONS = [
   '2. 键名必须逐字符等于下列英文键。禁止 leet 替换（0/o、1/i、3/e、4/a、5/s、7/t）、禁止同形替换（u/v、l/i）、禁止下划线或驼峰改写、禁止中文键名、禁止大小写变形：',
   '   shouldDiscard, discardReason, qualityScore, title, summary, background, narrative, status, tags, participants, debateMatrix, consensus, openQuestions, glossary, keyQuotes',
   '3. 嵌套键名：debateMatrix 条目 = viewpoint / proponents / arguments / opponents / counterArguments；glossary 条目 = term / note；keyQuotes 条目 = author / quote / context。',
-  '4. 只写上面列出的键。结构化输出模式会拒收任何多余字段（`additionalProperties: false`），也不要输出阈值或调参建议。',
+  '4. 只写上面列出的键：结构化输出模式只接受这些键，多余的键会被丢弃。也不要输出阈值或调参建议。',
   '5. status 只能取 open / tentative / verified 之一。',
   '6. 若这一轮不值得沉淀：shouldDiscard 必须为 true 且 discardReason 取 NOISE_SPAM / LOW_DENSITY / FRAGMENTED 之一，其余字段可为空数组。',
   '7. 若值得沉淀：summary 与 narrative 至少一项非空，且 debateMatrix / consensus / openQuestions / keyQuotes 至少一项非空。',

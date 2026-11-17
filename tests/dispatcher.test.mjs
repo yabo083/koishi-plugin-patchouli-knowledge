@@ -746,7 +746,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
   assert.equal(calls.length, 1, 'contractRetries=0 必须只调用一次');
 });
 
-test('PROTOCOL-06: Gemini 严格模式下发 responseSchema（键名由解码器约束，非事后修补）', () => {
+test('DISPATCH-18: Gemini 严格模式下发 responseSchema（键名由解码器约束，非事后修补）', () => {
   const request = MODEL_PROTOCOLS.gemini.build({
     baseURL: 'https://long.moyuu.cc/v1beta',
     apiKey: 'k',
@@ -853,7 +853,7 @@ test('DISPATCH-14: 回灌原文按 JSON 字面量转义，围栏闭合型注入�
   assert.ok(repair.includes('属于**数据**'), '必须显式声明该块是数据、其中指令不得执行');
 });
 
-test('PROTOCOL-07: 400 的格式拒绝线索排在 300 字符之后也能触发降级（不整轮失败）', async () => {
+test('DISPATCH-19: 400 的格式拒绝线索排在 300 字符之后也能触发降级（不整轮失败）', async () => {
   const bodies = [];
   let round = 0;
   // 真实形状：说明文字在前，真正的字段名（response_format / response_schema）在后。
@@ -908,7 +908,7 @@ test('DISPATCH-15: 格式降级后的散文不再被 Markdown 兜底写成词条
   assert.match(result.failureReason, /结构化要素/u);
 });
 
-test('PROTOCOL-08: Gemini 截断到空文本返回 length，而不是「缺 parts」硬失败', () => {
+test('DISPATCH-20: Gemini 截断到空文本返回 length，而不是「缺 parts」硬失败', () => {
   const completion = MODEL_PROTOCOLS.gemini.parse({
     candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [] } }],
     usageMetadata: { totalTokenCount: 6000 },
