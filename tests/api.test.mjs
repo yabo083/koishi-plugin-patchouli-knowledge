@@ -10,6 +10,7 @@ import {
   PATCHOULI_SYSTEM_PROMPT,
   PATCHOULI_SYSTEM_PROMPT_CONCISE,
   TOPIC_CURATOR_SYSTEM_PROMPT,
+  normalizeCardSettingsPatch,
   normalizeTopicSettingsPatch,
   registerWebUi,
   resolveSystemPrompt,
@@ -228,6 +229,7 @@ async function createPromptHost() {
   const dispatcherConfig = { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' };
   const { router, routes } = createRouterDouble();
   const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
+  const cardSettings = { maskNames: true };
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
     config: { channels: [], dispatcher: dispatcherConfig, topics },
@@ -241,6 +243,11 @@ async function createPromptHost() {
       const normalized = normalizeTopicSettingsPatch(patch);
       Object.assign(topics, normalized);
       return { ...topics };
+    },
+    getCardSettings: () => ({ ...cardSettings }),
+    updateCardSettings: async (patch) => {
+      Object.assign(cardSettings, normalizeCardSettingsPatch(patch));
+      return { ...cardSettings };
     },
   };
   registerWebUi({ router }, system, '/patchouli');
@@ -410,6 +417,35 @@ test('API-TOPIC-01: 主题校准参数读写、夹紧与只读状态', async () 
   await postHandler(unknown);
   assert.equal(unknown.body.settings.hour, 6);
   assert.equal('apiKey' in unknown.body.settings, false, '面板接口不得接受部署面凭据字段');
+
+  await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
+});
+
+test('API-CARD-01: 图片匿名化开关读写——默认开启、可关闭、未知字段丢弃', async () => {
+  const { routes, system } = await createPromptHost();
+  const getHandler = routes.get('GET /patchouli/api/card/settings');
+  const postHandler = routes.get('POST /patchouli/api/card/settings');
+  assert.ok(getHandler && postHandler, '出图选项路由必须注册');
+
+  const initial = promptCtx();
+  await getHandler(initial);
+  assert.equal(initial.body.ok, true);
+  assert.equal(initial.body.settings.maskNames, true, '默认必须脱敏');
+
+  const off = promptCtx({ settings: { maskNames: false } });
+  await postHandler(off);
+  assert.equal(off.body.ok, true);
+  assert.equal(off.body.settings.maskNames, false);
+  assert.equal(system.getCardSettings().maskNames, false, '必须写入实时配置（下次出图即生效）');
+
+  const junk = promptCtx({ settings: { maskNames: false, apiKey: 'leak' } });
+  await postHandler(junk);
+  assert.equal('apiKey' in junk.body.settings, false, '未知字段不得进入设置');
+  assert.equal(junk.body.settings.maskNames, false);
+
+  const bad = promptCtx({ settings: 'nope' });
+  await postHandler(bad);
+  assert.equal(bad.status, 400, '非法体型必须拒绝');
 
   await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
 });

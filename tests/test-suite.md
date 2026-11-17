@@ -315,6 +315,8 @@
 | **ALBUM-09** | 隐藏 Bot（chatluna-sandbox 之类模拟实例）不参与探测，零动作调用 | `albums.test.mjs` |
 | **API-CARD-02** | 宿主没有 puppeteer 时返回 503 且不伪造图片 | `api-card.test.mjs` |
 | **API-CARD-03** | 有 puppeteer 时出 JPEG 长图，且渲染内容已脱敏 | `api-card.test.mjs` |
+| **API-CARD-04** | 图片匿名化开关读写：默认开启、可关闭、未知字段丢弃、非法体型 400 | `api.test.mjs` |
+| **CARD-SETTINGS-01/02** | 出图选项落盘（缺文件默认脱敏、关闭跨重启存活、损坏/未知版本退回默认）与布尔归一化 | `card-settings.test.mjs` |
 | **API-TRAFFIC-01** | /api/status 与 /api/series 回传 traffic + sampleMs + serverTime | `api.test.mjs` |
 | **API-TOPIC-01** | 主题校准参数读写、夹紧与只读状态 | `api.test.mjs` |
 | **API-TOPIC-02** | 手动主题校准按白名单群扇出、force 透传并返回逐群结果 | `api.test.mjs` |

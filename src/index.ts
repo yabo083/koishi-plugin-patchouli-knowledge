@@ -23,6 +23,7 @@ export * from './plugin/index';
 export * from './plugin/rich-message';
 export * from './plugin/media-registry';
 export * from './plugin/card';
+export * from './plugin/card-settings';
 export * from './plugin/delivery';
 export * from './plugin/topic-scheduler';
 export * from './plugin/albums';

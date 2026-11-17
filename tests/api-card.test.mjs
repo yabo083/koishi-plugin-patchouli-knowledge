@@ -76,6 +76,8 @@ function buildHarness({ puppeteer } = {}) {
     wikiEngine: { readEntry: async (id) => (id === ENTRY.id ? '# 标题\n\n正文' : undefined) },
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
     dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
+    // 出图选项：默认匿名化开启（与生产一致）
+    getCardSettings: () => ({ maskNames: true }),
   };
   const host = { router };
   if (puppeteer !== undefined) host.puppeteer = puppeteer;

@@ -1010,6 +1010,30 @@ export function registerWebUi(
     }
   });
 
+  // 2g. API: 出图选项（面板「图片匿名化」开关；默认开启，关闭后按原昵称出图）
+  router.get(`${cleanBase}/api/card/settings`, (kCtx: KoishiKoaContext) => {
+    kCtx.type = 'application/json';
+    kCtx.body = { ok: true, settings: system.getCardSettings() };
+  });
+
+  router.post(`${cleanBase}/api/card/settings`, async (kCtx: KoishiKoaContext) => {
+    const body = kCtx.request.body as { settings?: unknown; maskNames?: unknown } | undefined;
+    const patch = body && typeof body === 'object' && 'settings' in body ? body.settings : body;
+    if (typeof patch !== 'object' || patch === null) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: 'Invalid payload' };
+      return;
+    }
+    try {
+      const settings = await system.updateCardSettings(patch);
+      kCtx.type = 'application/json';
+      kCtx.body = { ok: true, settings };
+    } catch (err: unknown) {
+      kCtx.status = 500;
+      kCtx.body = { ok: false, error: errorMessage(err) };
+    }
+  });
+
   // 3. API: 获取单篇词条详情 (融合 Markdown 解析数据)
   router.get(`${cleanBase}/api/entries/:id`, async (kCtx: KoishiKoaContext) => {
     const id = typeof kCtx.params.id === 'string' ? kCtx.params.id.trim() : '';
@@ -1041,7 +1065,9 @@ export function registerWebUi(
       return;
     }
     // 与管理面 / 群内投递共用一条出图管线（脱敏 + 素材池 + 序号）。
-    const rendered = await renderEntryCard(ctx, system, id);
+    const rendered = await renderEntryCard(ctx, system, id, {
+      maskNames: system.getCardSettings().maskNames,
+    });
     if (rendered.kind === 'no-puppeteer') {
       kCtx.status = 503;
       kCtx.type = 'text/plain; charset=utf-8';

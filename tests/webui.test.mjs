@@ -720,6 +720,10 @@ test('WEBUI-24: 主题校准 / 沉淀下限 / 主题提示词三块设置能力�
     'tune-dispatch-margin',
     'tune-density-mult',
     'tune-peak-cool',
+    // 图片匿名化开关：设置页分区 + 开关动作 + 端点，三端必须同时存在
+    '图片脱敏',
+    'toggle-card-mask',
+    '/api/card/settings',
   ]) {
     assert.ok(CLIENT_SOURCE.includes(token), `客户端缺少 ${token}`);
     assert.ok(html.includes(token) && dock.includes(token), `运行时缺少 ${token}`);

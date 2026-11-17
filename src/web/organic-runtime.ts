@@ -331,7 +331,9 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     folds: {},
     /* 系统提示词：服务端真值，进入设置页时拉取；data 为 null 表示尚未读取 */
     prompt: { data: null, error: "" },
-    topicSettings: { data: null, error: "" }
+    topicSettings: { data: null, error: "" },
+    /* 出图选项（服务端持久化）：maskNames=false 时按原昵称出图。 */
+    cardSettings: { settings: { maskNames: true }, error: "" }
   };
 
 
@@ -997,6 +999,36 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     });
   }
 
+  function loadCardSettings() {
+    return getJson(BASE + "/api/card/settings").then(function (data) {
+      if (data && typeof data === "object" && data.settings) state.cardSettings.settings = data.settings;
+      state.cardSettings.error = "";
+      if (state.stage === "settings") render();
+    }, function (err) {
+      state.cardSettings.error = err && err.message ? err.message : "未知错误";
+      if (state.stage === "settings") render();
+    });
+  }
+
+  /* 图片匿名化开关：切换即落盘（服务端原子写 + 热生效），下一次出图按新值执行。 */
+  function toggleCardMask(node) {
+    var next = !(state.cardSettings.settings.maskNames !== false);
+    return getJson(BASE + "/api/card/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ settings: { maskNames: next } })
+    }).then(function (data) {
+      if (data && data.settings) state.cardSettings.settings = data.settings;
+      if (node) {
+        node.classList.toggle("is-on", state.cardSettings.settings.maskNames !== false);
+        node.setAttribute("aria-checked", state.cardSettings.settings.maskNames !== false ? "true" : "false");
+      }
+      toast(state.cardSettings.settings.maskNames !== false ? "图片匿名化已开启" : "图片匿名化已关闭：图片将按原昵称输出");
+    }, function (err) {
+      toast("图片匿名化切换失败：" + (err && err.message ? err.message : "未知错误"));
+    });
+  }
+
   function postPrompt(payload) {
     return getJson(BASE + "/api/prompt", {
       method: "POST",
@@ -1090,6 +1122,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var topicData = (state.topicSettings.data && state.topicSettings.data.settings) || {};
     var topicLast = state.topicSettings.data && state.topicSettings.data.lastRun;
     var topicDispatch = (state.topicSettings.data && state.topicSettings.data.dispatcher) || {};
+    var cardMask = state.cardSettings.settings.maskNames !== false;
     return head("参数设置", "本机设置 · 服务端门限") +
       '<div class="ptx-settings-page">' +
         '<div class="ptx-settings-shell">' +
@@ -1099,6 +1132,11 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
           '<div class="ptx-settings-row">' +
             '<span class="ptx-settings-label">自动收纳<em>静置 5 秒后收回为呼吸胶囊，点击胶囊可重新展开。</em></span>' +
             '<button class="ptx-switch' + (settings.autoDock ? " is-on" : "") + '" data-act="autodock" role="switch" aria-checked="' + (settings.autoDock ? "true" : "false") + '" aria-label="自动收纳"></button>' +
+          "</div>") +
+        section("图片脱敏",
+          '<div class="ptx-settings-row">' +
+            '<span class="ptx-settings-label">图片匿名化<em>开启后词条图片里的昵称一律替换为假名；关闭则按群聊原文昵称出图。切换即生效，作用于下一次出图。</em></span>' +
+            '<button class="ptx-switch' + (cardMask ? " is-on" : "") + '" data-act="toggle-card-mask" role="switch" aria-checked="' + (cardMask ? "true" : "false") + '" aria-label="图片匿名化"></button>' +
           "</div>") +
         section("索引视图",
           '<div class="ptx-settings-row">' +
@@ -2646,6 +2684,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     else if (action === "save-topic-prompt") saveTopicPrompt().then(resetIdle);
     else if (action === "reset-topic-prompt") resetTopicPrompt().then(resetIdle);
     else if (action === "save-topic-settings") saveTopicSettings().then(resetIdle);
+    else if (action === "toggle-card-mask") toggleCardMask(node).then(resetIdle);
     else if (action === "toggle-section") {
       var target = node && node.getAttribute("data-target");
       if (target) {
@@ -2851,7 +2890,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     scheduleStatusPoll();
     render();
     /* 设置页打开即向服务端取一次提示词真值；返回后就地回填，不重绘整页 */
-    if (next === "settings") { loadPrompt(); loadTopicSettings(); }
+    if (next === "settings") { loadPrompt(); loadTopicSettings(); loadCardSettings(); }
   }
 
   host.addEventListener("click", function (event) {

@@ -65,7 +65,12 @@ export async function renderEntryCard(
   ctx: unknown,
   host: CardPipelineHost,
   id: string,
-  options: { masker?: Masker } = {},
+  options: {
+    /** 复用同一份昵称映射；仅在脱敏开启时有效。 */
+    masker?: Masker;
+    /** 是否脱敏（面板「图片匿名化」开关，默认开启）。关闭时按会话原文昵称出图。 */
+    maskNames?: boolean;
+  } = {},
 ): Promise<EntryCardResult> {
   const trimmed = id.trim();
   if (trimmed.length === 0) return { kind: 'empty-id' };
@@ -79,18 +84,23 @@ export async function renderEntryCard(
   // 原始 dump 的 sender 是唯一权威来源。
   const dump = await host.wikiEngine.readSessionDump?.(trimmed);
   const extraNames = [...record.participants, ...collectSessionNames(dump)];
-  const masker = options.masker ?? createMasker();
-  const masked = maskPublicView(toPublicView(record, markdown), masker, extraNames);
-  // 正文 chip 渲染同样需要这份名单，而且必须是**假名形态**：视图契约不携带参与者，
-  // 只在综述里被提到的群友（如 `VMNXD` → `矢田寺成美`）否则会退化成纯文本。
-  const knownNames = extraNames.map((name) => masker.maskName(name));
+  const view = toPublicView(record, markdown);
+  let cardView = view;
+  // 正文 chip 渲染需要一份**与视图同形态**的名单：脱敏开启时是假名，关闭时是真名——
+  // 视图契约不携带参与者，只在综述里被提到的群友否则会退化成纯文本。
+  let knownNames = extraNames;
+  if (options.maskNames !== false) {
+    const masker = options.masker ?? createMasker();
+    cardView = maskPublicView(view, masker, extraNames);
+    knownNames = extraNames.map((name) => masker.maskName(name));
+  }
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),
     // 序号按**词条所属群**独立计数：改道投递不改号，同一群内从 1 递增。
-    host.cardSequence.allocate(masked.id, record.channelId),
+    host.cardSequence.allocate(cardView.id, record.channelId),
   ]);
-  const image = await renderEntryLongImageJpeg(ctx, masked, {
+  const image = await renderEntryLongImageJpeg(ctx, cardView, {
     masked: false,
     backdrop,
     saying,
@@ -98,5 +108,5 @@ export async function renderEntryCard(
     knownNames,
   });
   if (image === null) return { kind: 'no-puppeteer' };
-  return { kind: 'image', image, view: masked };
+  return { kind: 'image', image, view: cardView };
 }

@@ -40,6 +40,13 @@ import {
   readTopicPromptFile,
   writeTopicPromptFile,
 } from './custom-prompt';
+import {
+  CARD_SETTINGS_DEFAULT,
+  normalizeCardSettingsPatch,
+  readCardSettings,
+  writeCardSettings,
+  type CardSettings,
+} from './card-settings';
 import { normalizeTopicSettingsPatch, readTopicSettings, writeTopicSettings } from './topic-settings';
 import { resolveTopicSystemPrompt } from '../dispatcher/prompts';
 import { TopicCurator, type TopicRunResult } from '../wiki/topics';
@@ -645,6 +652,8 @@ export class PatchouliKnowledgeSystem {
    * 未注入时静默跳过——直接构造本类的测试 / 嵌入方不需要投递能力。
    */
   private entryCardSink?: (entryId: string, channelId: string) => Promise<void>;
+  /** 出图选项（面板可调，落盘在 `.patchouli/card-settings.json`）。 */
+  private cardSettings: CardSettings = { ...CARD_SETTINGS_DEFAULT };
   /** 本地 System-1 裁判客户端（构造零 I/O；`judge.enabled` 关闭时所有调用点直接短路）。 */
   public readonly judgeClient: JudgeClient;
   /** 平息结算前的门控（§7.3）：低密度直接舍弃，裁判不可用时 fail-open。 */
@@ -813,6 +822,7 @@ export class PatchouliKnowledgeSystem {
   private async initialize(): Promise<void> {
     await this.ensureStorageLayout();
     await this.restoreTopicSettings();
+    await this.restoreCardSettings();
     await this.restoreCustomPrompt();
     // 判据台账的保留期清扫：失败只告警，绝不阻塞启动。
     void this.shadowLedger.sweep();
@@ -905,6 +915,24 @@ export class PatchouliKnowledgeSystem {
       minEntries: this.config.topics.minEntries,
     });
     return this.getTopicSettings();
+  }
+
+  /** 当前出图选项（只读副本）。 */
+  public getCardSettings(): CardSettings {
+    return { ...this.cardSettings };
+  }
+
+  /** 更新并持久化出图选项；未知字段丢弃，落盘成功后才算生效。 */
+  public async updateCardSettings(patch: unknown): Promise<CardSettings> {
+    const normalized = normalizeCardSettingsPatch(patch);
+    Object.assign(this.cardSettings, normalized);
+    await writeCardSettings(this.wikiDir, this.cardSettings);
+    return this.getCardSettings();
+  }
+
+  /** 回灌面板保存的出图选项（文件缺失即默认值：匿名化开启）。 */
+  private async restoreCardSettings(): Promise<void> {
+    this.cardSettings = await readCardSettings(this.wikiDir);
   }
 
   /**
@@ -1642,7 +1670,9 @@ export function apply(ctx: Context, config: PluginOptions): void {
       logger.warn(`[Patchouli] 词条《${entryId}》未投递：相册未选择且未配置改道目标`);
       return;
     }
-    const rendered = await renderEntryCard(ctx, system, entryId);
+    const rendered = await renderEntryCard(ctx, system, entryId, {
+      maskNames: system.getCardSettings().maskNames,
+    });
     if (rendered.kind !== 'image') {
       logger.warn(`[Patchouli] 词条《${entryId}》出图失败（${rendered.kind}），本轮不投递`);
       return;
