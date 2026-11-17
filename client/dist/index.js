@@ -2944,6 +2944,10 @@ function renderSection(title, inner) {
  * potential 组追加 thetaMin/rhoMin/densityMultiplier/peakCoolFraction/dispatchMargin，
  * shadow 两组并列 + potentialAutoTuning（双判据同步调参，影子期才能公平对照）。 */
 let engineDraft = null;
+/* 未保存的 tune 数值草稿（模式切换重渲染的存活载体）：键 = data-role。 */
+let tuneDraft = {};
+/* 双判据同步调参开关草稿：null=未拨动（服务端为准），true/false=用户目标态。 */
+let autotuneDraft = null;
 
 function engineModeFrom(options) {
   const raw = options && options.triggerMode;
@@ -2979,7 +2983,7 @@ function renderEngineSettings(tuneOptions) {
   const autoTuneRow =
     `<div class="ptx-settings-row">` +
       `<span class="ptx-settings-label">双判据同步调参<em>shadow 对照期两引擎共用同一 AIMD；关闭则势能侧只吃时间衰减，比较天然被让子。</em></span>` +
-      `<button class="ptx-switch${tuneOptions.potentialAutoTuning === true ? ' is-on' : ''}" data-act="toggle-engine-autotune" role="switch"` +
+      `<button class="ptx-switch${(autotuneDraft !== null ? autotuneDraft : tuneOptions.potentialAutoTuning === true) ? ' is-on' : ''}" data-act="toggle-engine-autotune" role="switch"` +
       ` aria-checked="${tuneOptions.potentialAutoTuning === true ? 'true' : 'false'}" aria-label="双判据同步调参"></button>` +
     `</div>`;
   return `<div class="ptx-settings-note">当前生效：${current === 'rate' ? '速率引擎' : current === 'potential' ? '势能引擎' : '影子对照（rate 裁决 + 势能观测）'}` +
@@ -4570,6 +4574,10 @@ function pickChannel(value) {
   const next = value || 'all';
   closeChannelMenu(true);
   if (next === state.channel) return;
+  /* 引擎草稿按频道隔离：A 群没保存的切换选择绝不能随频道切到 B 群被误保存。 */
+  engineDraft = null;
+  tuneDraft = {};
+  autotuneDraft = null;
   state.channel = next;
   setChannelScope(next);
   renderChannelMenu();
@@ -5706,6 +5714,15 @@ function handleAction(action, node) {
   }
 }
 
+function snapshotTuneDraft() {
+  if (!viewportEl) return;
+  const fields = viewportEl.querySelectorAll('[data-role^="tune-"]');
+  for (const node of fields) {
+    const role = node.getAttribute('data-role');
+    if (role) tuneDraft[role] = node.value;
+  }
+}
+
 function tune(options) {
   if (!viewportEl) return Promise.resolve();
   /* 快照没到手就没有权威初值：此时输入框里只是渲染兜底值，直接提交会用兜底值
@@ -5731,8 +5748,10 @@ function tune(options) {
   let invalid = false;
   for (const role of Object.keys(TUNE_FIELDS)) {
     const input = viewportEl.querySelector(`[data-role="${role}"]`);
-    if (!input) continue;
-    const value = Number(input.value);
+    if (!input && tuneDraft[role] === undefined) continue;
+    /* 草稿优先：模式切换重渲染后 DOM 里的是初值，另一模式下敲过的数以草稿为准。 */
+    const raw = tuneDraft[role] !== undefined ? tuneDraft[role] : input.value;
+    const value = Number(raw);
     if (!Number.isFinite(value)) { invalid = true; break; }
     tuned[TUNE_FIELDS[role]] = value;
   }
@@ -5745,8 +5764,12 @@ function tune(options) {
   const modeNow = tuneOptions.triggerMode === 'potential' || tuneOptions.triggerMode === 'shadow' ? tuneOptions.triggerMode : 'rate';
   if (engineDraft && engineDraft !== modeNow) tuned.triggerMode = engineDraft;
   /* 双判据同步调参开关只在 shadow 分组渲染，存在即收集。 */
-  const autoTune = viewportEl.querySelector('[data-act="toggle-engine-autotune"]');
-  if (autoTune) tuned.potentialAutoTuning = autoTune.classList.contains('is-on');
+  if (autotuneDraft !== null) {
+    tuned.potentialAutoTuning = autotuneDraft;
+  } else {
+    const autoTune = viewportEl.querySelector('[data-act="toggle-engine-autotune"]');
+    if (autoTune) tuned.potentialAutoTuning = autoTune.classList.contains('is-on');
+  }
   if (options && options.button) options.button.classList.add('is-busy');
   return requestJson(`${API_BASE}/api/tune`, {
     method: 'POST',
@@ -5755,6 +5778,8 @@ function tune(options) {
   })
     .then(() => {
       engineDraft = null;
+      tuneDraft = {};
+      autotuneDraft = null;
       return loadStatus();
     })
     .then(() => {
@@ -5867,13 +5892,16 @@ function bindActions() {
 
     if (act === 'engine-mode') {
       engineDraft = node.getAttribute('data-mode');
+      snapshotTuneDraft();
       renderStage();
       return;
     }
 
     if (act === 'toggle-engine-autotune') {
-      node.classList.toggle('is-on');
-      node.setAttribute('aria-checked', node.classList.contains('is-on') ? 'true' : 'false');
+      const nextOn = !node.classList.contains('is-on');
+      autotuneDraft = nextOn;
+      node.classList.toggle('is-on', nextOn);
+      node.setAttribute('aria-checked', nextOn ? 'true' : 'false');
       return;
     }
   });

@@ -1211,7 +1211,9 @@ export class PatchouliInspector {
 
     // 与主流程同一条判据（重放必须与 `applyAimdTuning` 逐位一致）：`potential` 调 Θ_min；
     // `shadow` 在 `potentialAutoTuning` 开启时两套同步调（`both`），否则只调 `minBurstRate`。
-    const potentialAutoTuning = system.config.trigger?.potentialAutoTuning === true;
+    // 与主流程同一来源：`before` 是该群生效 options（detector.getOptions），
+    // 面板逐群开关 `potentialAutoTuning` 与全局 config 底色都在里面。
+    const potentialAutoTuning = before.potentialAutoTuning === true;
     const target: TuningTarget =
       before.triggerMode === 'potential'
         ? 'potential'

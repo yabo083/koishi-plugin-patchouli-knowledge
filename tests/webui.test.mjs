@@ -709,10 +709,17 @@ test('WEBUI-24: 主题校准 / 沉淀下限 / 主题提示词三块设置能力�
     'data-role="topic-min-entries"',
     'tune-min-messages',
     'data-role="topic-system-prompt"',
-    'data-action="save-topic-settings"',
     'data-action="save-topic-prompt"',
     'data-action="reset-topic-prompt"',
     'ptx-topic-prompt-status',
+    // 引擎切换契约（F1/F4 护栏）：双端必须同时出现这些 token，缺任一侧即回归。
+    'engine-mode',
+    'toggle-engine-autotune',
+    'triggerMode',
+    'potentialAutoTuning',
+    'tune-dispatch-margin',
+    'tune-density-mult',
+    'tune-peak-cool',
   ]) {
     assert.ok(CLIENT_SOURCE.includes(token), `客户端缺少 ${token}`);
     assert.ok(html.includes(token) && dock.includes(token), `运行时缺少 ${token}`);

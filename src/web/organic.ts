@@ -183,8 +183,6 @@ export interface OrganicIds {
   autoDock: string;
   search: string;
   dragHandle: string;
-  tuneBurst: string;
-  tuneQuiet: string;
 }
 
 export function organicIds(prefix: string): OrganicIds {
@@ -198,8 +196,6 @@ export function organicIds(prefix: string): OrganicIds {
     autoDock: `${prefix}AutoDock`,
     search: `${prefix}Search`,
     dragHandle: `${prefix}DragHandle`,
-    tuneBurst: `${prefix}TuneBurst`,
-    tuneQuiet: `${prefix}TuneQuiet`,
   };
 }
 

@@ -1774,6 +1774,10 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var next = value || "all";
     closeChannelMenu(true);
     if (next === state.channel) return;
+    /* 引擎草稿按频道隔离：A 群没保存的切换选择绝不能随频道切到 B 群被误保存。 */
+    engineDraft = null;
+    tuneDraft = {};
+    autotuneDraft = null;
     state.channel = next;
     setChannelScope(next);
     renderChannelMenu();
@@ -2669,6 +2673,12 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
      potential 组加 theta/rho/densityMultiplier/peakCool/dispatchMargin，
      shadow 两组并列 + potentialAutoTuning。 */
   var engineDraft = null;
+  /* 未保存的 tune 数值草稿（模式切换重渲染的存活载体）：
+     键 = data-role，值 = 用户当前输入串。保存成功或频道切换后清空。 */
+  var tuneDraft = {};
+  /* 双判据同步调参开关的草稿：null = 未拨动（以服务端值为准），
+     true/false = 用户拨过的目标态（模式往返不吞）。 */
+  var autotuneDraft = null;
 
   function engineModeFrom(options) {
     var raw = options && options.triggerMode;
@@ -2681,7 +2691,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     function modeBtn(value, label, desc) {
       return '<button type="button" class="ptx-view-btn is-text' + (mode === value ? ' is-active' : '') + '"' +
         ' data-act="engine-mode" data-mode="' + value + '" aria-pressed="' + (mode === value ? 'true' : 'false') + '"' +
-        ' ' + tip(desc) + ' aria-label="' + label + '">' + label + '</button>';
+        tipAttr(desc) + ' aria-label="' + label + '">' + label + '</button>';
     }
     function field(role, label, min, max, step, value, aria) {
       return '<label class="ptx-settings-row">' +
@@ -2705,7 +2715,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var autoTuneRow =
       '<div class="ptx-settings-row">' +
         '<span class="ptx-settings-label">双判据同步调参<em>shadow 对照期两引擎共用同一 AIMD；关闭则势能侧只吃时间衰减，比较天然被让子。</em></span>' +
-        '<button class="ptx-switch' + (tuneOptions.potentialAutoTuning === true ? ' is-on' : '') + '" data-act="toggle-engine-autotune" role="switch"' +
+        '<button class="ptx-switch' + ((autotuneDraft !== null ? autotuneDraft : tuneOptions.potentialAutoTuning === true) ? ' is-on' : '') + '" data-act="toggle-engine-autotune" role="switch"' +
         ' aria-checked="' + (tuneOptions.potentialAutoTuning === true ? 'true' : 'false') + '" aria-label="双判据同步调参"></button>' +
       '</div>';
     return '<div class="ptx-settings-note">当前生效：' + (current === 'rate' ? '速率引擎' : current === 'potential' ? '势能引擎' : '影子对照（rate 裁决 + 势能观测）') +
@@ -2723,6 +2733,15 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
         '<span class="ptx-settings-label">保存校准<em>按当前群聊即时热生效（含引擎切换），不重启服务，也不改动已沉淀的词条。</em></span>' +
         '<button class="ptx-btn is-primary" data-act="tune" type="button">' + svg('check', 13) + '<span>保存并校准</span></button>' +
       '</div>';
+  }
+
+  function snapshotTuneDraft() {
+    if (!viewport) return;
+    var fields = viewport.querySelectorAll('[data-role^="tune-"]');
+    for (var i = 0; i < fields.length; i++) {
+      var role = fields[i].getAttribute("data-role");
+      if (role) tuneDraft[role] = fields[i].value;
+    }
   }
 
   function tune() {
@@ -2750,8 +2769,11 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     for (var role in TUNE_FIELDS) {
       if (!Object.prototype.hasOwnProperty.call(TUNE_FIELDS, role)) continue;
       var input = viewport ? viewport.querySelector('[data-role="' + role + '"]') : null;
-      if (!input) continue;
-      var value = Number(input.value);
+      if (!input && tuneDraft[role] === undefined) continue;
+      /* 草稿优先：模式切换重渲染后 DOM 里的字段是初值，用户在另一模式下敲过
+         的数（该字段此刻可能根本不在页面上）仍以草稿为准。 */
+      var raw = tuneDraft[role] !== undefined ? tuneDraft[role] : input.value;
+      var value = Number(raw);
       if (!isFinite(value)) { invalid = true; break; }
       tuned[TUNE_FIELDS[role]] = value;
     }
@@ -2762,14 +2784,20 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var tuneOptions = (state.status && state.status.options) || {};
     var modeNow = tuneOptions.triggerMode === 'potential' || tuneOptions.triggerMode === 'shadow' ? tuneOptions.triggerMode : 'rate';
     if (engineDraft && engineDraft !== modeNow) tuned.triggerMode = engineDraft;
-    var autoTune = viewport ? viewport.querySelector('[data-act="toggle-engine-autotune"]') : null;
-    if (autoTune) tuned.potentialAutoTuning = autoTune.classList.contains('is-on');
+    if (autotuneDraft !== null) {
+      tuned.potentialAutoTuning = autotuneDraft;
+    } else {
+      var autoTune = viewport ? viewport.querySelector('[data-act="toggle-engine-autotune"]') : null;
+      if (autoTune) tuned.potentialAutoTuning = autoTune.classList.contains('is-on');
+    }
     return getJson(BASE + "/api/tune", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ channelId: channelScopeId(), options: tuned })
     }).then(function () {
       engineDraft = null;
+      tuneDraft = {};
+      autotuneDraft = null;
       return loadStatus();
     }).then(function () {
       render();
@@ -2877,10 +2905,16 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
       tune().then(resetIdle);
     } else if (act === "engine-mode") {
       engineDraft = node.getAttribute("data-mode");
+      /* 切换模式整页重渲染前，先把同页未保存的 tune 输入拍进草稿：
+         tune() 提交时草稿优先，往返切换不再吞掉用户已敲的数。 */
+      snapshotTuneDraft();
       render();
     } else if (act === "toggle-engine-autotune") {
-      node.classList.toggle("is-on");
-      node.setAttribute("aria-checked", node.classList.contains("is-on") ? "true" : "false");
+      /* 拨动只进草稿，不即写服务端；同 tune 数值一起随「保存并校准」提交。 */
+      var nextOn = !node.classList.contains("is-on");
+      autotuneDraft = nextOn;
+      node.classList.toggle("is-on", nextOn);
+      node.setAttribute("aria-checked", nextOn ? "true" : "false");
     }
   });
 

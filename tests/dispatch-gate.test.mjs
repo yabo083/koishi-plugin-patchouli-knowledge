@@ -167,8 +167,9 @@ test('GATE-06: margin=1.3 且 peakQ 勉强过阈时跳过调度并留 GATE 证�
 
   await withJudgeStub(async (judgeCalls) => {
     const { system, logs, dispatchCount } = makeSystem(wikiDir, [channelId]);
-    // 配置对象直接注入：Schema 之外的运行时路径同样读 `config.trigger.dispatchMargin`。
-    system.config.trigger.dispatchMargin = 1.3;
+    // 消费侧读该群生效 options（`detector.getOptions(channelId).dispatchMargin`）：
+    // 生产上是面板 `POST /api/tune` 写入的路径，测试走同一个 `updateOptions` 入口。
+    system.detector.updateOptions(channelId, { dispatchMargin: 1.3 });
     try {
       await system.handleQuiescence(makeSession(channelId, MARGINAL_PEAK));
 
@@ -226,7 +227,7 @@ test('GATE-07: margin=0 与软切片会话都不受质量门影响', async () =>
 
     // ② 软切片：语义不完整，质量门与 judge 门控一起跳过。
     const slice = makeSystem(sliceDir, [sliceChannel]);
-    slice.system.config.trigger.dispatchMargin = 1.3;
+    slice.system.detector.updateOptions(sliceChannel, { dispatchMargin: 1.3 });
     try {
       await slice.system.handleQuiescence(makeSession(sliceChannel, MARGINAL_PEAK, { partial: true }));
       assert.equal(slice.dispatchCount(), 1, '软切片不受质量门拦截');
@@ -255,7 +256,7 @@ test('GATE-08: GATE 进留证文档且可被回放读出', async () => {
 
   await withJudgeStub(async () => {
     const { system } = makeSystem(wikiDir, [channelId]);
-    system.config.trigger.dispatchMargin = 1.3;
+    system.detector.updateOptions(channelId, { dispatchMargin: 1.3 });
     try {
       const session = makeSession(channelId, MARGINAL_PEAK);
       await system.handleQuiescence(session);

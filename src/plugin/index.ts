@@ -1118,7 +1118,7 @@ export class PatchouliKnowledgeSystem {
     const target: TuningTarget =
       before.triggerMode === 'potential'
         ? 'potential'
-        : before.triggerMode === 'shadow' && this.config.trigger.potentialAutoTuning === true
+        : before.triggerMode === 'shadow' && before.potentialAutoTuning === true
           ? 'both'
           : 'rate';
     const tuning = updateParameters(
@@ -1183,7 +1183,8 @@ export class PatchouliKnowledgeSystem {
       // 判据由势能侧给出（`potentialPeak` 由 detector 在 potential/shadow 结算时填充），
       // 放在 judge 门控之前：门控要调本地裁判，这一层连裁判都不用调。
       // 自家闸门不构成证据——跳过时不再做 AIMD 步进（否则「门越紧 → 门限越高」自激）。
-      const margin = this.config.trigger.dispatchMargin ?? 0;
+      // 读**该群生效值**（面板逐群调校可改）；缺省落回全局配置 / DEFAULT，语义不变。
+      const margin = this.detector.getOptions(session.channelId).dispatchMargin ?? 0;
       const peak = session.potentialPeak;
       if (
         session.partial !== true &&

@@ -127,6 +127,9 @@ const TRIGGER_OPTION_KEYS = [
   'baselineEwmaAlpha',
   'thetaMin',
   'rhoMin',
+  'densityMultiplier',
+  'peakCoolFraction',
+  'dispatchMargin',
 ] as const;
 
 /**
@@ -741,6 +744,9 @@ function readTriggerOptions(value: unknown): Partial<TriggerOptions> {
   // 一律丢弃而非抛错——落盘文档可能来自更旧或更未来的版本，读库不能因此整体失败。
   const mode = readString(value, 'triggerMode');
   if (isTriggerMode(mode)) options.triggerMode = mode;
+  // `potentialAutoTuning` 是布尔，不进数值白名单；与 triggerMode 同走「非法值丢弃不抛错」。
+  const autoTuning = readBoolean(value, 'potentialAutoTuning');
+  if (autoTuning !== undefined) options.potentialAutoTuning = autoTuning;
   return options;
 }
 
@@ -762,6 +768,12 @@ function readString(source: unknown, key: string): string | undefined {
   if (!isObject(source)) return undefined;
   const value = source[key];
   return typeof value === 'string' ? value : undefined;
+}
+
+function readBoolean(source: unknown, key: string): boolean | undefined {
+  if (!isObject(source)) return undefined;
+  const value = source[key];
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 function readNumber(source: unknown, key: string): number | undefined {

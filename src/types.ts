@@ -292,7 +292,8 @@ export interface DiscussionSession {
   /**
    * 本轮讨论期间的势能峰值观测（potential / shadow 模式下填充）。
    *
-   * `quality` / `density` 是该轮的最高值，`burstThreshold` 是峰值时刻的突发门限；
+   * `quality` / `density` 是该轮的最高值，`burstThreshold` 是**结算时刻**按当前基线重算的
+   * 突发门限（突发期基线冻结，参数漂移时可能与峰值时刻真值有偏；与运行时门同口径）；
    * 供调度质量门（`dispatchMargin`）与遥测对照使用，rate 模式为 undefined。
    */
   potentialPeak?: { quality: number; density: number; burstThreshold: number };
