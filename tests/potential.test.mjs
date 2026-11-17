@@ -629,6 +629,25 @@ test('POTENTIAL-13: b_ρ 学习后 ρ_eff 抬过 rhoMin，裁决按 ρ_eff（den
     '倍数 2.0 时 ρ_eff = 2 × b_ρ',
   );
   assert.ok(doubled.verdict.rhoEff > gated.verdict.rhoEff, '倍数越大 ρ_eff 越高');
+
+  // 静默不磨 b_ρ（回归 0.8.32 线上实测：b_ρ 被套用 Q 的 15 分钟半衰期衰减到 3e-7、
+  // ρ_eff 恒退化为 rhoMin）。预热后隔 40 分钟再来一条消息，b_ρ 必须基本原地不动。
+  const silent = createHarness(baseOptions);
+  try {
+    for (let index = 0; index < 20; index += 1) {
+      silent.say(index % 2 === 0 ? 'u1' : 'u2', freshExposition(index), T0 + index * MINUTE);
+    }
+    const learned = silent.detector.getStatus(silent.channelId).potential.baselineDensity;
+    assert.ok(learned > baseOptions.rhoMin, `预热后 b_ρ=${learned.toFixed(3)} 必须先高于 rhoMin`);
+    silent.say('u3', freshExposition(40), T0 + 20 * MINUTE + 40 * MINUTE);
+    const afterSilence = silent.detector.getStatus(silent.channelId).potential.baselineDensity;
+    assert.ok(
+      afterSilence > learned * 0.5,
+      `40 分钟静默不得把 b_ρ 从 ${learned.toFixed(3)} 磨到 ${afterSilence.toFixed(3)}：ρ 是消息属性不随时间衰减`,
+    );
+  } finally {
+    silent.detector.dispose();
+  }
 });
 
 test('POTENTIAL-14: 峰值比例冷却抬高 Θ_cool 且恒低于 Θ_burst', () => {

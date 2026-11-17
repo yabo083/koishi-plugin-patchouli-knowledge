@@ -836,8 +836,9 @@ export class BurstQuiescenceDetector {
         if (state.options.triggerMode !== 'rate') {
           // Q 的底噪下限是 0：用 1.0 会让 Q 基线永远回不到 0，冷启动兜底失效。
           this.qualityBaseline.decay(channelId, 0, decay);
-          // 密度基线同理：ρ_eff 必须在长期静默后回落到 rhoMin，而不是停在历史峰值。
-          this.densityBaseline.decay(channelId, 0, decay);
+          // 密度基线**不做静默衰减**：ρ 是「每条消息的属性」，静默期没有消息就没有 ρ 可
+          // 衰减；套用与 Q 相同的时间衰减会把刚学到的 ρ_eff 磨成 0（0.8.32 线上实测
+          // b_ρ ≈ 3e-7，ρ_eff 恒等于 rhoMin）。新消息到来后，下行样本无条件学习自然纠偏。
         }
       }
     }
