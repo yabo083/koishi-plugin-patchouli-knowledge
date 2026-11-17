@@ -2882,6 +2882,8 @@ const state = {
   prompt: { data: null, error: '' },
   /* 主题校准参数：与提示词同属服务端真值，进入设置页时一并拉取 */
   topicSettings: { data: null, error: '' },
+  /* 出图选项（服务端持久化）：maskNames=false 时按原昵称出图。 */
+  cardSettings: { settings: { maskNames: true }, error: '' },
 };
 
 let rootEl = null;
@@ -3295,6 +3297,39 @@ function postTopicSettings(payload) {
   });
 }
 
+function loadCardSettings() {
+  return requestJson(`${API_BASE}/api/card/settings`)
+    .then((data) => {
+      if (data && typeof data === 'object' && data.settings) state.cardSettings.settings = data.settings;
+      state.cardSettings.error = '';
+      if (state.stage === 'settings') renderStage();
+    }, (err) => {
+      state.cardSettings.error = err && err.message ? err.message : '未知错误';
+      if (state.stage === 'settings') renderStage();
+    });
+}
+
+/* 图片匿名化开关：切换即落盘并热生效，作用于下一次出图 */
+function toggleCardMask(node) {
+  const next = !(state.cardSettings.settings.maskNames !== false);
+  return requestJson(`${API_BASE}/api/card/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ settings: { maskNames: next } }),
+  })
+    .then((data) => {
+      if (data && data.settings) state.cardSettings.settings = data.settings;
+      const on = state.cardSettings.settings.maskNames !== false;
+      if (node) {
+        node.classList.toggle('is-on', on);
+        node.setAttribute('aria-checked', on ? 'true' : 'false');
+      }
+      toast(on ? '图片匿名化已开启' : '图片匿名化已关闭：图片将按原昵称输出');
+    }, (err) => {
+      toast(`图片匿名化切换失败：${err && err.message ? err.message : '未知错误'}`);
+    });
+}
+
 /* 主题校准：读当前设置页输入 → POST 直传 settings 对象 → 回写服务端真值并重绘 */
 function saveTopicSettings() {
   const read = (role, fallback) => {
@@ -3420,6 +3455,7 @@ function renderSettings() {
   const topicData = (state.topicSettings.data && state.topicSettings.data.settings) || {};
   const topicLast = state.topicSettings.data && state.topicSettings.data.lastRun;
   const topicDispatch = (state.topicSettings.data && state.topicSettings.data.dispatcher) || {};
+  const cardMask = state.cardSettings.settings.maskNames !== false;
   return renderHead('参数设置', '本机设置 · 服务端门限') +
     `<div class="ptx-settings-page">` +
       `<div class="ptx-settings-shell"><nav class="ptx-settings-outline" aria-label="设置大纲"></nav><div class="ptx-settings-main">` +
@@ -3427,6 +3463,11 @@ function renderSettings() {
         `<div class="ptx-settings-row">` +
           `<span class="ptx-settings-label">自动收纳<em>静置 5 秒后收回为呼吸胶囊，点击胶囊可重新展开。</em></span>` +
           `<button class="ptx-switch${settings.autoDock ? ' is-on' : ''}" data-act="autodock" role="switch" aria-checked="${settings.autoDock ? 'true' : 'false'}" aria-label="自动收纳"></button>` +
+        `</div>`) +
+      renderSection('图片脱敏',
+        `<div class="ptx-settings-row">` +
+          `<span class="ptx-settings-label">图片匿名化<em>开启后词条图片里的昵称一律替换为假名；关闭则按群聊原文昵称出图。切换即生效，作用于下一次出图。</em></span>` +
+          `<button class="ptx-switch${cardMask ? ' is-on' : ''}" data-act="toggle-card-mask" role="switch" aria-checked="${cardMask ? 'true' : 'false'}" aria-label="图片匿名化"></button>` +
         `</div>`) +
       renderSection('索引视图',
         `<div class="ptx-settings-row">` +
@@ -5676,7 +5717,7 @@ function enterStage(next) {
   scheduleStatusPoll();
   resetIdleTimer();
   renderStage();
-  if (next === 'settings') { loadPrompt(); loadTopicSettings(); }
+  if (next === 'settings') { loadPrompt(); loadTopicSettings(); loadCardSettings(); }
 }
 
 function handleAction(action, node) {
@@ -5694,6 +5735,7 @@ function handleAction(action, node) {
   else if (action === 'save-topic-prompt') saveTopicPrompt().then(() => resetIdleTimer());
   else if (action === 'reset-topic-prompt') resetTopicPrompt().then(() => resetIdleTimer());
   else if (action === 'save-topic-settings') saveTopicSettings().then(() => resetIdleTimer());
+  else if (action === 'toggle-card-mask') toggleCardMask(node).then(() => resetIdleTimer());
   else if (action === 'toggle-section') {
     const target = node && node.getAttribute('data-target');
     if (target) {
