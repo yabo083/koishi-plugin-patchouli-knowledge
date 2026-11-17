@@ -319,6 +319,25 @@ export const DEFAULT_MAX_TOKENS = 2_048;
 export const DEFAULT_TIMEOUT_MS = 120_000;
 /** 模型未给出可解析评分时的中性值（不触发 AIMD 的放宽分支）。 */
 export const DEFAULT_QUALITY_SCORE = 0.5;
+/** 契约校验未通过时的默认追加重试次数（每次重试 = 一次完整模型调用）。 */
+export const DEFAULT_CONTRACT_RETRIES = 1;
+
+/**
+ * 契约重试的强化指令（追加在原始对话之后）。
+ *
+ * 字段名用「逐字符」列白，并显式点名 leet / 同形替换 / 下划线 / 中文键名四类畸形——
+ * 实测端点会把 `shouldDiscard` 写成 `sh0vldD1sc4rd`，仅说「请输出 JSON」完全无效。
+ */
+export const CONTRACT_REPAIR_INSTRUCTIONS = [
+  '按要求重新输出，逐条满足下列约束：',
+  '1. 只输出一个 JSON 对象（可包在 ```json 围栏内），不要输出任何解释、标题、寒暄或正文。',
+  '2. 键名必须逐字符等于下列英文键。禁止 leet 替换（0/o、1/i、3/e、4/a、5/s、7/t）、禁止同形替换（u/v、l/i）、禁止下划线或驼峰改写、禁止中文键名、禁止大小写变形：',
+  '   shouldDiscard, discardReason, isKnowledge, qualityScore, title, summary, background, narrative, status, tags, participants, debateMatrix, consensus, openQuestions, glossary, keyQuotes, parameterFeedback',
+  '3. 嵌套键名：debateMatrix 条目 = viewpoint / proponents / arguments / opponents / counterArguments；glossary 条目 = term / note；keyQuotes 条目 = text / author。',
+  '4. status 只能取 open / tentative / settled 之一。',
+  '5. 若这一轮不值得沉淀：shouldDiscard 必须为 true 且 discardReason 非空（NOISE_SPAM / LOW_DENSITY / FRAGMENTED / OFF_TOPIC），其余字段可为空数组。',
+  '6. 若值得沉淀：summary 与 narrative 至少一项非空，且 debateMatrix / consensus / openQuestions / keyQuotes 至少一项非空。',
+].join('\n');
 
 function resolveApiKey(configKey?: string): string | undefined {
   const direct = configKey?.trim();
@@ -659,12 +678,160 @@ export function parseModelOutput(text: string): ParsedModelOutput {
   for (const candidate of extractJsonCandidates(raw)) {
     const parsed = tryParseJson(candidate);
     const record = asRecord(parsed);
-    if (record) return { payload: record, source: 'json' };
+    if (record) return { payload: normalizeModelPayloadKeys(record), source: 'json' };
   }
 
   const markdown = parseMarkdownAnalysis(raw);
-  if (markdown) return { payload: markdown, source: 'markdown' };
+  if (markdown) return { payload: normalizeModelPayloadKeys(markdown), source: 'markdown' };
   return { source: 'none' };
+}
+
+/* ------------------------------------------------------------------ *
+ * 五·五、输出键名归一化（leet / 同形替换 / 大小写收敛）
+ *
+ * 实测端点（`long.moyuu.cc` + `gemini-4-hydrogen`）会把契约字段名写成
+ * `sh0vldD1sc4rd` / `qv4l1tySc0r3` / `d3b4t3M4tr1x`，并把 `u` 写成 `v`
+ * （`st4tvs`、`c0ns3nsvs`）。JSON 合法、字段一个都读不到 → 整轮被判「无知识要素」。
+ *
+ * 这里在解析入口做确定性归一化：**只改键名，不改任何值**；匹配不到已知字段的键
+ * 原样保留（绝不猜测语义）。归一化对比较双方施加同一套折叠（0/o、3/e、1/i、4/a、
+ * u/v、l/i），因此折叠不会制造歧义。
+ * ------------------------------------------------------------------ */
+
+/** 契约可识别键名的全集（`pickField` 实际会读的名字 + 常见别名）。 */
+const CONTRACT_KEYS: readonly string[] = [
+  'shouldDiscard',
+  'discardReason',
+  'isKnowledge',
+  'qualityScore',
+  'title',
+  'summary',
+  'background',
+  'narrative',
+  'status',
+  'tags',
+  'participants',
+  'debateMatrix',
+  'consensus',
+  'openQuestions',
+  'glossary',
+  'keyQuotes',
+  'parameterFeedback',
+  'metadata',
+  'id',
+  'date',
+  'isNoise',
+  'knowledgeDensity',
+  'viewpoint',
+  'proponents',
+  'supporters',
+  'arguments',
+  'opponents',
+  'counterArguments',
+  'rebuttals',
+  'text',
+  'author',
+  'term',
+  'note',
+  'question',
+  'context',
+  'definition',
+  'meaning',
+  'quote',
+];
+
+/** 单侧折叠：小写 → 去非字母数字 → leet 数字还原 → 同形字母归一。 */
+function foldContractKey(key: string): string {
+  return key
+    .toLowerCase()
+    .replace(/[^a-z0-9]/gu, '')
+    .replace(/4/gu, 'a')
+    .replace(/0/gu, 'o')
+    .replace(/3/gu, 'e')
+    .replace(/1/gu, 'i')
+    .replace(/5/gu, 's')
+    .replace(/7/gu, 't')
+    .replace(/8/gu, 'b')
+    .replace(/9/gu, 'g')
+    .replace(/v/gu, 'u')
+    .replace(/l/gu, 'i');
+}
+
+const CONTRACT_KEY_INDEX: ReadonlyMap<string, string> = (() => {
+  const index = new Map<string, string>();
+  for (const key of CONTRACT_KEYS) {
+    const folded = foldContractKey(key);
+    if (!index.has(folded)) index.set(folded, key);
+  }
+  return index;
+})();
+
+/** 有界编辑距离（超过 `budget` 直接返回 `budget + 1`，避免全表 DP）。 */
+function boundedEditDistance(a: string, b: string, budget: number): number {
+  if (Math.abs(a.length - b.length) > budget) return budget + 1;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+/**
+ * 畸变键名 → 契约键名；识别不出时返回 `undefined`（调用方保留原键）。
+ *
+ * 顺序：折叠后精确命中 → 有界模糊匹配（长度 ≥6 允许 1 处差异，≥12 允许 2 处，
+ * 且最近命中必须唯一——并列即放弃，不做猜测）。
+ */
+export function canonicalizeContractKey(raw: string): string | undefined {
+  const folded = foldContractKey(raw);
+  if (!folded) return undefined;
+  const exact = CONTRACT_KEY_INDEX.get(folded);
+  if (exact) return exact;
+  if (folded.length < 6) return undefined;
+  const budget = folded.length >= 12 ? 2 : 1;
+  let best: string | undefined;
+  let bestDistance = budget + 1;
+  let tied = false;
+  for (const [candidate, original] of CONTRACT_KEY_INDEX) {
+    const distance = boundedEditDistance(folded, candidate, budget);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = original;
+      tied = false;
+    } else if (distance === bestDistance) {
+      tied = true;
+    }
+  }
+  return bestDistance <= budget && !tied ? best : undefined;
+}
+
+/**
+ * 递归归一化模型输出的对象键名（最深 3 层，覆盖矩阵条目 / 名词注 / 引语条目）。
+ *
+ * 同一层归一化后撞名时保留先到者：模型输出出现重复语义键本身就是畸形输入，
+ * 后到者无法判断是否更可信，丢弃比覆盖安全。
+ */
+export function normalizeModelPayloadKeys<T>(value: T, depth = 0): T {
+  if (depth > 3 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeModelPayloadKeys(item, depth + 1)) as unknown as T;
+  }
+  const source = value as Record<string, unknown>;
+  const output: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(source)) {
+    const target = canonicalizeContractKey(key) ?? key;
+    if (target in output) continue;
+    output[target] = normalizeModelPayloadKeys(item, depth + 1);
+  }
+  return output as unknown as T;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1121,6 +1288,8 @@ export class ModelDispatcher {
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryDelayMs: number;
+  /** 契约校验未通过时的追加重试次数（0 = 不重试）。 */
+  private readonly contractRetries: number;
   private readonly responseFormat: ResponseFormatMode;
   private readonly logger?: DispatcherLogger;
   private readonly provider: DispatcherProvider;
@@ -1165,6 +1334,15 @@ export class ModelDispatcher {
     this.timeoutMs = Math.max(1_000, Math.floor(runtime.timeoutMs ?? DEFAULT_TIMEOUT_MS));
     this.maxRetries = Math.max(0, Math.floor(runtime.maxRetries ?? 1));
     this.retryDelayMs = Math.max(0, Math.floor(runtime.retryDelayMs ?? 800));
+    this.contractRetries = Math.round(
+      clampNumber(
+        typeof config.contractRetries === 'number' && Number.isFinite(config.contractRetries)
+          ? config.contractRetries
+          : DEFAULT_CONTRACT_RETRIES,
+        0,
+        3,
+      ),
+    );
     this.responseFormat = runtime.jsonMode === false ? 'text' : (config.responseFormat ?? 'json_object');
     this.provider = normalizeDispatcherProvider(config.provider);
     this.chatlunaInvoker = runtime.chatluna;
@@ -1210,77 +1388,133 @@ export class ModelDispatcher {
       systemPromptPreset: options.systemPromptPreset ?? (this.customPrompt || undefined),
     };
 
-    let completion: CompletionResponse;
-    const messages = buildMessages(session, promptOptions);
-    try {
-      completion = await this.complete(messages, signal);
-    } catch (error) {
-      const reason =
-        error instanceof RequestAbortedError
-          ? '调度已取消（AbortSignal 触发）'
-          : `模型调度失败：${this.redact(describeError(error))}`;
-      this.logger?.warn?.(`[patchouli] ${reason}`);
-      return { success: false, qualityScore: 0, discardReason: null, failureReason: reason };
-    }
-    const tokensUsed = completion.tokensUsed;
-    if (completion.finishReason === 'length') {
-      this.logger?.warn?.('[patchouli] 模型输出因 maxTokens 被截断，解析可能降级');
-    }
+    const baseMessages = buildMessages(session, promptOptions);
+    let completion: CompletionResponse | undefined;
+    let tokensUsed: number | undefined;
+    /** 本次调度因契约未通过而追加的重试次数（0 = 一次即通过）。 */
+    let attempts = 0;
+    let lastFailure = '';
 
-    let payload: Record<string, unknown> | undefined;
-    try {
-      const parsed = parseModelOutput(completion.text);
-      payload = parsed.payload;
-      this.logger?.debug?.(`[patchouli] 模型输出解析来源：${parsed.source}`);
-    } catch (error) {
-      this.logger?.warn?.(`[patchouli] 解析模型输出异常：${describeError(error)}`);
-    }
+    for (;;) {
+      const messages =
+        attempts === 0
+          ? baseMessages
+          : this.repairMessages(
+              baseMessages,
+              completion?.text ?? '',
+              lastFailure,
+              completion?.finishReason === 'length',
+            );
 
-    if (!payload) {
-      return {
-        success: false,
-        qualityScore: 0,
-        discardReason: null,
-        tokensUsed,
-        failureReason: '模型输出既非合法 JSON，也未识别出 Markdown 知识结构',
-      };
-    }
+      try {
+        completion = await this.complete(messages, signal);
+      } catch (error) {
+        const reason =
+          error instanceof RequestAbortedError
+            ? '调度已取消（AbortSignal 触发）'
+            : `模型调度失败：${this.redact(describeError(error))}`;
+        this.logger?.warn?.(`[patchouli] ${reason}`);
+        return {
+          success: false,
+          qualityScore: 0,
+          discardReason: null,
+          failureReason: reason,
+          ...(tokensUsed === undefined ? {} : { tokensUsed }),
+          ...(attempts > 0 ? { contractRetries: attempts } : {}),
+        };
+      }
 
-    // 模型只提供无量纲自评；这里不做任何参数换算，物理门限由宿主 AIMD 控制器负责。
-    const discardReason = readDiscardSignal(payload);
-    if (discardReason) {
-      return {
-        success: false,
-        qualityScore: readQualityScore(payload) ?? 0,
-        discardReason,
-        tokensUsed,
-      };
-    }
+      tokensUsed = completion.tokensUsed ?? tokensUsed;
+      if (completion.finishReason === 'length') {
+        this.logger?.warn?.('[patchouli] 模型输出因 maxTokens 被截断，解析可能降级');
+      }
 
-    let entry: WikiEntry | undefined;
-    try {
-      entry = buildWikiEntry(payload, { session });
-    } catch (error) {
-      this.logger?.warn?.(`[patchouli] 词条契约转换异常：${describeError(error)}`);
-    }
+      let payload: Record<string, unknown> | undefined;
+      try {
+        const parsed = parseModelOutput(completion.text);
+        payload = parsed.payload;
+        this.logger?.debug?.(`[patchouli] 模型输出解析来源：${parsed.source}`);
+      } catch (error) {
+        this.logger?.warn?.(`[patchouli] 解析模型输出异常：${describeError(error)}`);
+      }
 
-    if (!entry) {
-      return {
-        success: false,
-        qualityScore: 0,
-        discardReason: null,
-        tokensUsed,
-        failureReason: '模型输出缺少摘要、观点矩阵、共识、原话等任何知识要素，按噪声舍弃',
-      };
-    }
+      if (!payload) {
+        lastFailure = '模型输出既非合法 JSON，也未识别出 Markdown 知识结构';
+      } else {
+        // 模型只提供无量纲自评；这里不做任何参数换算，物理门限由宿主 AIMD 控制器负责。
+        const discardReason = readDiscardSignal(payload);
+        if (discardReason) {
+          return {
+            success: false,
+            qualityScore: readQualityScore(payload) ?? 0,
+            discardReason,
+            ...(tokensUsed === undefined ? {} : { tokensUsed }),
+            ...(attempts > 0 ? { contractRetries: attempts } : {}),
+          };
+        }
 
-    return {
-      success: true,
-      entry,
-      qualityScore: readQualityScore(payload) ?? DEFAULT_QUALITY_SCORE,
-      discardReason: null,
-      tokensUsed,
-    };
+        let entry: WikiEntry | undefined;
+        try {
+          entry = buildWikiEntry(payload, { session });
+        } catch (error) {
+          this.logger?.warn?.(`[patchouli] 词条契约转换异常：${describeError(error)}`);
+        }
+
+        if (entry) {
+          if (attempts > 0) {
+            this.logger?.info?.(`[patchouli] 第 ${attempts} 次契约重试后输出通过校验`);
+          }
+          return {
+            success: true,
+            entry,
+            qualityScore: readQualityScore(payload) ?? DEFAULT_QUALITY_SCORE,
+            discardReason: null,
+            ...(tokensUsed === undefined ? {} : { tokensUsed }),
+            ...(attempts > 0 ? { contractRetries: attempts } : {}),
+          };
+        }
+        lastFailure = '模型输出缺少摘要、观点矩阵、共识、原话等任何知识要素，按噪声舍弃';
+      }
+
+      if (attempts >= this.contractRetries) {
+        return {
+          success: false,
+          qualityScore: 0,
+          discardReason: null,
+          failureReason: lastFailure,
+          ...(tokensUsed === undefined ? {} : { tokensUsed }),
+          ...(attempts > 0 ? { contractRetries: attempts } : {}),
+        };
+      }
+      attempts += 1;
+      this.logger?.warn?.(
+        `[patchouli] 契约校验未通过（${lastFailure}），第 ${attempts}/${this.contractRetries} 次重试并下发强化契约提示词`,
+      );
+    }
+  }
+
+  /**
+   * 契约重试的追加轮次：把上一次原始输出与具体失败原因回灌给模型，并重申逐字符字段名。
+   *
+   * 刻意用「user 角色追加一段」而不是 assistant 回放 + user 追问：协议层（Responses /
+   * Gemini / Chat Completions）对 assistant 中位消息的支持不一致，而自检历史消息越多
+   * 也越容易被端点侧改写；单条 user 追加在三种协议下行为一致。
+   */
+  private repairMessages(
+    base: readonly PromptMessage[],
+    previous: string,
+    reason: string,
+    truncated: boolean,
+  ): PromptMessage[] {
+    const observed = previous.trim();
+    const segments = [
+      '【契约校验未通过，重新输出】',
+      truncated ? '上一次输出因长度上限被截断（maxOutputTokens）：请显著压缩篇幅后重发。' : '',
+      `上一次输出的问题：${reason}`,
+      observed ? `上一次的原始输出（仅供你对照修正，不要在回复里复述）：\n<previous>\n${truncateText(observed, 4000)}\n</previous>` : '',
+      CONTRACT_REPAIR_INSTRUCTIONS,
+    ].filter((part) => part.length > 0);
+    return [...base, { role: 'user', content: segments.join('\n\n') }];
   }
 
   /** 本次调度/自检实际使用的通道：chatluna 继承平台凭据 / standalone 直连 API。 */

@@ -8,7 +8,7 @@ const dispatcherIntersect = () => Config.dict.dispatcher;
 const branches = () => dispatcherIntersect().list[1].list;
 
 /** custom 分支的全部端点键（历史 standalone / auto 分支与它同构）。 */
-const CUSTOM_KEYS = ['apiKey', 'baseURL', 'model', 'protocol', 'provider', 'responseFormat'];
+const CUSTOM_KEYS = ['apiKey', 'baseURL', 'contractRetries', 'model', 'protocol', 'provider', 'responseFormat'];
 
 test('CONFIG-01: dispatcher 条件表单——provider 只有 chatluna / custom 两个可见选项', () => {
   const schema = dispatcherIntersect();
@@ -68,6 +68,8 @@ test('CONFIG-02: ChatLuna 分支只有模型下拉，custom 分支才渲染端�
   assert.equal(custom.dict.protocol.meta.default, 'auto', '协议默认自动探测');
   assert.equal(custom.dict.protocol.meta.hidden, true, '协议 / 输出格式是高级覆盖，始终收起');
   assert.equal(custom.dict.responseFormat.meta.hidden, true);
+  assert.equal(custom.dict.contractRetries.meta.hidden, true, '契约重试次数属于高级覆盖，必须收起');
+  assert.equal(custom.dict.contractRetries.meta.default, 1, '默认只追加 1 次重试（每次都是一次完整模型调用）');
 
   const common = dispatcherIntersect().list[2];
   assert.deepEqual(Object.keys(common.dict).sort(), ['enableAutoTuning', 'maxTokens', 'temperature']);

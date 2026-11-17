@@ -415,6 +415,13 @@ const dispatcherCustomFields = () => ({
     .default('json_object')
     .hidden()
     .description('输出格式（高级覆盖，默认 json_object）'),
+  contractRetries: Schema.number()
+    .min(0)
+    .max(3)
+    .step(1)
+    .default(1)
+    .hidden()
+    .description('契约校验未通过时的追加重试次数（默认 1；每次都是一次完整模型调用）'),
 });
 
 const dispatcherSchema = Schema.intersect([

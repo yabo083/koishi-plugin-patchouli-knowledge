@@ -460,6 +460,11 @@ export interface DispatcherResult {
   /** 仅运行时失败 / 取消 / 输出不可解析时的人类可读说明（面向日志，不参与控制）。 */
   failureReason?: string;
   tokensUsed?: number;
+  /**
+   * 因契约校验未通过而追加的重试次数（0 / 缺省 = 一次即过）。
+   * 只做观测与排障：重试成功的结果与一次即过的结果同权，不参与 AIMD 控制。
+   */
+  contractRetries?: number;
 }
 
 export interface DispatcherConfig {
@@ -502,6 +507,15 @@ export interface DispatcherConfig {
   responseFormat?: 'json_object' | 'structured' | 'text';
   temperature?: number;
   maxTokens?: number;
+  /**
+   * 契约校验未通过时的重试次数（默认 1，钳制 0~3）。
+   *
+   * 「通过」= 解析出 JSON/Markdown 且能构造出 `WikiEntry`（模型明确 `shouldDiscard` 也算通过）。
+   * 未通过时把「上一次原始输出 + 具体失败原因 + 逐字符字段名清单」追加进对话重发，
+   * 用于矫正会写字面量畸变键名的端点（实测 `gemini-4-hydrogen` 返回 `sh0vldD1sc4rd`）。
+   * 每次重试都是一次完整模型调用，故默认只留 1 次。
+   */
+  contractRetries?: number;
   /**
    * 自定义系统提示词：**不来自 Koishi 配置表单**（表单只留 provider 与其分支字段：
    * ChatLuna 分支只有 model，custom 分支另有 baseURL / apiKey / model），默认空串 =
