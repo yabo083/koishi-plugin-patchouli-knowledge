@@ -546,6 +546,16 @@ export const Config: Schema<PluginOptions> = Schema.object({
       .description(
         '调度质量门：结算后 peakQ < Θ_burst × 此值时跳过云端调度（0=关闭；1.3 表示「过阈 30% 以内不烧一次大模型」）',
       ),
+    densityMultiplier: Schema.number()
+      .default(1)
+      .description(
+        '密度基线倍率：ρ_eff = max(ρ_min, 此值 × b_ρ)，0=只用固定 ρ_min（默认 1=下限随本群密度量级浮动）',
+      ),
+    peakCoolFraction: Schema.number()
+      .default(0.5)
+      .description(
+        '峰值冷却比例：Θ_cool 抬到 max(基线, 本轮峰值 × 此值)，封顶 Θ_burst×0.99（0=纯基线口径，默认 0.5）',
+      ),
     rhoMin: Schema.number().default(POTENTIAL_SEEDING.rhoMin).description('信息密度下限 ρ_min（每条平均 nat 增量）'),
   }).description('自适应突发与平息触发器配置（面板按群校准，控制台不展示）').hidden(),
   dispatcher: dispatcherSchema,

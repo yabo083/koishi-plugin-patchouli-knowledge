@@ -118,6 +118,13 @@ export interface ShadowSessionRecord {
   episodeId: string | null;
   /** 本轮生效的判据模式：按引擎分组统计有效率的分组键。 */
   triggerMode: TriggerMode;
+  /**
+   * 本轮观测到的有效讨论势能峰值（0.8.34+，旧记录缺省）。
+   *
+   * 调度质量门 `trigger.dispatchMargin` 的离线标定口径：`quality / burstThreshold`
+   * 分布直接给出「多少轮只是勉强过阈」；`rate` 模式与 `discarded` 记录无值。
+   */
+  potentialPeak?: { quality: number; density: number; burstThreshold: number };
 }
 
 /** 调度回执：触发之后真正「产出多少」的口径（与 `session` 合起来才是完整漏斗）。 */

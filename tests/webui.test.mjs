@@ -670,9 +670,14 @@ test('WEBUI-24: 主题校准 / 沉淀下限 / 主题提示词三块设置能力�
     assert.ok(source.includes("loadTopicSettings"), `${name}: 进入设置页必须拉取主题参数`);
     assert.ok(/loadPrompt\(\); loadTopicSettings\(\);/.test(source), `${name}: 进入设置页须同时拉取提示词与主题参数`);
 
-    // 2. 触发器门限新增沉淀下限（6–16），tune 提交 minDiscussionMessages
-    assert.ok(source.includes('data-role="tune-min-messages"'), `${name}: 触发器门限缺少沉淀下限输入`);
-    assert.ok(source.includes('min="6" max="16"'), `${name}: 沉淀下限必须硬限幅 6–16`);
+    // 2. 触发器引擎区的沉淀下限（6–16），tune 提交 minDiscussionMessages。
+    //    字段由 renderEngineSettings 的 field() 生成（参数化模板，不出现字面 data-role="…"），
+    //    因此按字段 token 与限幅参数断言——字面 markup 校验已由 WEBUI-15 的语法检查兜底。
+    assert.ok(source.includes("'tune-min-messages'"), `${name}: 触发器引擎缺少沉淀下限字段`);
+    assert.ok(
+      /['"]tune-min-messages['"], ['"]沉淀下限['"], 6, 16/.test(source) || source.includes('min="6" max="16"'),
+      `${name}: 沉淀下限必须硬限幅 6–16`,
+    );
     assert.ok(/minDiscussionMessages/.test(source), `${name}: 校准提交必须带 minDiscussionMessages`);
 
     // 3. 主题聚合提示词编辑区
@@ -702,7 +707,7 @@ test('WEBUI-24: 主题校准 / 沉淀下限 / 主题提示词三块设置能力�
     'data-role="topic-lookback"',
     'data-role="topic-threshold"',
     'data-role="topic-min-entries"',
-    'data-role="tune-min-messages"',
+    'tune-min-messages',
     'data-role="topic-system-prompt"',
     'data-action="save-topic-settings"',
     'data-action="save-topic-prompt"',

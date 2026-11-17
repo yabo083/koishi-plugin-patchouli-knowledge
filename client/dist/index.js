@@ -2929,6 +2929,68 @@ function renderSection(title, inner) {
   return `<div class="ptx-sec"><div class="ptx-sec-h">${escapeHtml(title)}</div>${inner}</div>`;
 }
 
+/* 触发器引擎：模式选择 + 按模式分组的参数组。
+ * 选择的草稿保存在 engineDraft（不即写服务端），点「保存并校准」才随其余参数一起
+ * POST /api/tune；服务端 resolveOptions 会把 triggerMode 同步成新值并迁移基线。
+ * 三档共用：突发倍率 / 平息等待 / 沉淀下限；rate 组追加 minBurstRate，
+ * potential 组追加 thetaMin/rhoMin/densityMultiplier/peakCoolFraction/dispatchMargin，
+ * shadow 两组并列 + potentialAutoTuning（双判据同步调参，影子期才能公平对照）。 */
+let engineDraft = null;
+
+function engineModeFrom(options) {
+  const raw = options && options.triggerMode;
+  return raw === 'potential' || raw === 'shadow' ? raw : 'rate';
+}
+
+function renderEngineSettings(tuneOptions) {
+  const mode = engineDraft || engineModeFrom(tuneOptions);
+  const current = engineModeFrom(tuneOptions);
+  const modeBtn = (value, label, desc) =>
+    `<button type="button" class="ptx-view-btn${mode === value ? ' is-active' : ''}"` +
+    ` data-act="engine-mode" data-mode="${value}" aria-pressed="${mode === value ? 'true' : 'false'}"` +
+    ` ${tip(desc)} aria-label="${label}">${organicIcon('radio', 12)}${label}</button>`;
+  const field = (role, label, min, max, step, value, aria) =>
+    `<label class="ptx-settings-row">` +
+      `<span class="ptx-settings-label">${label}<em>${aria}</em></span>` +
+      `<input class="ptx-input ptx-settings-num" data-role="${role}" type="number"` +
+      ` min="${min}"${max === undefined ? '' : ` max="${max}"`} step="${step}" value="${value}" aria-label="${label}">` +
+    `</label>`;
+  const group = (label, inner) => `<div class="ptx-settings-note">${label}</div>${inner}`;
+  const common =
+    field('tune-burst', '突发倍率', 1, undefined, 0.1, num(tuneOptions.burstMultiplier, 2.5), '瞬时速率超过日常基线的倍数即判定为突发，下限 1。') +
+    field('tune-quiet', '平息等待', 30, undefined, 30, num(tuneOptions.quiescenceSeconds, 300), '突发结束后静默多久才回到常态判定，单位秒。') +
+    field('tune-min-messages', '沉淀下限', 6, 16, 1, num(tuneOptions.minDiscussionMessages, 12), '一轮讨论至少多少条消息才交给模型，硬限幅 6–16。');
+  const rateGroup =
+    field('tune-min-rate', '突发速底', 0, undefined, 0.5, num(tuneOptions.minBurstRate, 6), '速率判据的最低门槛（条/分），AIMD 会围绕它自动收紧/放宽。');
+  const potGroup =
+    field('tune-theta', '势能门限 Θ', 1, undefined, 1, num(tuneOptions.thetaMin, 20), '有效讨论势能 Q 的触发下限（nat），0.8.31 起线上校准值为 28。') +
+    field('tune-rho', '密度下限 ρ', 0, undefined, 0.1, num(tuneOptions.rhoMin, 1.2), '每条消息的信息密度下限（nat/条），ADR-021 后只做物理拦截。') +
+    field('tune-density-mult', '密度倍率', 0, 100, 0.1, num(tuneOptions.densityMultiplier, 1), 'ρ_eff = max(ρ_min, 倍率 × b_ρ)：0=只用固定下限，1=随本群量级浮动。') +
+    field('tune-peak-cool', '峰值冷却', 0, 1, 0.05, num(tuneOptions.peakCoolFraction, 0.5), 'Θ_cool 抬到 max(基线, 峰值×比例)，封顶 Θ_burst×0.99；0=纯基线口径。') +
+    field('tune-dispatch-margin', '质量门倍率', 0, 10, 0.1, num(tuneOptions.dispatchMargin, 0), '结算后 peakQ < Θ_burst×倍率 直接跳过云端调度；0=关闭（推荐 1.3）。');
+  const autoTuneRow =
+    `<div class="ptx-settings-row">` +
+      `<span class="ptx-settings-label">双判据同步调参<em>shadow 对照期两引擎共用同一 AIMD；关闭则势能侧只吃时间衰减，比较天然被让子。</em></span>` +
+      `<button class="ptx-switch${tuneOptions.potentialAutoTuning === true ? ' is-on' : ''}" data-act="toggle-engine-autotune" role="switch"` +
+      ` aria-checked="${tuneOptions.potentialAutoTuning === true ? 'true' : 'false'}" aria-label="双判据同步调参"></button>` +
+    `</div>`;
+  return `<div class="ptx-settings-note">当前生效：${current === 'rate' ? '速率引擎' : current === 'potential' ? '势能引擎' : '影子对照（rate 裁决 + 势能观测）'}` +
+    `${engineDraft && engineDraft !== current ? ` · 待保存：切换到「${engineDraft === 'potential' ? '势能' : engineDraft === 'shadow' ? '影子' : '速率'}」` : ''}</div>` +
+    `<div class="ptx-view-mode" role="group" aria-label="触发器引擎">` +
+    modeBtn('rate', '速率', '旧引擎：按消息速率与基线裁决，稳定但语义盲。') +
+    modeBtn('potential', '势能', '新引擎：按消息信息量与密度的势能裁决，θ_min=28 已校准。') +
+    modeBtn('shadow', '影子', 'rate 照常裁决 + 势能并行只观测：切换前的对照期。') +
+    `</div>` +
+    group('通用参数', common) +
+    (mode === 'rate' ? group('速率判据', rateGroup) : '') +
+    (mode === 'potential' ? group('势能判据', potGroup) : '') +
+    (mode === 'shadow' ? group('速率判据（裁决方）', rateGroup) + group('势能判据（观测方）', potGroup) + autoTuneRow : '') +
+    `<div class="ptx-settings-row">` +
+      `<span class="ptx-settings-label">保存校准<em>按当前群聊即时热生效（含引擎切换），不重启服务，也不改动已沉淀的词条。</em></span>` +
+      `<button class="ptx-btn is-primary" data-act="tune" type="button">${organicIcon('check', 13)}<span>保存并校准</span></button>` +
+    `</div>`;
+}
+
 function renderBullets(items, fallback) {
   if (!Array.isArray(items) || !items.length) return `<div class="ptx-text">${escapeHtml(fallback)}</div>`;
   return `<ul class="ptx-bul">${items.map((line) => `<li>${escapeHtml(String(line))}</li>`).join('')}</ul>`;
@@ -3343,9 +3405,6 @@ function renderSettings() {
   /* 门限当前值取服务端最近一次状态快照；群聊切换后 loadStatus 会带回该群自己的值，
      保存走同一个 POST /api/tune，硬限幅仍由服务端夹紧。 */
   const tuneOptions = (state.status && state.status.options) || {};
-  const burst = num(tuneOptions.burstMultiplier, 2.5);
-  const quiet = num(tuneOptions.quiescenceSeconds, 300);
-  const minMessages = num(tuneOptions.minDiscussionMessages, 12);
   const topicData = (state.topicSettings.data && state.topicSettings.data.settings) || {};
   const topicLast = state.topicSettings.data && state.topicSettings.data.lastRun;
   const topicDispatch = (state.topicSettings.data && state.topicSettings.data.dispatcher) || {};
@@ -3371,23 +3430,7 @@ function renderSettings() {
           `<span class="ptx-settings-label">轮播间隔<em>每条轮播停留的秒数，取值 ${TICKER_INTERVAL_MIN} – ${TICKER_INTERVAL_MAX}。</em></span>` +
           `<input class="ptx-input ptx-settings-num" data-role="ticker-interval" type="number" min="${TICKER_INTERVAL_MIN}" max="${TICKER_INTERVAL_MAX}" step="1" value="${settings.tickerInterval}" aria-label="轮播间隔（秒）">` +
         `</label>`) +
-      renderSection('触发器门限',
-        `<label class="ptx-settings-row">` +
-          `<span class="ptx-settings-label">突发倍率<em>瞬时速率超过日常基线的倍数即判定为突发，下限 1，按 0.1 步进。</em></span>` +
-          `<input class="ptx-input ptx-settings-num" data-role="tune-burst" type="number" min="1" step="0.1" value="${burst}" aria-label="突发倍率">` +
-        `</label>` +
-        `<label class="ptx-settings-row">` +
-          `<span class="ptx-settings-label">平息等待<em>突发结束后静默多久才回到常态判定，单位秒，最小 30。</em></span>` +
-          `<input class="ptx-input ptx-settings-num" data-role="tune-quiet" type="number" min="30" step="30" value="${quiet}" aria-label="平息等待（秒）">` +
-        `</label>` +
-        `<label class="ptx-settings-row">` +
-          `<span class="ptx-settings-label">沉淀下限<em>一轮讨论至少多少条消息才交给模型，硬限幅 6–16。</em></span>` +
-          `<input class="ptx-input ptx-settings-num" data-role="tune-min-messages" type="number" min="6" max="16" step="1" value="${minMessages}" aria-label="沉淀下限（条）">` +
-        `</label>` +
-        `<div class="ptx-settings-row">` +
-          `<span class="ptx-settings-label">保存校准<em>按当前群聊即时热生效，不重启服务，也不改动已沉淀的词条。</em></span>` +
-          `<button class="ptx-btn is-primary" data-act="tune" type="button">${organicIcon('check', 13)}<span>保存并校准</span></button>` +
-        `</div>`) +
+      renderSection('触发器引擎', renderEngineSettings(tuneOptions)) +
       renderSection('主题校准',
         `<div class="ptx-settings-note">跨时间聚合的运行时旋钮；保存后立即作用于下一轮校准，与 Console 的部署配置分开存放。</div>` +
         `<div class="ptx-settings-row">` +
@@ -5663,24 +5706,49 @@ function tune(options) {
     toast('尚未取得服务端门限，暂不能校准');
     return Promise.resolve();
   }
-  const burstInput = viewportEl.querySelector('[data-role="tune-burst"]');
-  const quietInput = viewportEl.querySelector('[data-role="tune-quiet"]');
-  const burst = burstInput ? Number(burstInput.value) : NaN;
-  const quiet = quietInput ? Number(quietInput.value) : NaN;
-  /* 沉淀下限硬限幅 6–16（服务端仍会夹紧，前端只负责拒绝非数值） */
-  const minInput = viewportEl.querySelector('[data-role="tune-min-messages"]');
-  const minMessages = minInput ? Number(minInput.value) : NaN;
-  if (!Number.isFinite(burst) || !Number.isFinite(quiet) || !Number.isFinite(minMessages)) {
+  /* 引擎参数统一按 data-role → 服务端键收集；页面上没有的字段（模式切换后隐藏的分组）
+     一律跳过，服务端保留原值。只发当前渲染出的字段，切换模式不会把旧组覆盖回去。 */
+  const TUNE_FIELDS = {
+    'tune-burst': 'burstMultiplier',
+    'tune-quiet': 'quiescenceSeconds',
+    'tune-min-messages': 'minDiscussionMessages',
+    'tune-min-rate': 'minBurstRate',
+    'tune-theta': 'thetaMin',
+    'tune-rho': 'rhoMin',
+    'tune-density-mult': 'densityMultiplier',
+    'tune-peak-cool': 'peakCoolFraction',
+    'tune-dispatch-margin': 'dispatchMargin',
+  };
+  const tuned = {};
+  let invalid = false;
+  for (const role of Object.keys(TUNE_FIELDS)) {
+    const input = viewportEl.querySelector(`[data-role="${role}"]`);
+    if (!input) continue;
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) { invalid = true; break; }
+    tuned[TUNE_FIELDS[role]] = value;
+  }
+  if (invalid || Object.keys(tuned).length === 0) {
     toast('参数格式无效');
     return Promise.resolve();
   }
+  /* 引擎切换：草稿模式随参数一起下发；没动过就不发（保持服务端现状）。 */
+  const tuneOptions = (state.status && state.status.options) || {};
+  const modeNow = tuneOptions.triggerMode === 'potential' || tuneOptions.triggerMode === 'shadow' ? tuneOptions.triggerMode : 'rate';
+  if (engineDraft && engineDraft !== modeNow) tuned.triggerMode = engineDraft;
+  /* 双判据同步调参开关只在 shadow 分组渲染，存在即收集。 */
+  const autoTune = viewportEl.querySelector('[data-act="toggle-engine-autotune"]');
+  if (autoTune) tuned.potentialAutoTuning = autoTune.classList.contains('is-on');
   if (options && options.button) options.button.classList.add('is-busy');
   return requestJson(`${API_BASE}/api/tune`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channelId: channelScopeId(), options: { burstMultiplier: burst, quiescenceSeconds: quiet, minDiscussionMessages: minMessages } }),
+    body: JSON.stringify({ channelId: channelScopeId(), options: tuned }),
   })
-    .then(() => loadStatus())
+    .then(() => {
+      engineDraft = null;
+      return loadStatus();
+    })
     .then(() => {
       refreshPhase();
       renderStage();
@@ -5786,6 +5854,19 @@ function bindActions() {
 
     if (act === 'tune') {
       tune({ button: node }).then(() => resetIdleTimer());
+      return;
+    }
+
+    if (act === 'engine-mode') {
+      engineDraft = node.getAttribute('data-mode');
+      renderStage();
+      return;
+    }
+
+    if (act === 'toggle-engine-autotune') {
+      node.classList.toggle('is-on');
+      node.setAttribute('aria-checked', node.classList.contains('is-on') ? 'true' : 'false');
+      return;
     }
   });
 

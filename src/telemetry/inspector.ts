@@ -920,6 +920,11 @@ export class PatchouliInspector {
             : null,
         episodeId: session === null ? null : this.sessionTraces.get(session) ?? null,
         triggerMode: state.options.triggerMode,
+        // `potentialPeak` 只落在 finalized 且势能侧确有观测的记录上（rate 模式 / 未观测到峰值
+        // 时为 undefined，不写字段，与旧记录形状保持一致）。
+        ...(session !== null && session.potentialPeak !== undefined
+          ? { potentialPeak: session.potentialPeak }
+          : {}),
       };
       sink(record);
     } catch (error) {
