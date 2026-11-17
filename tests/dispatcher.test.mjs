@@ -7,7 +7,6 @@ import {
   isNoiseMessage,
   filterNoiseMessages,
 } from '../lib/index.js';
-import { canonicalizeContractKey, parseModelOutput } from '../lib/dispatcher/dispatcher.js';
 
 /** Responses 协议的最小合法响应体（协议层解析用）。 */
 function responsesPayload(text, tokens = 10) {
@@ -655,33 +654,13 @@ test('DISPATCH-08: 历史配置 + auto 协议探测（Gemini 端点自动用原�
 });
 
 /* ------------------------------------------------------------------ *
- * 契约韧性：键名畸变归一化 + 强化提示词重试
+ * 契约韧性：强化提示词重试
  *
- * 线上实测（long.moyuu.cc / gemini-4-hydrogen）：模型把契约键名写成 leet
- * （`sh0vldD1sc4rd` / `qv4l1tySc0r3`）并把 u 写成 v（`st4tvs` / `c0ns3nsvs`）。
- * JSON 合法但字段全读不到，整轮被判「无知识要素」，模型本意的 LOW_DENSITY 舍弃被浪费。
+ * 线上实测（long.moyuu.cc / gemini-4-hydrogen / responses 协议）：模型不按契约
+ * 输出字段，整轮被判「无知识要素」。契约失败时追加一次强化提示词重发。
  * ------------------------------------------------------------------ */
 
-/** 实测抓到的畸形输出（原样保留大小写与 leet 写法）。 */
-const LEET_PAYLOAD = {
-  sh0vldD1sc4rd: true,
-  d1sc4rdR34s0n: 'LOW_DENSITY',
-  qv4l1tySc0r3: 0.25,
-  title: '',
-  svmm4ry: '',
-  b4ckgr0nd: '',
-  n4rr4t1v3: '',
-  st4tvs: 'open',
-  tags: [],
-  p4rt1c1p4nts: [],
-  d3b4t3M4tr1x: [],
-  c0ns3nsvs: [],
-  '0p3nQv3st10ns': [],
-  gl0ss4ry: [],
-  k3yQv0t3s: [],
-};
-
-const LEET_SESSION = {
+const PLAIN_SESSION = {
   sessionId: 'session-leet',
   channelId: 'qq-group',
   startTime: 1794893571534,
@@ -701,63 +680,6 @@ function okFetch(text, calls) {
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
 }
-
-test('DISPATCH-09: leet / 同形替换的键名在解析入口被归一化，契约照常读取', async () => {
-  const parsed = parseModelOutput('```json\n' + JSON.stringify(LEET_PAYLOAD) + '\n```');
-  assert.equal(parsed.source, 'json');
-  assert.equal(parsed.payload.shouldDiscard, true);
-  assert.equal(parsed.payload.discardReason, 'LOW_DENSITY');
-  assert.equal(parsed.payload.qualityScore, 0.25);
-  assert.equal(parsed.payload.status, 'open');
-  for (const key of ['summary', 'background', 'narrative', 'participants', 'debateMatrix', 'consensus', 'openQuestions', 'glossary', 'keyQuotes']) {
-    assert.ok(key in parsed.payload, `归一化后缺少 ${key}`);
-  }
-  // 未知名不得被猜测成契约字段
-  assert.equal(canonicalizeContractKey('xyzzyKeyword'), undefined);
-  assert.equal(canonicalizeContractKey('foo'), undefined);
-
-  // 端到端：畸形输出应当收敛为「模型明确舍弃」，而不是「无知识要素」的运行时失败
-  const calls = [];
-  const dispatcher = new ModelDispatcher(
-    { apiKey: 'k', model: 'm', contractRetries: 0 },
-    { fetch: okFetch(JSON.stringify(LEET_PAYLOAD), calls) },
-  );
-  const result = await dispatcher.dispatch(LEET_SESSION);
-  assert.equal(result.success, false);
-  assert.equal(result.discardReason, 'LOW_DENSITY');
-  assert.equal(result.qualityScore, 0.25);
-  assert.equal(result.failureReason, undefined, '不得再被记为运行时失败');
-  assert.equal(calls.length, 1, '归一化成功时不应触发契约重试');
-});
-
-test('DISPATCH-10: 嵌套条目键名同样归一化（矩阵 / 名词注 / 引语）', async () => {
-  const nested = {
-    shouldDiscard: false,
-    qualityScore: 0.8,
-    title: '内存水位与淘汰策略',
-    svmm4ry: '讨论了缓存淘汰策略在高水位下的取舍。',
-    n4rr4t1v3: '先是有人提出 LRU 的退化，然后转向 LFU 与 ARC。',
-    st4tvs: 'tentative',
-    d3b4t3M4tr1x: [
-      {
-        v13wp01nt: 'LRU 在高基数下退化明显',
-        pr0p0n3nts: ['甲'],
-        '4rgum3nts': ['命中率抖动'],
-        '0pp0n3nts': ['乙'],
-      },
-    ],
-    gl0ss4ry: [{ t3rm: 'ARC', n0t3: 'Adaptive Replacement Cache' }],
-    k3yQv0t3s: [{ '4uth0r': '甲', qu0t3: '淘汰策略决定了一半的延迟下限。' }],
-  };
-  const parsed = parseModelOutput(JSON.stringify(nested));
-  assert.equal(parsed.source, 'json');
-  assert.equal(parsed.payload.debateMatrix[0].viewpoint, 'LRU 在高基数下退化明显');
-  assert.deepEqual(parsed.payload.debateMatrix[0].proponents, ['甲']);
-  assert.deepEqual(parsed.payload.debateMatrix[0].arguments, ['命中率抖动']);
-  assert.deepEqual(parsed.payload.debateMatrix[0].opponents, ['乙']);
-  assert.equal(parsed.payload.glossary[0].term, 'ARC');
-  assert.equal(parsed.payload.keyQuotes[0].author, '甲');
-});
 
 test('DISPATCH-11: 契约未通过时以强化提示词重试一次，成功后记录重试次数', async () => {
   const calls = [];
@@ -787,7 +709,7 @@ test('DISPATCH-11: 契约未通过时以强化提示词重试一次，成功后�
   };
 
   const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 1 }, { fetch: fetchImpl });
-  const result = await dispatcher.dispatch(LEET_SESSION);
+  const result = await dispatcher.dispatch(PLAIN_SESSION);
 
   assert.equal(result.success, true);
   assert.equal(result.contractRetries, 1);
@@ -808,7 +730,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
   };
 
   const retrying = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 2 }, { fetch: fetchImpl });
-  const exhausted = await retrying.dispatch(LEET_SESSION);
+  const exhausted = await retrying.dispatch(PLAIN_SESSION);
   assert.equal(exhausted.success, false);
   assert.equal(exhausted.contractRetries, 2);
   assert.match(exhausted.failureReason, /既非合法 JSON/u);
@@ -816,7 +738,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
 
   calls.length = 0;
   const once = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 0 }, { fetch: fetchImpl });
-  const single = await once.dispatch(LEET_SESSION);
+  const single = await once.dispatch(PLAIN_SESSION);
   assert.equal(single.success, false);
   assert.equal(single.contractRetries, undefined);
   assert.equal(calls.length, 1, 'contractRetries=0 必须只调用一次');
