@@ -57,6 +57,9 @@ const OUTPUT_CONTRACT_SECTION: string = [
   '',
   '结构化输出模式下 `discardReason` / `qualityScore` 必须出现：正常沉淀时 `discardReason` 为 `null`，舍弃时为三选一枚举值。',
   '**只输出知识内容与 `qualityScore` / `discardReason` 两项自评，不要输出任何阈值或调整建议**；触发节奏由宿主侧 AIMD 控制器自行校准。',
+  // 纯文本 / json_object 模式下没有解码器约束，模型会把键名做成 1337 变体
+  // （`shouldDiscard` → `sh0vldD1sc4rd`）。这句只在没有 schema 强制的路径上起作用。
+  '键名是协议标识符（ASCII 标识符）：必须逐字符原样输出，不得做任何字符替换、同形替换或大小写变换。',
   '',
   MODEL_OUTPUT_SKELETON,
 ].join('\n');
