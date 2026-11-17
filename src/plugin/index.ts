@@ -17,6 +17,7 @@ import type {
   WikiStorageConfig,
 } from '../types';
 import { DEFAULT_WEEKLY_CRON, LATEST_MESSAGE_MAX_CHARS, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../types';
+import type { DispatcherResult } from '../types';
 import {
   ALBUM_SCHEMA_KEY,
   albumSchemaUnion,
@@ -1180,6 +1181,13 @@ export class PatchouliKnowledgeSystem {
     }
   }
 
+  private static costSuffix(result: DispatcherResult): string {
+    const parts: string[] = [];
+    if (result.tokensUsed !== undefined) parts.push(`tokens ${result.tokensUsed}`);
+    if (result.contractRetries !== undefined && result.contractRetries > 0) parts.push(`契约重试 ${result.contractRetries} 次`);
+    return parts.length > 0 ? `；${parts.join('，')}` : '';
+  }
+
   private async handleQuiescence(session: DiscussionSession): Promise<void> {
     this.logger?.info(
       `[Patchouli] 群 ${session.channelId} 讨论平息，开启迟智沉淀。消息数: ${session.messages.length}，峰值速率: ${session.peakRate.toFixed(1)}/m`
@@ -1249,7 +1257,8 @@ export class PatchouliKnowledgeSystem {
 
         this.logger?.info(
           `[Patchouli] 知识沉淀成功: 《${result.entry.title}》 -> ${writeRes.entryPath}` +
-            ` (raw: ${writeRes.rawSessionPath}${writeRes.rawSessionCreated ? '' : '，已存在未覆写'}；${quality})`,
+            ` (raw: ${writeRes.rawSessionPath}${writeRes.rawSessionCreated ? '' : '，已存在未覆写'}；${quality}` +
+            `${PatchouliKnowledgeSystem.costSuffix(result)})`,
         );
 
         // 3. 词条卡片投递：产品决策（2026-11-10）改为「讨论结束即出图」，
@@ -1272,19 +1281,25 @@ export class PatchouliKnowledgeSystem {
         }
       } else if (result.discardReason !== null) {
         // 模型明确判定不值得沉淀：归因枚举本身即调节信号。
-        this.logger?.info(`[Patchouli] 本轮讨论主动舍弃 (${result.discardReason}，${quality})`);
+        this.logger?.info(`[Patchouli] 本轮讨论主动舍弃 (${result.discardReason}，${quality}${PatchouliKnowledgeSystem.costSuffix(result)})`);
         await this.recordDiscard(session, {
           kind: 'MODEL',
           discardReason: result.discardReason,
           qualityScore: result.qualityScore,
+          ...(result.tokensUsed === undefined ? {} : { tokensUsed: result.tokensUsed }),
+          ...(result.contractRetries === undefined ? {} : { contractRetries: result.contractRetries }),
         });
       } else {
         // 运行时失败 / 取消 / 输出不可解析：与「判定为噪声」严格区分。
-        this.logger?.warn(`[Patchouli] 本轮调度未产出词条 (${quality}): ${result.failureReason ?? '未知原因'}`);
+        this.logger?.warn(
+          `[Patchouli] 本轮调度未产出词条 (${quality}${PatchouliKnowledgeSystem.costSuffix(result)}): ${result.failureReason ?? '未知原因'}`,
+        );
         await this.recordDiscard(session, {
           kind: 'FAILURE',
           qualityScore: result.qualityScore,
           failureReason: result.failureReason ?? '未知原因',
+          ...(result.tokensUsed === undefined ? {} : { tokensUsed: result.tokensUsed }),
+          ...(result.contractRetries === undefined ? {} : { contractRetries: result.contractRetries }),
         });
       }
 

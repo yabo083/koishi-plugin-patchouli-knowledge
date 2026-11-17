@@ -354,7 +354,7 @@ flowchart LR
 | 全部消息为噪声 | 会话共 N 条消息，全部为签到/表情/复读等无知识密度噪声 |
 | 有效消息 < 2 | 有效消息不足 2 条，无法构成可沉淀的思维碰撞 |
 | 模型 `shouldDiscard: true` 或 `isKnowledge: false` | 模型给出的 `discardReason` |
-| 解析后无任何知识要素 | 模型输出缺少摘要、观点矩阵、共识、原话等任何知识要素 |
+| 解析后无任何**结构化**要素 | 模型输出缺少讨论脉络、观点矩阵、共识、未决问题、原话等任何结构化要素（只有摘要/起因不构成词条——否则格式降级后模型写一句「抱歉」就会被当成词条落库并群播报） |
 
 > 舍弃路径返回 `discardReason` 与 `qualityScore`；调参由宿主 AIMD 控制器按自评信号自行步进，模型不再产出参数建议。
 
@@ -364,7 +364,8 @@ flowchart LR
 
 未通过时追加重发一次调用：把**上一次原始输出**（截断 4000 字）+ **具体失败原因** + **逐字符字段名清单**（含"禁止 leet / 同形替换 / 下划线 / 中文键名"）拼成一条 user 消息追加在原对话之后，再请求一次。
 - 用「单条 user 追加」而非 assistant 回放：三种协议（Responses / Gemini / Chat Completions）对中位 assistant 消息的支持不一致。
-- 每次重试 = 一次完整模型调用，故默认只有 1 次；`maxTokens` 截断（`finishReason === 'length'`）时额外要求压缩篇幅。
+- 每次重试 = 一次完整模型调用，故默认只有 1 次；`maxTokens` 截断（`finishReason === 'length'`）时额外要求压缩篇幅，且**截断类失败最多重试一次**——同预算重发只会再烧一次同样的上限。
+- **输出格式降级是粘性的**：端点 400 拒绝 `structured` / `json_object` 后，实例把生效格式固定为 `text` 并以 warn 级留痕，后续轮次不再每轮先撞一次 400（与协议切换的粘性一致）。`DispatcherResult.tokensUsed` / `contractRetries` 会进插件日志与丢弃留证 `verdict`，观测期据此判断 schema 约束是否仍在生效。
 - 结果通过 `DispatcherResult.contractRetries` 回报实际重试次数（0 = 一次即过，缺省不写）；日志单独记录「第 N 次契约重试后输出通过校验」。重试成功与一次通过同权，不参与 AIMD 控制。
 
 ---

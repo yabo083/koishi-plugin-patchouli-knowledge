@@ -34,10 +34,12 @@ function chatPayload(text, tokens = 12) {
   };
 }
 
+// 词条必须有结构化要素（脉络 / 矩阵 / 共识 / 未决 / 原话）：摘要与名单只是导语
 const KNOWLEDGE_PAYLOAD = JSON.stringify({
   shouldDiscard: false,
   title: '端点协议自动探测之争',
   summary: '群友讨论了自定义端点该不该手选协议。',
+  consensus: ['默认自动探测，失败再显式指定'],
   participants: ['甲', '乙'],
   qualityScore: 0.72,
 });

@@ -196,10 +196,12 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     triggerReason: '突发',
   };
 
+  // 词条必须有结构化要素（脉络/矩阵/共识/未决/原话）：只有摘要与名单不构成沉淀产物
   const payload = {
     shouldDiscard: false,
     title: '结构化响应协议之辩',
     summary: '群友讨论了 JSON 模式与结构化输出的兼容性。',
+    consensus: ['结构化输出在兼容端点上需要本地降级兜底'],
     participants: ['A', 'B'],
   };
 
@@ -885,4 +887,93 @@ test('PROTOCOL-07: 400 的格式拒绝线索排在 300 字符之后也能触发�
 
   assert.equal(round, 2, '格式拒绝必须降级为 text 重发一次');
   assert.equal(result.discardReason, 'LOW_DENSITY', '降级后正常解析，不再整轮失败');
+});
+
+test('DISPATCH-15: 格式降级后的散文不再被 Markdown 兜底写成词条', async () => {
+  const bodies = [];
+  let round = 0;
+  const rejection = JSON.stringify({ error: { code: 400, message: 'Unknown name "response_format": Cannot find field.' } });
+  const fetchImpl = async (url, init) => {
+    bodies.push(String(init?.body ?? ''));
+    round += 1;
+    if (round === 1) return { ok: false, status: 400, json: async () => JSON.parse(rejection), text: async () => rejection };
+    const payload = responsesPayload('## 总结\n抱歉，我无法把这段讨论整理成知识词条。\n\n## 背景\n涉及技术选型。', 30);
+    return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
+  };
+  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 0 }, { fetch: fetchImpl });
+  const result = await dispatcher.dispatch(PLAIN_SESSION);
+
+  assert.equal(result.success, false, '只有摘要/背景的散文不得落库');
+  assert.equal(result.entry, undefined);
+  assert.match(result.failureReason, /结构化要素/u);
+});
+
+test('PROTOCOL-08: Gemini 截断到空文本返回 length，而不是「缺 parts」硬失败', () => {
+  const completion = MODEL_PROTOCOLS.gemini.parse({
+    candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [] } }],
+    usageMetadata: { totalTokenCount: 6000 },
+  });
+  assert.equal(completion.text, '');
+  assert.equal(completion.finishReason, 'length');
+  assert.equal(completion.tokensUsed, 6000);
+
+  // 非截断的空文本仍然是协议错误
+  assert.throws(
+    () => MODEL_PROTOCOLS.gemini.parse({ candidates: [{ finishReason: 'STOP', content: { parts: [] } }] }),
+    /缺少 candidates\[0\]\.content\.parts\[\]\.text/u,
+  );
+});
+
+test('DISPATCH-16: 截断类失败只重试一次（同预算重发是纯烧钱）', async () => {
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    bodies.push(String(init?.body ?? ''));
+    const payload = {
+      candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"shouldDiscard":false,"title":"半截' }] } }],
+      usageMetadata: { totalTokenCount: 6000 },
+    };
+    return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
+  };
+  const dispatcher = new ModelDispatcher(
+    { apiKey: 'k', model: 'm', baseURL: 'https://h/v1beta', protocol: 'gemini', responseFormat: 'structured', contractRetries: 3 },
+    { fetch: fetchImpl },
+  );
+  const result = await dispatcher.dispatch(PLAIN_SESSION);
+
+  assert.equal(result.success, false);
+  assert.equal(bodies.length, 2, '首次 + 1 次同预算重试，之后放弃');
+  assert.equal(result.contractRetries, 1);
+  assert.match(result.failureReason, /maxTokens 截断/u);
+});
+
+test('DISPATCH-17: 输出格式降级是粘性的（不再每轮先撞一次 400）', async () => {
+  const bodies = [];
+  let firstCall = true;
+  const rejection = JSON.stringify({ error: { code: 400, message: 'Unknown name "response_format": Cannot find field.' } });
+  const good = JSON.stringify({
+    shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.1,
+    title: '', summary: '', background: '', narrative: '', status: 'open',
+    tags: [], participants: [], debateMatrix: [], consensus: [], openQuestions: [], glossary: [], keyQuotes: [],
+  });
+  const fetchImpl = async (url, init) => {
+    const body = String(init?.body ?? '');
+    bodies.push(body);
+    if (firstCall) {
+      firstCall = false;
+      return { ok: false, status: 400, json: async () => JSON.parse(rejection), text: async () => rejection };
+    }
+    const payload = responsesPayload(good, 20);
+    return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
+  };
+  const dispatcher = new ModelDispatcher(
+    { apiKey: 'k', model: 'm', responseFormat: 'structured' },
+    { fetch: fetchImpl },
+  );
+
+  await dispatcher.dispatch(PLAIN_SESSION); // 第 1 轮：撞 400 → 降级
+  await dispatcher.dispatch(PLAIN_SESSION); // 第 2 轮：应直接用 text
+
+  assert.equal(bodies.length, 3, '第一轮 2 次请求 + 第二轮 1 次请求');
+  assert.ok(bodies[0].includes('json_schema'), '首轮按 structured 发');
+  assert.equal(bodies[2].includes('json_schema'), false, '降级后必须粘住，后续不再下发 schema');
 });

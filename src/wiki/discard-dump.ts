@@ -64,6 +64,10 @@ export interface DiscardVerdict {
   failureReason?: string;
   /** 仅 `FLOOR` 有值：本轮生效的沉淀条数下限。 */
   minDiscussionMessages?: number;
+  /** 本轮调度实际消耗的 token 总数（多次契约重试累加）。 */
+  tokensUsed?: number;
+  /** 因契约校验未通过而追加的重试次数（0 / 缺省 = 一次即过）。 */
+  contractRetries?: number;
 }
 
 /** 留证文档：与 `raw/sessions/*.json` 同构，外加 `verdict` 段落。 */

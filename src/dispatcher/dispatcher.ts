@@ -1001,8 +1001,10 @@ export function buildWikiEntry(
   const narrative = coerceNarrative(pickField(payload, ['narrative', '讨论脉络', '脉络', '叙述']));
   const glossary = coerceGlossary(pickField(payload, ['glossary', 'terms', '名词注', '术语']));
 
+  // 构成词条必须有**结构化**要素：脉络 / 观点矩阵 / 共识 / 未决问题 / 原话。
+  // 摘要与起因是导语，单靠它们不成词条——否则模型被降级成散文后写一句
+  // 「## 总结\n抱歉，我无法整理」就会被当成中等质量词条落库并群播报。
   const hasSubstance =
-    summary.length > 0 ||
     narrative.length > 0 ||
     debateMatrix.length > 0 ||
     consensus.length > 0 ||
@@ -1152,6 +1154,11 @@ export class ModelDispatcher {
   /** 契约校验未通过时的追加重试次数（0 = 不重试）。 */
   private readonly contractRetries: number;
   private readonly responseFormat: ResponseFormatMode;
+  /**
+   * 当前**生效**的输出格式。端点拒绝 schema 时降级为 `text` 并**粘住**：
+   * 否则每一轮都要先付一次 400 再重发，且核心的 schema 约束会在无人察觉时失效。
+   */
+  private activeFormat: ResponseFormatMode;
   private readonly logger?: DispatcherLogger;
   private readonly provider: DispatcherProvider;
   private readonly chatlunaInvoker?: ChatLunaInvoker;
@@ -1205,6 +1212,7 @@ export class ModelDispatcher {
       ),
     );
     this.responseFormat = runtime.jsonMode === false ? 'text' : (config.responseFormat ?? 'json_object');
+    this.activeFormat = this.responseFormat;
     this.provider = normalizeDispatcherProvider(config.provider);
     this.chatlunaInvoker = runtime.chatluna;
   }
@@ -1255,6 +1263,8 @@ export class ModelDispatcher {
     /** 本次调度因契约未通过而追加的重试次数（0 = 一次即通过）。 */
     let attempts = 0;
     let lastFailure = '';
+    /** 因 maxTokens 截断而发起的重试已用过：截断不是「换个说法就能好」的错误类别。 */
+    let truncationRetried = false;
 
     for (;;) {
       const messages =
@@ -1335,10 +1345,16 @@ export class ModelDispatcher {
             ...(attempts > 0 ? { contractRetries: attempts } : {}),
           };
         }
-        lastFailure = '模型输出缺少摘要、观点矩阵、共识、原话等任何知识要素，按噪声舍弃';
+        lastFailure = '模型输出缺少讨论脉络、观点矩阵、共识、未决问题、原话等任何结构化要素，按噪声舍弃';
       }
 
-      if (attempts >= this.contractRetries) {
+      const truncatedRun = completion.finishReason === 'length';
+      const truncationBudgetExhausted = truncatedRun && truncationRetried;
+      if (truncationBudgetExhausted) {
+        // 同预算重发只会再烧一次同样的 token 上限：截断类失败最多重试一次。
+        lastFailure = `${lastFailure}（输出被 maxTokens 截断，已放弃同预算重试）`;
+      }
+      if (attempts >= this.contractRetries || truncationBudgetExhausted) {
         return {
           success: false,
           qualityScore: 0,
@@ -1349,6 +1365,7 @@ export class ModelDispatcher {
         };
       }
       attempts += 1;
+      if (truncatedRun) truncationRetried = true;
       this.logger?.warn?.(
         `[patchouli] 契约校验未通过（${lastFailure}），第 ${attempts}/${this.contractRetries} 次重试并下发强化契约提示词`,
       );
@@ -1510,7 +1527,7 @@ export class ModelDispatcher {
     formatOverride?: ResponseFormatMode,
   ): Promise<CompletionResponse> {
     let attempt = 0;
-    let format: ResponseFormatMode = formatOverride ?? this.responseFormat;
+    let format: ResponseFormatMode = formatOverride ?? this.activeFormat;
 
     for (;;) {
       if (signal?.aborted) throw new RequestAbortedError();
@@ -1534,10 +1551,13 @@ export class ModelDispatcher {
           continue;
         }
         if (error instanceof JsonModeUnsupportedError && format !== 'text') {
-          this.logger?.debug?.(
-            `[patchouli] ${this.activeProtocol.label} 不支持 ${format} 输出，降级为纯文本 JSON 输出`,
+          // info 级而非 debug：这条降级意味着「schema 约束已失效」，必须能在日志里看见；
+          // 同时粘到实例上，之后不再每轮先撞一次 400。
+          this.logger?.warn?.(
+            `[patchouli] ${this.activeProtocol.label} 拒绝了 ${format} 输出，已降级为纯文本并保持该设置`,
           );
           format = 'text';
+          this.activeFormat = 'text';
           continue;
         }
         if (!(error instanceof RetryableTransportError) || attempt >= this.maxRetries) throw error;

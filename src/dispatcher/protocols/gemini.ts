@@ -162,13 +162,19 @@ function parse(payload: unknown): ProtocolCompletion {
     const piece = toText(item.text);
     if (piece !== undefined) text += piece;
   }
-  if (text.length === 0) throw new ProtocolParseError('Gemini 响应缺少 candidates[0].content.parts[].text');
-
   const usage = asRecord(root.usageMetadata);
   const tokensUsed = usage === undefined ? undefined : pickNumber(usage, ['totalTokenCount', 'total_tokens']);
   const rawFinish = toText(candidate.finishReason);
   // Gemini 用 MAX_TOKENS 表示被 maxOutputTokens 截断；调度器只认 `length`。
   const finishReason = rawFinish === 'MAX_TOKENS' ? 'length' : rawFinish;
+
+  // 截断到「一个字都没有」是 thinking 模型把预算烧在思考上的典型形态。
+  // 必须先把 finishReason 换算出来再判空，否则调度器只能看到「响应缺 parts」这种
+  // 与真实原因无关的硬失败，连「压缩篇幅重试」的分支都走不到。
+  if (text.length === 0 && finishReason === 'length') {
+    return { text: '', tokensUsed, finishReason };
+  }
+  if (text.length === 0) throw new ProtocolParseError('Gemini 响应缺少 candidates[0].content.parts[].text');
 
   return { text, tokensUsed, finishReason };
 }
