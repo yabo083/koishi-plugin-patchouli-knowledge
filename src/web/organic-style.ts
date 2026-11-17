@@ -1065,6 +1065,15 @@ ${hostBlock}
     background: linear-gradient(180deg, var(--surface) 0%, var(--surface-hover) 100%);
   }
   ${S}.ptx-view-btn:active { background: var(--surface-active); }
+  /* 文字变体（触发器引擎切换）：图标按钮的 24px 定宽放不下中文标签，
+     引擎名两个字需要自适应宽度 + 内边距，其余交互（hover / active / focus）全部继承。 */
+  ${S}.ptx-view-btn.is-text {
+    width: auto;
+    min-width: 46px;
+    padding: 0 10px;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
   ${S}.ptx-view-btn.is-active {
     color: var(--bio-primary-strong);
     background: var(--surface);

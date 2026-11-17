@@ -1235,6 +1235,14 @@ const ORGANIC_STYLES = `/* ================= 宿主 ================= */
     background: linear-gradient(180deg, var(--surface) 0%, var(--surface-hover) 100%);
   }
   #patchouli-organic-root .ptx-view-btn:active { background: var(--surface-active); }
+  /* 文字变体（触发器引擎切换）：图标按钮的 24px 定宽放不下中文标签 */
+  #patchouli-organic-root .ptx-view-btn.is-text {
+    width: auto;
+    min-width: 46px;
+    padding: 0 10px;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
   #patchouli-organic-root .ptx-view-btn.is-active {
     color: var(--bio-primary-strong);
     background: var(--surface);
@@ -2946,9 +2954,9 @@ function renderEngineSettings(tuneOptions) {
   const mode = engineDraft || engineModeFrom(tuneOptions);
   const current = engineModeFrom(tuneOptions);
   const modeBtn = (value, label, desc) =>
-    `<button type="button" class="ptx-view-btn${mode === value ? ' is-active' : ''}"` +
+    `<button type="button" class="ptx-view-btn is-text${mode === value ? ' is-active' : ''}"` +
     ` data-act="engine-mode" data-mode="${value}" aria-pressed="${mode === value ? 'true' : 'false'}"` +
-    ` ${tip(desc)} aria-label="${label}">${organicIcon('radio', 12)}${label}</button>`;
+    ` ${tip(desc)} aria-label="${label}">${label}</button>`;
   const field = (role, label, min, max, step, value, aria) =>
     `<label class="ptx-settings-row">` +
       `<span class="ptx-settings-label">${label}<em>${aria}</em></span>` +

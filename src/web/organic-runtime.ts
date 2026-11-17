@@ -2679,9 +2679,9 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     var mode = engineDraft || engineModeFrom(tuneOptions);
     var current = engineModeFrom(tuneOptions);
     function modeBtn(value, label, desc) {
-      return '<button type="button" class="ptx-view-btn' + (mode === value ? ' is-active' : '') + '"' +
+      return '<button type="button" class="ptx-view-btn is-text' + (mode === value ? ' is-active' : '') + '"' +
         ' data-act="engine-mode" data-mode="' + value + '" aria-pressed="' + (mode === value ? 'true' : 'false') + '"' +
-        ' ' + tip(desc) + ' aria-label="' + label + '">' + svg('radio', 12) + label + '</button>';
+        ' ' + tip(desc) + ' aria-label="' + label + '">' + label + '</button>';
     }
     function field(role, label, min, max, step, value, aria) {
       return '<label class="ptx-settings-row">' +
