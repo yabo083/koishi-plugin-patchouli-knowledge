@@ -167,7 +167,7 @@ interface ModelProtocol {
 | 协议 | 端点 | 请求形状 | 结构化输出 |
 | :--- | :--- | :--- | :--- |
 | `responses`（默认） | `POST {baseURL}/responses` | `instructions` + `input[]` + `max_output_tokens` + `stream:true` + `store:false` + `prompt_cache_key` | `text.format = {type:'json_schema'\|'json_object'}` |
-| `gemini` | `POST {baseURL}/v1beta/models/{model}:generateContent` | `systemInstruction:{parts[]}` + `contents[]`（`user` / `model`，相邻同角色合并）+ `generationConfig:{temperature,maxOutputTokens,responseMimeType}` | `responseMimeType='application/json'`（`text` 时省略）；响应取 `candidates[0].content.parts[].text` 拼接，`usageMetadata.totalTokenCount` → `tokensUsed`，`finishReason='MAX_TOKENS'` → `length` |
+| `gemini` | `POST {baseURL}/v1beta/models/{model}:generateContent` | `systemInstruction:{parts[]}` + `contents[]`（`user` / `model`，相邻同角色合并）+ `generationConfig:{temperature,maxOutputTokens,responseMimeType[,responseSchema]}` | `structured` 时把 `MODEL_OUTPUT_JSON_SCHEMA` 翻译成 Gemini 方言一并下发（去 `additionalProperties`、`type:[X,'null']` → `nullable:true` 且 enum 去 `null`、补 `propertyOrdering`）——**键名由解码器约束**；`json_object` 只给 `responseMimeType`；`text` 两者都不给。响应取 `candidates[0].content.parts[].text`（跳过 `thought:true` 分区），`usageMetadata.totalTokenCount` → `tokensUsed`，`finishReason='MAX_TOKENS'` → `length` |
 | `chat-completions`（兼容） | `POST {baseURL}/chat/completions` | `messages[]` + `max_tokens` | `response_format = {type:'json_schema'\|'json_object'}` |
 
 #### 自动探测（`protocol: 'auto'`）
@@ -188,6 +188,7 @@ interface ModelProtocol {
 
 - Gemini 鉴权走 `x-goog-api-key` 头而非 `?key=` 查询参数（query 更易被代理与访问日志留存）；`normalizeBaseURL` / `geminiBaseURL` 容忍 `https://generativelanguage.googleapis.com`、`.../v1beta`、`.../v1beta/` 与完整 `.../v1beta/models/<m>:generateContent`。
 - Gemini 响应出现 `promptFeedback.blockReason` 或空 `candidates` 时抛 `ProtocolParseError`（安全策略拦截不属于可重试错误）。
+- 端点不接受 `responseSchema` 时回 400，调度器按 `isFormatRejection`（含 `response_schema`）把输出格式降为 `text` 重试一次，不切换协议。
 - Responses 默认 **SSE 流式**：`read()` 按 `content-type: text/event-stream` 分流，累加 `response.output_text.delta`，从 `response.completed` 取 usage 与完整 output；网关忽略 `stream` 返回 JSON 时自动退回普通解析。
 - 缓存：`prompt_cache_key = 'patchouli-knowledge'` 提升同前缀请求的缓存路由命中率；`usage.input_tokens_details.cached_tokens` 解析为 `cachedTokens` 并以 info 日志输出。`store:false` 只关闭响应留存，不影响前缀缓存。
 - 流式失败（`response.failed` / `error` 事件）转 `ProtocolParseError`，不进入重试。
