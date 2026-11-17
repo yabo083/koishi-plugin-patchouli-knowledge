@@ -743,3 +743,46 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
   assert.equal(single.contractRetries, undefined);
   assert.equal(calls.length, 1, 'contractRetries=0 必须只调用一次');
 });
+
+test('PROTOCOL-06: Gemini 严格模式下发 responseSchema（键名由解码器约束，非事后修补）', () => {
+  const request = MODEL_PROTOCOLS.gemini.build({
+    baseURL: 'https://long.moyuu.cc/v1beta',
+    apiKey: 'k',
+    model: 'gemini-3.8-flash',
+    messages: [
+      { role: 'system', content: '契约' },
+      { role: 'user', content: '沉淀这场讨论' },
+    ],
+    temperature: 0.3,
+    maxTokens: 1000,
+    format: 'structured',
+  });
+
+  const config = request.body.generationConfig;
+  assert.equal(config.responseMimeType, 'application/json');
+  const schema = config.responseSchema;
+  assert.ok(schema, '严格模式必须携带 responseSchema');
+  assert.equal(schema.type, 'object');
+  assert.equal(schema.additionalProperties, undefined, 'Gemini 不接受 additionalProperties');
+  assert.deepEqual(schema.required.slice(0, 3), ['shouldDiscard', 'discardReason', 'qualityScore']);
+  assert.deepEqual(schema.propertyOrdering, Object.keys(schema.properties));
+  // 可空字段：联合类型 → nullable，且 enum 里不能留 null
+  assert.equal(schema.properties.discardReason.type, 'string');
+  assert.equal(schema.properties.discardReason.nullable, true);
+  assert.equal(schema.properties.discardReason.enum.includes(null), false);
+  assert.equal(schema.properties.keyQuotes.items.properties.context.nullable, true);
+  assert.equal(schema.properties.debateMatrix.items.properties.viewpoint.type, 'string');
+
+  // json_object 模式不下发 schema（保持既有行为，端点不支持时不必付一次 400）
+  const loose = MODEL_PROTOCOLS.gemini.build({
+    baseURL: 'https://long.moyuu.cc/v1beta',
+    apiKey: 'k',
+    model: 'm',
+    messages: [{ role: 'user', content: 'x' }],
+    temperature: 0.3,
+    maxTokens: 100,
+    format: 'json_object',
+  });
+  assert.equal(loose.body.generationConfig.responseSchema, undefined);
+  assert.equal(loose.body.generationConfig.responseMimeType, 'application/json');
+});

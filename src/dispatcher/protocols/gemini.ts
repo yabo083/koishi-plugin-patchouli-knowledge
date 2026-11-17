@@ -9,6 +9,7 @@
  * 访问日志记录下来，密钥不进 URL。
  */
 
+import { MODEL_OUTPUT_JSON_SCHEMA } from '../prompts';
 import {
   asArray,
   asRecord,
@@ -53,6 +54,48 @@ export function geminiUrl(baseURL: string, model?: string): string {
   return name.length > 0 ? `${base}/models/${name}:generateContent` : base;
 }
 
+/**
+ * 把内部 JSON Schema 翻译成 Gemini 的 `responseSchema` 子集（OpenAPI 3.0 方言）。
+ *
+ * Gemini 不接受 JSON Schema 的 `additionalProperties`，`type` 也不接受联合数组，
+ * 可空字段要写 `nullable: true`（且 enum 里不能带 `null`）。这些只是方言差异，
+ * 语义一一对应：**键名由解码器约束**，不靠模型自觉，也不需要事后再做键名修补。
+ */
+function toGeminiSchema(node: unknown): Record<string, unknown> {
+  const source = asRecord(node);
+  if (source === undefined) return { type: 'string' };
+  const out: Record<string, unknown> = {};
+
+  const rawType = source.type;
+  const typeList = Array.isArray(rawType) ? rawType.map((item) => String(item)) : [String(rawType ?? '')];
+  const nonNull = typeList.filter((item) => item.length > 0 && item !== 'null');
+  out.type = nonNull[0] ?? 'string';
+  if (typeList.includes('null')) out.nullable = true;
+
+  if (Array.isArray(source.enum)) {
+    const values = source.enum.filter((item) => item !== null);
+    if (values.length > 0) out.enum = values;
+  }
+  if (typeof source.description === 'string') out.description = source.description;
+  if (typeof source.minimum === 'number') out.minimum = source.minimum;
+  if (typeof source.maximum === 'number') out.maximum = source.maximum;
+
+  if (source.items !== undefined) out.items = toGeminiSchema(source.items);
+
+  const properties = asRecord(source.properties);
+  if (properties !== undefined) {
+    const translated: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(properties)) translated[key] = toGeminiSchema(child);
+    out.properties = translated;
+    // Gemini 用 propertyOrdering 固定键顺序，与 required 分开表达。
+    out.propertyOrdering = Object.keys(translated);
+  }
+  if (Array.isArray(source.required) && source.required.length > 0) {
+    out.required = source.required.map((item) => String(item));
+  }
+  return out;
+}
+
 function build(input: ProtocolBuildInput): ProtocolHttpRequest {
   const systemParts: string[] = [];
   const contents: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
@@ -80,6 +123,8 @@ function build(input: ProtocolBuildInput): ProtocolHttpRequest {
   };
   // 纯文本模式不声明 MIME：Gemini 会按 text/plain 返回，便于本地 Markdown 降级解析。
   if (input.format !== 'text') generationConfig.responseMimeType = 'application/json';
+  // 严格模式把契约 schema 一并下发：键名由解码器约束（端点不支持时 400 → 调度器降级为 text）。
+  if (input.format === 'structured') generationConfig.responseSchema = toGeminiSchema(MODEL_OUTPUT_JSON_SCHEMA);
 
   const body: Record<string, unknown> = { contents, generationConfig };
   if (systemParts.length > 0) {
