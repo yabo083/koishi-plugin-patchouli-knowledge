@@ -55,7 +55,7 @@ new ModelDispatcher(config: DispatcherConfig, runtime?: DispatcherRuntimeOptions
 | `model` | `string` | 模型名（构造期校验非空） |
 | `temperature` | `number` | 已钳制到 `0 ~ 2` |
 | `maxTokens` | `number` | 已钳制到 `128 ~ 32000` |
-| `enableAutoTuning` | `boolean` | `config.enableAutoTuning !== false`，为 `false` 时不输出 `parameterFeedback` |
+| `contractRetries` | `number` | 契约校验未通过时的追加重试次数（`0~3`，默认 `1`），见 §5.4 |
 | `dispatch(session, options?)` | `Promise<DispatcherResult>` | 单次沉淀调度；**可预期失败不抛异常** |
 
 `DispatchOptions`（继承 `PromptBuildOptions`）：
@@ -106,7 +106,7 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 | `success` | 是否产出有效词条 |
 | `entry` | 通过契约校验的 `WikiEntry` |
 | `discardReason` | 词条被安全舍弃的**或**调度失败的原因（失败原因以「模型调度失败：」「模型输出…」开头） |
-| `parameterFeedback` | 通过白名单与区间校验的参数建议；`enableAutoTuning === false` 时为 `undefined` |
+| `contractRetries` | 本次因契约未通过而追加的重试次数（0 / 缺省 = 一次即过），仅用于观测 |
 | `tokensUsed` | 端点返回的用量总数（Responses / Chat：`usage.total_tokens`；Gemini：`usageMetadata.totalTokenCount`），未提供时为 `undefined` |
 
 ### 2.4 导出的纯函数
@@ -228,12 +228,12 @@ sequenceDiagram
         D->>D: parseModelOutput（JSON → Markdown 降级）
 
         alt shouldDiscard = true
-            D-->>P: success=false + discardReason + parameterFeedback
+            D-->>P: success=false + discardReason 或 failureReason
         else 无任何知识要素
             D-->>P: success=false + discardReason
         else 契约校验通过
             D->>D: buildWikiEntry 字段修补、裁剪、id/date 生成
-            D-->>P: success=true + entry + parameterFeedback + tokensUsed
+            D-->>P: success=true + entry + tokensUsed
             P->>W: write(entry)
             W-->>P: 词条路径、index.md 单行索引、log.md 流水
         end
@@ -356,7 +356,7 @@ flowchart LR
 | 模型 `shouldDiscard: true` 或 `isKnowledge: false` | 模型给出的 `discardReason` |
 | 解析后无任何知识要素 | 模型输出缺少摘要、观点矩阵、共识、原话等任何知识要素 |
 
-> 舍弃路径同样返回 `parameterFeedback`（若模型给出且自动调参未关闭），因为「噪声太高的群」本身正是调参依据。
+> 舍弃路径返回 `discardReason` 与 `qualityScore`；调参由宿主 AIMD 控制器按自评信号自行步进，模型不再产出参数建议。
 
 ### 5.4 契约重试（`dispatcher.contractRetries`，默认 1，钳制 0~3）
 
@@ -390,7 +390,7 @@ flowchart LR
 | 场景 | 行为 |
 | :--- | :--- |
 | 网络错误 / 超时 / 429 / 5xx | 指数退避重试 ≤ `maxRetries`，仍失败则 `discardReason: 模型调度失败：…` |
-| 400 且提及 `response_format` / `json_schema` / `json_object` / `responseMimeType` | 自动降级为 `text`（不带格式声明）重发一次（不计重试次数） |
+| 400 且提及 `response_format` / `json_schema` / `response_schema` / `json_object` / `responseMimeType`（含 Gemini 的 `responseSchema` 拒绝） | 自动降级为 `text`（不带格式声明）重发一次（不计重试次数） |
 | 404 / 405，或 400 命中 `unknown url` / `not found` / `unsupported` / `invalid endpoint`（且非格式拒绝、非凭据错误） | `auto` 时顺延探测链到下一协议（成功后固定）；显式协议直接失败，不再切换 |
 | 401 / 403 / 其他 4xx | 不重试，返回脱敏后的 HTTP 状态与片段（Gemini `API key not valid` 归此类，绝不触发协议切换） |
 | 响应体不可解析 / 缺 `choices[0]` / 缺 `candidates[0]` | `模型调度失败：…` |
@@ -416,7 +416,6 @@ const result = await dispatcher.dispatch(session, {
 
 if (result.success && result.entry) {
   await wiki.write(result.entry);
-  if (result.parameterFeedback) trigger.tune(result.parameterFeedback);
 } else if (result.discardReason) {
   ctx.logger('debug', `[patchouli] 本轮舍弃：${result.discardReason}`);
 }
