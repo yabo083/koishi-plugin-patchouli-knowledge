@@ -494,8 +494,19 @@ export interface DispatcherConfig {
    */
   protocol?: 'auto' | 'responses' | 'gemini' | 'chat-completions';
   /**
-   * 模型标识。`chatluna` 通道写 `<platform>/<model>`（留空或「无」= 继承平台默认模型）；
-   * `custom` 通道写端点侧的模型名（自由文本）。
+   * ChatLuna 通道的模型标识，写 `<platform>/<model>`（留空或「无」= 继承平台默认模型）。
+   * 与 `customModel` 是**两套命名空间**：ChatLuna 模型 id 永远不会被当作端点模型名发出。
+   */
+  chatlunaModel?: string;
+  /**
+   * 仅 `provider=custom` 使用：端点侧的模型名（自由文本，如 `gpt-5` / `gemini-2.5-pro`）。
+   * ChatLuna 通道完全忽略此键。
+   */
+  customModel?: string;
+  /**
+   * 历史单键（0.8.43 及以前）：一个 `model` 同时充当 ChatLuna 模型标识与端点模型名，
+   * 控制台切 provider 时两个字段互相覆盖。现仅作为**当前通道**的兜底值被读取
+   * （`resolveDispatcherModels`），新配置一律写 `chatlunaModel` / `customModel`。
    */
   model?: string;
   /**

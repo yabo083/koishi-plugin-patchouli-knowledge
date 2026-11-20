@@ -23,7 +23,7 @@ import {
 } from '../trigger/tuning';
 import { isProxyRequiredMediaUrl, mapElementMediaUrls } from '../plugin/rich-message';
 import { createEmptyTelemetrySnapshot } from '../telemetry/types';
-import { normalizeDispatcherProvider } from '../dispatcher/dispatcher';
+import { normalizeDispatcherProvider, resolveDispatcherModels } from '../dispatcher/dispatcher';
 import { createMediaProxyHandler, type MediaFetchLike } from './media-proxy';
 import { renderLibraryHtml } from './ui';
 import { readFileSync } from 'node:fs';
@@ -978,6 +978,7 @@ export function registerWebUi(
 
   // 2f. API: 主题校准运行时参数（面板可调：时/分、回看天数、聚类门限、最少条数）
   router.get(`${cleanBase}/api/topics/settings`, (kCtx: KoishiKoaContext) => {
+    const models = resolveDispatcherModels(system.config.dispatcher);
     kCtx.type = 'application/json';
     kCtx.body = {
       ok: true,
@@ -987,7 +988,8 @@ export function registerWebUi(
       dispatcher: {
         provider: normalizeDispatcherProvider(system.config.dispatcher.provider),
         protocol: system.dispatcher?.protocolId ?? 'responses',
-        model: String(system.config.dispatcher.model ?? ''),
+        // 只报当前通道的模型名：ChatLuna 模型 id 与端点模型名是两套命名空间。
+        model: models.chatlunaModel || models.customModel,
       },
     };
   });
@@ -1282,6 +1284,10 @@ export function registerWebUi(
     const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
     const metrics = system.detector.getStatus(channelId);
     const options = system.detector.getOptions(channelId);
+    const dispatcherConfig = dispatcherConfigOf(system);
+    const dispatcherModels = dispatcherConfig
+      ? resolveDispatcherModels(dispatcherConfig)
+      : { chatlunaModel: '', customModel: '' };
     // 素材池遥测：两侧水位（目录实时数）+ 进程内抓取 / 消费 / 回收计数。
     // 失败数是最容易「静默」掉的指标——上游抖动时只剩它在说明补货不顺。
     const [imagePool, sayingPool] = await Promise.all([
@@ -1301,9 +1307,9 @@ export function registerWebUi(
       tuning: readTuningSnapshot(system, channelId, options),
       // 只读部署状态：provider / protocol / model 由 Console 管，面板只展示。
       dispatcher: {
-        provider: normalizeDispatcherProvider(dispatcherConfigOf(system)?.provider),
+        provider: normalizeDispatcherProvider(dispatcherConfig?.provider),
         protocol: system.dispatcher?.protocolId ?? 'responses',
-        model: String(dispatcherConfigOf(system)?.model ?? ''),
+        model: dispatcherModels.chatlunaModel || dispatcherModels.customModel,
       },
       media: {
         image: imagePool,
@@ -1371,7 +1377,7 @@ export function registerWebUi(
     const payload: Record<string, unknown> = {
       route,
       provider: route,
-      configuredModel: dispatcher.model.length > 0 ? dispatcher.model : null,
+      configuredModel: (route === 'chatluna' ? dispatcher.model : dispatcher.customModel) || null,
       inheritsChatLunaDefaultModel: !dispatcher.hasExplicitModel,
       usesChatLunaCredentials: route === 'chatluna',
       protocol: route === 'chatluna' ? 'chatluna-adapter' : dispatcher.protocolId,

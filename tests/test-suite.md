@@ -59,13 +59,15 @@
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
-| **CONFIG-01** | dispatcher 条件表单与默认值 | `dispatcher` 是 `intersect([object, union, object])`；provider 下拉**只有** `chatluna` / `custom`（`standalone` / `auto` 留在枚举里但 `meta.hidden`）；`Config({})` → `provider='chatluna'`、`model='无'`、`temperature=0.3`、`maxTokens=6000`、`enableAutoTuning=true`，且解析结果不含 `chatlunaPreset` / `systemPromptPreset` / `customSystemPrompt` | `Config({})` 解析 + 分支 `dict` / `meta.hidden` 断言 |
-| **CONFIG-02** | 分支字段集 | ChatLuna 分支只有 `provider` + `model`（`role:dynamic`、`extra.name='model'`、默认 `无`），其 const **不带** `required`（默认值省略兼容）；custom 分支为 `baseURL` / `apiKey`(`secret`) / `model` / `protocol` / `responseFormat`，其中 `protocol` 默认 `auto` 且与 `responseFormat` 均 `.hidden()`；公共段 `temperature` / `maxTokens` / `enableAutoTuning` 全 `.hidden()` | 遍历 `intersect` 元素与分支 `dict` |
+| **CONFIG-01** | dispatcher 条件表单与默认值 | `dispatcher` 是 `intersect([object, union, object])`；provider 下拉**只有** `chatluna` / `custom`（`standalone` / `auto` 留在枚举里但 `meta.hidden`）；`Config({})` → `provider='chatluna'`、`chatlunaModel='无'`、`temperature=0.3`、`maxTokens=6000`、`enableAutoTuning=true`，且解析结果不含 `chatlunaPreset` / `systemPromptPreset` / `customSystemPrompt` | `Config({})` 解析 + 分支 `dict` / `meta.hidden` 断言 |
+| **CONFIG-02** | 分支字段集 | ChatLuna 分支只有 `provider` + `chatlunaModel`（`role:dynamic`、`extra.name='model'`、默认 `无`），其 const **不带** `required`（默认值省略兼容）；custom 分支为 `baseURL` / `apiKey`(`secret`) / `customModel` / `protocol` / `responseFormat`，其中 `protocol` 默认 `auto` 且与 `responseFormat` 均 `.hidden()`；公共段 `temperature` / `maxTokens` / `enableAutoTuning` 全 `.hidden()` | 遍历 `intersect` 元素与分支 `dict` |
 | **CONFIG-03** | custom 默认值 | 只给 `provider:'custom'` + 三个可见项时补齐 `protocol='auto'`、`responseFormat='json_object'`、`maxTokens=6000`；给定端点字段原样保留 | `Config(...)` 解析断言 |
-| **CONFIG-04** | 历史 provider 兼容 | `provider:'standalone'` / `'auto'` 通过校验且解析后保持原值，`baseURL` / `apiKey` / `model` 不丢（运行时再归一化为 custom） | `Config(...)` 解析断言 |
+| **CONFIG-04** | 历史 provider 兼容 | `provider:'standalone'` / `'auto'` 通过校验且解析后保持原值；旧单键 `model` 必须过校验并留在解析结果里（`.hidden()`，不进表单），新键留空由 `resolveDispatcherModels` 回填 | `Config(...)` 解析断言 |
 | **CONFIG-05** | Schema 序列化契约 | 序列化 JSON 含 `role:"dynamic"`（模型下拉与相册候选）、`role:"secret"`、`chatluna`/`custom`/`auto`、`responses`/`gemini`/`chat-completions`、`json_object`/`structured`，且**不含** `systemPromptPreset` / `customSystemPrompt` / `role:"textarea"` / `_preview` / `iframe` | `Config.toJSON()` 字符串断言 |
 | **CONFIG-06** | 知识周报表单 | `topicDelivery.cron` 是「知识周报」分组的**第一个**字段（string，默认 `30 4 * * 1`）；`albums` 内层为 `any` + `role:dynamic` + `extra.name='patchouli.album'` | `Config.dict.topicDelivery.dict` 键序 / meta 断言 |
 | **CONFIG-07** | provider 写回幂等 | `Config({dispatcher:{provider:'custom',…}})` 解析后 `provider==='custom'`；二次 / 三次写回字段完全一致 | 反复 `Config(Config(...))` |
+| **CONFIG-08** | 分支可见键不相交 | 两个分支除 `provider` 外的可见键集合互不重叠（`chatluna` → `chatlunaModel`；`custom` → `baseURL` / `apiKey` / `customModel`）：同名可见键在控制台是同一配置路径，切 provider 即串值 | 遍历分支 `dict` + `meta.hidden` |
+| **CONFIG-09** | 解析后模型键互不可见 | `Config({dispatcher:{provider:'chatluna',chatlunaModel:X}})` 不含 `customModel`；`provider:'custom'` + `customModel:Y` 不含 `chatlunaModel` | `Config(...)` 解析断言 |
 | **API-PROMPT-01** | 提示词查阅接口 | `GET <base>/api/prompt` 回传 `defaultPrompt` / `concisePrompt` 全文、`customPrompt=''`、`isCustom=false`，且 `effectivePrompt === defaultPrompt`；载荷不再含 `preset`；GET 纯读：不写配置、不创建落盘文件 | 注册模拟 Router 后调用处理器 + 文件存在性断言 |
 | **API-PROMPT-02** | 提示词热更新与落盘 | `POST <base>/api/prompt` 写入 `customPrompt` 后回传 `isCustom=true` 并自动补齐输出契约，同时原子写入 `<wikiDir>/.patchouli/custom-prompt.txt`（内容与提交逐字一致）；共享同一份配置对象的 `ModelDispatcher` 下一轮请求的系统消息即为新提示词；`customPrompt:''` 一键恢复：清空内存、删除落盘文件、回落内置提示词 | 捕获 `fetch` 请求体 + 真实临时文件断言 |
 | **API-PROMPT-03** | 缺省与非法载荷 | 未提供 `customPrompt` 收敛为空串（恢复默认）；非对象请求体返回 400 且不改动现有配置 | 处理器返回码与配置快照断言 |
@@ -73,7 +75,8 @@
 | **DISPATCH-03** | Markdown 降级保留发言人 | `## 参与者` → `participants`；`- 质疑者：X` → `opponents`；`buildWikiEntry` 合并会话发言人后不丢人 | `parseMarkdownAnalysis` + `buildWikiEntry` 断言 |
 | **DISPATCH-04** | 端点协议与格式映射 | 默认请求 `POST /responses`：system → `instructions`、其余 → `input[]`、`max_output_tokens`、`stream:true`、`store:false`、`prompt_cache_key`；`json_object` → `text.format={type:'json_object'}`；`structured` → `text.format={type:'json_schema',name:'patchouli_wiki_entry',strict:true,schema}`；`text` 不发 `text`；400 提及 `text.format` 时去掉格式重发一次；显式 `protocol:'chat-completions'` 时回到 `/chat/completions` + `messages` + `response_format` | 捕获 `fetch` 请求体与 URL 断言 |
 | **DISPATCH-05** | 自评与失败三态 | 同原 DISPATCH-02/05：舍弃归一化、`qualityScore` 恒存在、运行时失败可区分 | 返回值断言 |
-| **DISPATCH-07** | provider 二值与历史值兼容 | `normalizeDispatcherProvider`：`custom` / `standalone` → `custom`，`chatluna` / `auto` / 未知 → `chatluna`；`custom` 即使注入 ChatLuna 也不调用 invoker；旧 `auto` 在 ChatLuna 异常时回退自定义端点；旧 `standalone` 恒走自定义端点 | `normalizeDispatcherProvider` + `route` / invoker 计数断言 |
+| **DISPATCH-07** | provider 二值与历史值兼容 | `normalizeDispatcherProvider`：`custom` / `standalone` → `custom`，`chatluna` / `auto` / 未知 → `chatluna`；`custom` 即使注入 ChatLuna 也不调用 invoker；旧 `auto` 走 ChatLuna 且异常时**不再**回退端点（`endpointCalls=0`、`customModel=''`）；旧 `standalone` 恒走自定义端点 | `normalizeDispatcherProvider` + `route` / invoker / fetch 计数断言 |
+| **DISPATCH-20** | 两条通道模型键互不串值（拆键回归） | `resolveDispatcherModels`：`chatluna` 通道只取 `chatlunaModel`、`custom` 通道只取 `customModel`，旧单键只回填当前通道；`provider:'custom'` 且同时给了 `chatlunaModel` 时，端点请求体的 `model` 仍是 `customModel` | `resolveDispatcherModels` 直测 + 捕获请求体 |
 | **DISPATCH-08** | 历史配置 + auto 协议探测 | `provider:'standalone'` + Gemini `baseURL`：未发请求前 `protocolId='gemini'`、`chatUrl` 以 `:generateContent` 结尾；`probe()` 命中 `/v1beta/models/gemini-2.5-flash:generateContent` 且 `probe.protocol='gemini'` | 捕获 `fetch` URL + 自检结果断言 |
 | **PROTOCOL-01** | 未知协议回退 | `protocol:'future-rpc'` → `protocolId='responses'`，`chatUrl` 以 `/responses` 结尾，构造期告警但不阻断 | `ModelDispatcher.protocolId` |
 | **PROTOCOL-02** | Responses 流式 | SSE `response.output_text.delta` 累加；`response.completed` 提供完整 output 与 usage；`cached_tokens` 透传；`[DONE]` 忽略 | 手工 `ReadableStream` 事件序列 |
@@ -246,7 +249,7 @@
 | **LONGIMAGE-03** | 无 puppeteer 降级 | `ctx={}` 时 `renderEntryLongImagePng` 返回 `null` 且不抛 | 降级不造假图 |
 | **LONGIMAGE-04** | 脱敏开关 | `masked:false` 时原昵称可见（证明开关生效） | §8.2 |
 | **LONGIMAGE-05** | 截图路径 | `fullPage` 优先；超 `maxHeight` 走视口 + `clip`；宿主不支持 `fullPage` 时回退；任何路径 `page.close()` 恰好一次 | 截图调用序列断言 |
-| **CONFIG-07** | provider 写回幂等 | `Config({dispatcher:{provider:'custom',apiKey:'sk-test',baseURL:'https://x.example/v1',model:'m'}})` 解析后 `provider==='custom'`；二次/三次写回字段完全一致；历史 `standalone` / `auto` 由 CONFIG-04 覆盖 | 条件 Schema 反复写回回归 |
+| **CONFIG-07** | provider 写回幂等 | `Config({dispatcher:{provider:'custom',apiKey:'sk-test',baseURL:'https://x.example/v1',customModel:'m'}})` 解析后 `provider==='custom'`；二次/三次写回字段完全一致；历史 `standalone` / `auto` 由 CONFIG-04 覆盖 | 条件 Schema 反复写回回归 |
 | **SCRIBE-01** | 主动书记员启停 | `startManualSession` 即入 `BURSTING`；随后 4 条消息间隔 10 分钟**不**自动平息、不交付、不丢弃；`stopManualSession` 立即交付全部 4 条（`partial:false`）并进入 `SUMMARIZING`，`completeSummarizing` 回 `IDLE` | 真实探测器 + 注入时钟/调度器 |
 | **SCRIBE-02** | 录制期软切片与 2h 熔断 | 125 条时第 120 条触发一次软切片（`partial:true`、120 条、相位仍 `BURSTING`、`manualRecording` 保持）；随后静默 2h1m 由录制期专用定时器熔断，交付剩余 5 条并复位 | `MAX_MANUAL_IDLE_MS` 熔断路径 |
 | **SCRIBE-03** | 进程重启恢复 | 落盘 10 条 → 销毁实例 → `restoreScribeSessions` 恢复 `manualRecording` 与 10 条缓冲 → 续写 5 条 → `rec off` 一次交付 15 条 | `ScribeStore` + `detector.restoreManualSession` 端到端 |

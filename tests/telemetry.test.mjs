@@ -107,9 +107,10 @@ function baseConfig(overrides = {}) {
       baselineEwmaAlpha: 0.1,
     },
     dispatcher: {
+      provider: 'custom',
       apiKey: 'mock-key',
       baseURL: 'https://mock.api/v1',
-      model: 'gpt-4o-mini',
+      customModel: 'gpt-4o-mini',
       enableAutoTuning: true,
     },
     storage: { wikiDir: TELEMETRY_WIKI_DIR },

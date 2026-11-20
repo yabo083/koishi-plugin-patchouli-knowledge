@@ -75,11 +75,31 @@ export type DispatcherProvider = 'chatluna' | 'custom';
 /**
  * 历史 provider 值收敛：
  * - `custom` / `standalone` → `custom`（旧 standalone 直连语义）；
- * - `chatluna` / `auto` / 未知 → `chatluna`（`auto` 的「优先 ChatLuna，异常回退自定义端点」语义保留）。
+ * - `chatluna` / `auto` / 未知 → `chatluna`（`auto` 的跨通道回退已废除，见 `resolveDispatcherModels`）。
  */
 export function normalizeDispatcherProvider(value: unknown): DispatcherProvider {
   if (value === 'custom' || value === 'standalone') return 'custom';
   return 'chatluna';
+}
+
+/**
+ * 解析两条通道各自的模型标识（调度器、插件层日志、Web 只读面共用的唯一入口）。
+ *
+ * 0.8.43 及以前只有一个 `dispatcher.model`：ChatLuna 的 `<platform>/<model>` 与端点侧模型名
+ * 共用同一条配置路径，控制台切 provider 时两个字段互相覆盖（把 ChatLuna 模型 id 当端点模型名发出去）。
+ * 现在拆成 `chatlunaModel` / `customModel`，**各自只喂自己的通道**：
+ * - 当前通道没有新键时才回填历史 `model`（只回填一条通道，绝不跨通道复制）；
+ * - 另一条通道的模型恒为空串，调度器据此拒绝「借对方的模型名发请求」。
+ */
+export function resolveDispatcherModels(
+  config: Pick<DispatcherConfig, 'provider' | 'chatlunaModel' | 'customModel' | 'model'>,
+): { chatlunaModel: string; customModel: string } {
+  const read = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+  const legacy = read(config.model);
+  if (normalizeDispatcherProvider(config.provider) === 'custom') {
+    return { chatlunaModel: '', customModel: read(config.customModel) || legacy };
+  }
+  return { chatlunaModel: read(config.chatlunaModel) || legacy, customModel: '' };
 }
 
 /* ------------------------------------------------------------------ *
@@ -1115,7 +1135,7 @@ const UNSUPPORTED_ENDPOINT_PATTERN =
  * 帕秋莉的模型调度器。
  *
  * ```ts
- * const dispatcher = new ModelDispatcher({ model: 'gpt-4o-mini', apiKey, baseURL });
+ * const dispatcher = new ModelDispatcher({ provider: 'custom', customModel: 'gpt-4o-mini', apiKey, baseURL });
  * const result = await dispatcher.dispatch(session);
  * if (result.success && result.entry) await wiki.write(result.entry);
  * // 宿主 AIMD 控制器消费 result.discardReason / result.qualityScore
@@ -1127,7 +1147,7 @@ export class ModelDispatcher {
    * 自动探测成功后随生效协议变化；Gemini 的 URL 内嵌模型名。
    */
   get chatUrl(): string {
-    return protocolUrl(this.activeProtocol, this.config.baseURL, this.model);
+    return protocolUrl(this.activeProtocol, this.config.baseURL, this.customModel);
   }
 
   /** 当前生效的端点协议 id；尚未发出任何请求时为主候选（Gemini 端点 → `gemini`，否则 `responses`）。 */
@@ -1135,8 +1155,10 @@ export class ModelDispatcher {
     return this.activeProtocol.id;
   }
 
-  /** 显式模型标识；留空 = 继承 ChatLuna 平台默认模型 */
+  /** ChatLuna 模型标识（`<platform>/<model>`）；留空 = 继承平台默认模型 */
   readonly model: string;
+  /** 自定义端点侧的模型名；与 `model` 属于两套命名空间，仅在 `provider=custom` 下使用 */
+  readonly customModel: string;
   readonly temperature: number;
   readonly maxTokens: number;
 
@@ -1163,13 +1185,15 @@ export class ModelDispatcher {
   private readonly provider: DispatcherProvider;
   private readonly chatlunaInvoker?: ChatLunaInvoker;
   constructor(config: DispatcherConfig, runtime: DispatcherRuntimeOptions = {}) {
-    // 模型标识允许留空：ChatLuna 模式下留空即继承平台的默认模型（config.defaultModel），
-    // 只有回退到自定义端点时才必须具备显式模型（见 complete()）。
-    this.model = typeof config.model === 'string' ? config.model.trim() : '';
+    const models = resolveDispatcherModels(config);
+    // ChatLuna 模型标识：留空即继承平台默认模型（config.defaultModel）。
+    this.model = models.chatlunaModel;
+    // 端点侧模型名：与 ChatLuna 模型 id 是两套命名空间，互不借用。
+    this.customModel = models.customModel;
     this.logger = runtime.logger;
     const chain = resolveProtocolChain({
       baseURL: config.baseURL,
-      model: this.model,
+      model: this.customModel,
       protocol: config.protocol,
     });
     this.protocolChain = chain;
@@ -1405,9 +1429,14 @@ export class ModelDispatcher {
     return this.chatlunaInvoker && this.provider === 'chatluna' ? 'chatluna' : 'standalone';
   }
 
-  /** 是否显式配置了模型标识；留空表示由 ChatLuna 平台默认模型接管。 */
+  /** 是否显式配置了 ChatLuna 模型标识；留空表示由平台默认模型接管。 */
   get hasExplicitModel(): boolean {
     return this.model.length > 0;
+  }
+
+  /** 端点侧是否配置了模型名（`provider=custom` 的唯一前置条件）。 */
+  get hasCustomModel(): boolean {
+    return this.customModel.length > 0;
   }
 
   /**
@@ -1426,10 +1455,9 @@ export class ModelDispatcher {
 
   /**
    * 统一的模型调用通道：
-   * - chatluna 通道把模型标识原样透传给桥接器（留空即由平台默认模型接管），完全不读取 apiKey / baseURL；
-   * - provider=chatluna 时仅在 ChatLuna 异常时才降级到自定义端点，此时必须显式配置模型
-   *   （旧配置值 `auto` 的语义保留在此）；
-   * - provider=custom 时恒走自定义端点，从不触碰 ChatLuna。
+   * - chatluna 通道把 ChatLuna 模型标识原样透传给桥接器（留空即由平台默认模型接管），
+   *   完全不读取 apiKey / baseURL，也**不再**拿 ChatLuna 模型 id 去回退直连端点；
+   * - provider=custom 时恒走自定义端点，使用端点自己的 `customModel`，从不触碰 ChatLuna。
    */
   private async complete(
     messages: readonly PromptMessage[],
@@ -1439,25 +1467,23 @@ export class ModelDispatcher {
     if (this.route === 'chatluna') {
       const invoker = this.chatlunaInvoker;
       if (!invoker) throw new Error('ChatLuna 通道不可用');
-      try {
-        const res = await invoker({
-          messages: [...messages],
-          model: this.model,
-          temperature: this.temperature,
-          maxTokens: this.maxTokens,
-        });
-        return { text: res.content, tokensUsed: res.tokensUsed };
-      } catch (chatlunaErr) {
-        if (!this.hasExplicitModel) {
-          throw new Error(`ChatLuna 调度异常，且未配置独立模型（dispatcher.model 为空）：${describeError(chatlunaErr)}`);
-        }
-        this.logger?.warn?.(`[patchouli] ChatLuna 调度异常，降级回退至自定义端点: ${describeError(chatlunaErr)}`);
-        return this.requestChat(messages, signal, formatOverride);
-      }
+      const res = await invoker({
+        messages: [...messages],
+        model: this.model,
+        temperature: this.temperature,
+        maxTokens: this.maxTokens,
+      });
+      return { text: res.content, tokensUsed: res.tokensUsed };
     }
 
-    if (!this.hasExplicitModel) {
-      throw new Error('未配置模型（dispatcher.model 为空），无法执行沉淀');
+    if (this.provider === 'chatluna') {
+      throw new Error(
+        'ChatLuna 通道不可用：请确认 koishi-plugin-chatluna 已加载并完成平台登录；' +
+          '需要直连端点请把调度器 provider 改为 custom 并填写 customModel / baseURL / apiKey',
+      );
+    }
+    if (!this.hasCustomModel) {
+      throw new Error('未配置端点模型（dispatcher.customModel 为空），无法执行沉淀');
     }
     return this.requestChat(messages, signal, formatOverride);
   }
@@ -1468,6 +1494,8 @@ export class ModelDispatcher {
    */
   async probe(signal?: AbortSignal): Promise<ModelProbeResult> {
     const startedAt = Date.now();
+    // 自检要报出**本次实际使用**的模型名：两条通道的命名空间不同，不能混报。
+    const modelName = this.route === 'chatluna' ? this.model : this.customModel;
     const messages: PromptMessage[] = [
       { role: 'system', content: '连通性自检。仅回复两个字符：OK' },
       { role: 'user', content: 'ping' },
@@ -1478,7 +1506,7 @@ export class ModelDispatcher {
         ok: true,
         route: this.route,
         protocol: this.protocolId,
-        model: this.model,
+        model: modelName,
         latencyMs: Date.now() - startedAt,
         content: truncateText(completion.text.trim(), 200),
       };
@@ -1487,7 +1515,7 @@ export class ModelDispatcher {
         ok: false,
         route: this.route,
         protocol: this.protocolId,
-        model: this.model,
+        model: modelName,
         latencyMs: Date.now() - startedAt,
         error: this.redact(describeError(error)),
       };
@@ -1618,7 +1646,7 @@ export class ModelDispatcher {
       const request = this.activeProtocol.build({
         baseURL: normalizeBaseURL(this.config.baseURL),
         apiKey: this.apiKey,
-        model: this.model,
+        model: this.customModel,
         messages,
         temperature: this.temperature,
         maxTokens: this.maxTokens,

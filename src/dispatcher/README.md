@@ -96,7 +96,7 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 );
 ```
 
-- 内部直接复用私有 `complete()`：ChatLuna 通道优先、`provider=chatluna` 时异常回退自定义端点、输出格式降级、协议自动探测与有界重试全部一致；
+- 内部直接复用私有 `complete()`：ChatLuna / 自定义端点双通道（各用自己的模型键）、输出格式降级、协议自动探测与有界重试全部一致；
 - 与 `dispatch()` 的区别有两条：① **不做沉淀输出校验**（不解析 `qualityScore` / `discardReason`，不构造 `WikiEntry`），失败直接向上抛，由调用方决定零写入还是降级；② **不继承 `responseFormat` 的 structured 契约**——`structured` 下发的是词条 JSON Schema（15 个必填字段、`additionalProperties:false`），主题校准返回 `{topics:[…]}` 必然不符；`invokeRaw` 固定按 `json_object`（`responseFormat==='text'` 时按 `text`）请求，主题输出由提示词骨架 + 本地校验约束；
 - 因此 `invokeRaw` 不得被用来绕过 dispatcher 的沉淀契约写入词条。
 
@@ -146,8 +146,8 @@ const { text, tokensUsed } = await dispatcher.invokeRaw(
 
 | provider | 语义 |
 | :--- | :--- |
-| `chatluna`（默认） | 优先走 ChatLuna 服务；异常且配置了 `model` 时回退自定义端点。历史值 `auto` 归一化到此，旧「异常回退」语义保留 |
-| `custom` | 恒直连自定义端点，从不触碰 ChatLuna。历史值 `standalone` 归一化到此 |
+| `chatluna`（默认） | 恒走 ChatLuna 服务，模型标识取 `chatlunaModel`；ChatLuna 异常原样上抛，**不再**拿模型名去直连端点（跨命名空间没有意义）。历史值 `auto` 归一化到此 |
+| `custom` | 恒直连自定义端点，模型名取 `customModel`，从不触碰 ChatLuna。历史值 `standalone` 归一化到此 |
 
 `DispatcherConfig.protocol` 选择协议，默认 `auto`（自动探测）；显式值锁定单一协议，未知 id 回退 `responses` 并告警。
 
@@ -376,8 +376,10 @@ flowchart LR
 
 | 字段 | 默认 / 回退 | 说明 |
 | :--- | :--- | :--- |
-| `provider` | `chatluna` | `chatluna` / `custom`；历史值 `auto` → `chatluna`（保留「异常回退自定义端点」）、`standalone` → `custom`，统一经 `normalizeDispatcherProvider` 收敛 |
-| `model` | 留空 = 继承 ChatLuna 默认模型 | ChatLuna 通道可留空；回退到自定义端点时必须显式填写 |
+| `provider` | `chatluna` | `chatluna` / `custom`；历史值 `auto` → `chatluna`、`standalone` → `custom`，统一经 `normalizeDispatcherProvider` 收敛（`auto` 的跨通道回退已废除） |
+| `chatlunaModel` | 留空 = 继承 ChatLuna 默认模型 | ChatLuna 通道的模型标识（`<platform>/<model>` 或「无」），端点通道从不读取 |
+| `customModel` | 无 | 端点侧模型名（自由文本），仅 `custom` 使用；ChatLuna 通道从不读取 |
+| `model` | 无 | **历史单键**（0.8.43 及以前）：仅当当前通道没有新键时被 `resolveDispatcherModels` 回填一次，绝不跨通道复制 |
 | `baseURL` | `https://api.openai.com/v1` | 仅 `custom` 使用；容忍尾斜杠、完整 `/responses` / `/chat/completions`，以及 Gemini 的 `.../v1beta` 与 `.../v1beta/models/<m>:generateContent` |
 | `protocol` | `auto` | `auto`（按端点形状探测，见 §2.5）/ `responses` / `gemini` / `chat-completions`；未知 id 回退 `responses` 并告警 |
 | `responseFormat` | `json_object` | `json_object` / `structured`（OpenAI Structured Outputs，`json_schema` + `MODEL_OUTPUT_JSON_SCHEMA`）/ `text`；运行时 `jsonMode: false` 强制为 `text` |

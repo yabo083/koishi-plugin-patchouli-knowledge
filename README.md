@@ -224,8 +224,9 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 - 自动探测宿主 `ctx.chatluna` 服务（`optional: ['chatluna']`）；
 - 优先通过 `ctx.chatluna.createChatModel()` 获取模型实例进行纯语义推理，完全复用 ChatLuna 的渠道凭据、负载均衡与代理配置；
 - **ChatLuna 模式下不需要配置 `apiKey` / `baseURL`**：凭据与渠道全部由 ChatLuna 平台的 platformService 接管，插件从不读取这两项；
-- `dispatcher.model` 留空时自动继承 ChatLuna 平台的当前默认模型（`config.defaultModel`），也可显式写成 `<platform>/<model>`；
-- 当 ChatLuna 未就绪时，平滑降级至内置的 Standalone HTTP 调度器（双轨容灾）；
+- `dispatcher.chatlunaModel` 留空时自动继承 ChatLuna 平台的当前默认模型（`config.defaultModel`），也可显式写成 `<platform>/<model>`；
+- `dispatcher.customModel` 是端点侧的模型名，两条通道**各用各的键**：ChatLuna 模型 id 绝不会被当作端点模型名发出（0.8.43 及以前共用一个 `model`，切 provider 会互相覆盖）；
+- ChatLuna 调用异常时不再跨通道回退端点：要么修好 ChatLuna 通道，要么把 `provider` 切到 `custom` 并填端点参数；
 - **端点协议只作用于 custom**：默认 `auto` 自动探测——先试 OpenAI Responses（`POST /responses`，`input` + `max_output_tokens` + `text.format`，**SSE 流式**，`prompt_cache_key` 稳定缓存路由），Gemini 端点（`generativelanguage.googleapis.com` / `/v1beta`）直接走原生 `models/<m>:generateContent`，两者都不被端点接受时回退 `chat-completions`；探测结果在首次成功后固定，可显式钉死 `responses` / `gemini` / `chat-completions`。ChatLuna 通道由 ChatLuna 自身适配器负责，启动日志会明确提示，`provider=chatluna` 而服务缺失时打印告警。
 
 ### 3.5 llmwiki 规范沉淀

@@ -347,8 +347,10 @@ if (session.partial !== true && peak !== undefined && margin > 0 &&
 - **消息体**：`ChatLunaChatModel.invoke()` 走 LangChain，必须传 `@langchain/core` 的
   `SystemMessage` / `HumanMessage` 实例（字面量对象会抛 `message.getType is not a function`）。
   实现从 `ctx.baseDir`（回退 cwd）用 `createRequire` 解析实例内的 `@langchain/core/messages`。
-- **凭据继承**：ChatLuna 通道只透传模型标识，**从不读取 `apiKey` / `baseURL`**；`dispatcher.model`
+- **凭据继承**：ChatLuna 通道只透传模型标识，**从不读取 `apiKey` / `baseURL`**；`dispatcher.chatlunaModel`
   留空时回退到 `chatluna.config.defaultModel`（平台当前默认模型），因此控制台里无需填写任何渠道参数。
+  端点模型名是另一个键 `dispatcher.customModel`，两条通道互不借用（否则 ChatLuna 的 `<platform>/<model>`
+  会被当成端点模型名发出去）。
 - **群聊作用域**：消息监听注册在 `ctx.intersect(...)` 子上下文上（`!isDirect && channels.includes(channelId)`），
   非白名单群与私聊在框架层被直接过滤，事件回调根本不会执行；`onIncomingMessage` 内保留白名单二次校验。
 - **静默红线**：`notifyOnSummarized: false` 时 `onNotify` 直接返回，全链路不发任何群消息。

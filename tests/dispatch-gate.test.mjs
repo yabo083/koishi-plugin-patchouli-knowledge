@@ -82,9 +82,10 @@ function makeConfig(wikiDir, channels, judge) {
       thetaMin: 20,
     },
     dispatcher: {
+      provider: 'custom',
       apiKey: 'mock-key',
       baseURL: 'https://mock.api/v1',
-      model: 'gpt-4o-mini',
+      customModel: 'gpt-4o-mini',
       enableAutoTuning: true,
     },
     storage: { wikiDir },

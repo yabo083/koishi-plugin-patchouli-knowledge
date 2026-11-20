@@ -143,9 +143,10 @@ function makePluginConfig(wikiDir, channels, judge) {
       baselineEwmaAlpha: 0.05,
     },
     dispatcher: {
+      provider: 'custom',
       apiKey: 'mock-key',
       baseURL: 'https://mock.api/v1',
-      model: 'gpt-4o-mini',
+      customModel: 'gpt-4o-mini',
       enableAutoTuning: true,
     },
     storage: { wikiDir },

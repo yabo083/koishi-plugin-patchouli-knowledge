@@ -95,8 +95,9 @@ test('DISPATCH-02: 调度器解析与 Mock 模型应答提炼', async () => {
 
   const dispatcher = new ModelDispatcher(
     {
+      provider: 'custom',
       apiKey: 'test-key',
-      model: 'gpt-4o-mini',
+      customModel: 'gpt-4o-mini',
     },
     { fetch: mockFetch }
   );
@@ -219,7 +220,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
 
   const jsonBodies = [];
   const jsonDispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'json_object' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', responseFormat: 'json_object' },
     { fetch: makeFetch(jsonBodies) },
   );
   assert.equal((await jsonDispatcher.dispatch(session)).success, true);
@@ -235,7 +236,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
 
   const structuredBodies = [];
   const structuredDispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'structured' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', responseFormat: 'structured' },
     { fetch: makeFetch(structuredBodies) },
   );
   assert.equal((await structuredDispatcher.dispatch(session)).success, true);
@@ -259,7 +260,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
 
   const textBodies = [];
   const textDispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'text' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', responseFormat: 'text' },
     { fetch: makeFetch(textBodies) },
   );
   assert.equal((await textDispatcher.dispatch(session)).success, true);
@@ -282,7 +283,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
     };
   };
   const downgradeDispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', responseFormat: 'json_object' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', responseFormat: 'json_object' },
     { fetch: downgradeFetch },
   );
   const result = await downgradeDispatcher.dispatch(session);
@@ -294,7 +295,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
   const chatUrls = [];
   const chatBodies = [];
   const chatDispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', protocol: 'chat-completions', responseFormat: 'json_object' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', protocol: 'chat-completions', responseFormat: 'json_object' },
     {
       fetch: async (url, init) => {
         chatUrls.push(url);
@@ -320,7 +321,7 @@ test('DISPATCH-04: standalone 响应协议 json_object / structured / text 与�
 
 test('PROTOCOL-01: 未知协议 id 回退 responses，不阻断调度', async () => {
   const dispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', protocol: 'future-rpc' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', protocol: 'future-rpc' },
     {
       fetch: async () => ({
         ok: true,
@@ -433,7 +434,7 @@ test('DISPATCH-05: 自评信号归一化、舍弃路径与运行时失败可区�
 
   const makeDispatcher = (payload) =>
     new ModelDispatcher(
-      { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+      { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini' },
       {
         fetch: async () => ({
           ok: true,
@@ -462,7 +463,7 @@ test('DISPATCH-05: 自评信号归一化、舍弃路径与运行时失败可区�
   assert.ok(empty.failureReason.includes('会话为空'));
 
   const failing = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini' },
     {
       fetch: async () => ({
         ok: false,
@@ -522,7 +523,7 @@ test('DISPATCH-06: Prompt 矩阵彻底移除参数反馈并声明自评契约', 
 
 test('PROTOCOL-05: 流式读取超时归类为可重试传输失败，而不是「响应不可解析」', async () => {
   const dispatcher = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini', maxRetries: 0 },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini', maxRetries: 0 },
     {
       timeoutMs: 1_000,
       fetch: async (_url, init) => {
@@ -581,7 +582,7 @@ test('DISPATCH-07: provider 二值归一化与通道语义（历史值兼容）'
 
   // custom 即使注入了 ChatLuna 也绝不走 ChatLuna
   const custom = new ModelDispatcher(
-    { provider: 'custom', apiKey: 'k', model: 'gpt-4o-mini' },
+    { provider: 'custom', apiKey: 'k', customModel: 'gpt-4o-mini' },
     { fetch: responsesFetch, chatluna: chatlunaOk },
   );
   assert.equal(custom.route, 'standalone');
@@ -591,11 +592,15 @@ test('DISPATCH-07: provider 二值归一化与通道语义（历史值兼容）'
   assert.equal(customProbe.protocol, 'responses');
   assert.equal(invoked, 0, 'custom 通道从不触碰 ChatLuna');
 
-  // 旧值 auto：优先 ChatLuna，异常时回退自定义端点（需显式模型）
+  // 旧值 auto：归一化为 chatluna；ChatLuna 异常时**不再**借模型名去直连端点（两套命名空间）
+  let endpointCalls = 0;
   const auto = new ModelDispatcher(
-    { provider: 'auto', apiKey: 'k', model: 'gpt-4o-mini' },
+    { provider: 'auto', chatlunaModel: 'xzz/gemini-3.8-flash', customModel: 'gpt-4o-mini' },
     {
-      fetch: responsesFetch,
+      fetch: async () => {
+        endpointCalls += 1;
+        return responsesFetch();
+      },
       chatluna: async () => {
         invoked += 1;
         throw new Error('chatluna down');
@@ -605,19 +610,60 @@ test('DISPATCH-07: provider 二值归一化与通道语义（历史值兼容）'
   );
   assert.equal(auto.route, 'chatluna');
   const autoProbe = await auto.probe();
-  assert.equal(autoProbe.ok, true, 'ChatLuna 异常后回退自定义端点');
-  assert.match(autoProbe.content ?? '', /通道语义/u);
-  assert.equal(autoProbe.protocol, 'responses');
+  assert.equal(autoProbe.ok, false, 'ChatLuna 异常必须原样暴露，不再跨命名空间回退端点');
+  assert.match(autoProbe.error ?? '', /chatluna down/u);
+  assert.equal(endpointCalls, 0, 'chatluna 通道不得向自定义端点发请求');
+  assert.equal(auto.model, 'xzz/gemini-3.8-flash');
+  assert.equal(auto.customModel, '', 'chatluna 通道不解析端点模型名');
   assert.equal(invoked, 1);
 
   // 旧值 standalone：只走自定义端点
   const standalone = new ModelDispatcher(
-    { provider: 'standalone', apiKey: 'k', model: 'gpt-4o-mini' },
+    { provider: 'standalone', apiKey: 'k', customModel: 'gpt-4o-mini' },
     { fetch: responsesFetch, chatluna: chatlunaOk },
   );
   assert.equal(standalone.route, 'standalone');
   assert.equal((await standalone.probe()).ok, true);
   assert.equal(invoked, 1, 'standalone 不触碰 ChatLuna');
+});
+
+test('DISPATCH-20: chatlunaModel / customModel 各自只喂自己的通道（拆键回归）', async () => {
+  const { resolveDispatcherModels } = await import('../lib/index.js');
+
+  assert.deepEqual(
+    resolveDispatcherModels({ provider: 'chatluna', chatlunaModel: 'newapi/xz/gemini-3.8-flash', customModel: 'gpt-5' }),
+    { chatlunaModel: 'newapi/xz/gemini-3.8-flash', customModel: '' },
+    'chatluna 通道不读取端点模型名',
+  );
+  assert.deepEqual(
+    resolveDispatcherModels({ provider: 'custom', chatlunaModel: 'newapi/xz/gemini-3.8-flash', customModel: 'gpt-5' }),
+    { chatlunaModel: '', customModel: 'gpt-5' },
+    'custom 通道不读取 ChatLuna 模型 id',
+  );
+  assert.deepEqual(
+    resolveDispatcherModels({ provider: 'custom', model: 'legacy-endpoint-model' }),
+    { chatlunaModel: '', customModel: 'legacy-endpoint-model' },
+    '旧单键只回填当前通道（custom）',
+  );
+  assert.deepEqual(
+    resolveDispatcherModels({ provider: 'chatluna', model: 'xzz/gemini-3.8-flash' }),
+    { chatlunaModel: 'xzz/gemini-3.8-flash', customModel: '' },
+    '旧单键只回填当前通道（chatluna）',
+  );
+
+  // 端点请求体里的 model 必须是端点模型名，而不是与之并存的 ChatLuna 模型 id。
+  const bodies = [];
+  const fetchImpl = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body ?? '{}')));
+    const payload = responsesPayload('{"title":"拆键"}', 3);
+    return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
+  };
+  const dispatcher = new ModelDispatcher(
+    { provider: 'custom', apiKey: 'k', chatlunaModel: 'xzz/gemini-3.8-flash', customModel: 'gpt-4o-mini' },
+    { fetch: fetchImpl },
+  );
+  await dispatcher.dispatch(PLAIN_SESSION);
+  assert.equal(bodies[0].model, 'gpt-4o-mini', '端点请求只能带端点模型名');
 });
 
 test('DISPATCH-08: 历史配置 + auto 协议探测（Gemini 端点自动用原生协议）', async () => {
@@ -710,7 +756,7 @@ test('DISPATCH-11: 契约未通过时以强化提示词重试一次，成功后�
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
 
-  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 1 }, { fetch: fetchImpl });
+  const dispatcher = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 1 }, { fetch: fetchImpl });
   const result = await dispatcher.dispatch(PLAIN_SESSION);
 
   assert.equal(result.success, true);
@@ -731,7 +777,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
 
-  const retrying = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 2 }, { fetch: fetchImpl });
+  const retrying = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 2 }, { fetch: fetchImpl });
   const exhausted = await retrying.dispatch(PLAIN_SESSION);
   assert.equal(exhausted.success, false);
   assert.equal(exhausted.contractRetries, 2);
@@ -739,7 +785,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
   assert.equal(calls.length, 3, '首次 + 2 次重试');
 
   calls.length = 0;
-  const once = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 0 }, { fetch: fetchImpl });
+  const once = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 0 }, { fetch: fetchImpl });
   const single = await once.dispatch(PLAIN_SESSION);
   assert.equal(single.success, false);
   assert.equal(single.contractRetries, undefined);
@@ -807,7 +853,7 @@ test('DISPATCH-13: 契约重试的 token 用量累加（成本口径不低估）
     const payload = responsesPayload(text, tokens);
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
-  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 1 }, { fetch: fetchImpl });
+  const dispatcher = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 1 }, { fetch: fetchImpl });
   const result = await dispatcher.dispatch(PLAIN_SESSION);
   assert.equal(result.success, true);
   assert.equal(result.contractRetries, 1);
@@ -834,7 +880,7 @@ test('DISPATCH-14: 回灌原文按 JSON 字面量转义，围栏闭合型注入�
           }), 20);
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
-  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 1 }, { fetch: fetchImpl });
+  const dispatcher = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 1 }, { fetch: fetchImpl });
   await dispatcher.dispatch(PLAIN_SESSION);
 
   // 取「重试轮那条 user 消息」的文本：解析请求体，找含注入载荷的那一段
@@ -882,7 +928,7 @@ test('DISPATCH-19: 400 的格式拒绝线索排在 300 字符之后也能触发�
     const payload = responsesPayload(good, 50);
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
-  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm' }, { fetch: fetchImpl });
+  const dispatcher = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm' }, { fetch: fetchImpl });
   const result = await dispatcher.dispatch(PLAIN_SESSION);
 
   assert.equal(round, 2, '格式拒绝必须降级为 text 重发一次');
@@ -900,7 +946,7 @@ test('DISPATCH-15: 格式降级后的散文不再被 Markdown 兜底写成词条
     const payload = responsesPayload('## 总结\n抱歉，我无法把这段讨论整理成知识词条。\n\n## 背景\n涉及技术选型。', 30);
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
-  const dispatcher = new ModelDispatcher({ apiKey: 'k', model: 'm', contractRetries: 0 }, { fetch: fetchImpl });
+  const dispatcher = new ModelDispatcher({ provider: 'custom', apiKey: 'k', customModel: 'm', contractRetries: 0 }, { fetch: fetchImpl });
   const result = await dispatcher.dispatch(PLAIN_SESSION);
 
   assert.equal(result.success, false, '只有摘要/背景的散文不得落库');
@@ -935,7 +981,7 @@ test('DISPATCH-16: 截断类失败只重试一次（同预算重发是纯烧钱�
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
   const dispatcher = new ModelDispatcher(
-    { apiKey: 'k', model: 'm', baseURL: 'https://h/v1beta', protocol: 'gemini', responseFormat: 'structured', contractRetries: 3 },
+    { provider: 'custom', apiKey: 'k', customModel: 'm', baseURL: 'https://h/v1beta', protocol: 'gemini', responseFormat: 'structured', contractRetries: 3 },
     { fetch: fetchImpl },
   );
   const result = await dispatcher.dispatch(PLAIN_SESSION);
@@ -966,7 +1012,7 @@ test('DISPATCH-17: 输出格式降级是粘性的（不再每轮先撞一次 400
     return { ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) };
   };
   const dispatcher = new ModelDispatcher(
-    { apiKey: 'k', model: 'm', responseFormat: 'structured' },
+    { provider: 'custom', apiKey: 'k', customModel: 'm', responseFormat: 'structured' },
     { fetch: fetchImpl },
   );
 

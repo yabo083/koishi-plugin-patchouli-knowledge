@@ -8,7 +8,7 @@ const dispatcherIntersect = () => Config.dict.dispatcher;
 const branches = () => dispatcherIntersect().list[1].list;
 
 /** custom 分支的全部端点键（历史 standalone / auto 分支与它同构）。 */
-const CUSTOM_KEYS = ['apiKey', 'baseURL', 'contractRetries', 'model', 'protocol', 'provider', 'responseFormat'];
+const CUSTOM_KEYS = ['apiKey', 'baseURL', 'contractRetries', 'customModel', 'protocol', 'provider', 'responseFormat'];
 
 test('CONFIG-01: dispatcher 条件表单——provider 只有 chatluna / custom 两个可见选项', () => {
   const schema = dispatcherIntersect();
@@ -35,7 +35,7 @@ test('CONFIG-01: dispatcher 条件表单——provider 只有 chatluna / custom 
 
   const resolved = Config({});
   assert.equal(resolved.dispatcher.provider, 'chatluna', '默认走 ChatLuna');
-  assert.equal(resolved.dispatcher.model, CHATLUNA_MODEL_INHERIT, '默认「无」= 继承平台默认模型');
+  assert.equal(resolved.dispatcher.chatlunaModel, CHATLUNA_MODEL_INHERIT, '默认「无」= 继承平台默认模型');
   assert.equal(resolved.dispatcher.temperature, 0.3);
   assert.equal(resolved.dispatcher.maxTokens, 6000);
   assert.equal(resolved.dispatcher.enableAutoTuning, true);
@@ -48,8 +48,12 @@ test('CONFIG-01: dispatcher 条件表单——provider 只有 chatluna / custom 
 test('CONFIG-02: ChatLuna 分支只有模型下拉，custom 分支才渲染端点字段', () => {
   const [chatluna, custom] = branches();
 
-  assert.deepEqual(Object.keys(chatluna.dict).sort(), ['model', 'provider'], 'ChatLuna 分支除判别名外只有模型一项');
-  const model = chatluna.dict.model;
+  assert.deepEqual(
+    Object.keys(chatluna.dict).sort(),
+    ['chatlunaModel', 'provider'],
+    'ChatLuna 分支除判别名外只有模型一项',
+  );
+  const model = chatluna.dict.chatlunaModel;
   assert.equal(model.meta.role, 'dynamic', '模型候选项由 ChatLuna 注册的 model 动态 Schema 提供');
   assert.equal(model.meta.extra.name, 'model', '与 ChatLuna 自身 defaultModel / livingmemory mainModel 同一个键');
   assert.equal(model.meta.default, CHATLUNA_MODEL_INHERIT);
@@ -61,10 +65,10 @@ test('CONFIG-02: ChatLuna 分支只有模型下拉，custom 分支才渲染端�
   );
   assert.equal(custom.dict.provider.meta.required, true, 'custom 分支必须用 required const 认领自己的值');
 
-  assert.deepEqual(Object.keys(custom.dict).sort(), CUSTOM_KEYS, 'custom 分支：baseURL + apiKey + model + 高级覆盖');
+  assert.deepEqual(Object.keys(custom.dict).sort(), CUSTOM_KEYS, 'custom 分支：baseURL + apiKey + customModel + 高级覆盖');
   assert.equal(custom.dict.apiKey.meta.role, 'secret', 'apiKey 仍是 secret 角色');
   assert.equal(custom.dict.baseURL.meta.default, 'https://api.openai.com/v1');
-  assert.equal(custom.dict.model.type, 'string', 'custom 的模型名是自由文本，不是 ChatLuna 下拉');
+  assert.equal(custom.dict.customModel.type, 'string', 'custom 的模型名是自由文本，不是 ChatLuna 下拉');
   assert.equal(custom.dict.protocol.meta.default, 'auto', '协议默认自动探测');
   assert.equal(custom.dict.protocol.meta.hidden, true, '协议 / 输出格式是高级覆盖，始终收起');
   assert.equal(custom.dict.responseFormat.meta.hidden, true);
@@ -80,19 +84,19 @@ test('CONFIG-02: ChatLuna 分支只有模型下拉，custom 分支才渲染端�
 
 test('CONFIG-03: custom 解析补齐端点默认值，端点字段写回后不被丢弃', () => {
   const resolved = Config({
-    dispatcher: { provider: 'custom', baseURL: 'https://newapi.example/v1', apiKey: 'sk-test', model: 'gpt-5' },
+    dispatcher: { provider: 'custom', baseURL: 'https://newapi.example/v1', apiKey: 'sk-test', customModel: 'gpt-5' },
   });
 
   assert.equal(resolved.dispatcher.provider, 'custom');
   assert.equal(resolved.dispatcher.baseURL, 'https://newapi.example/v1');
   assert.equal(resolved.dispatcher.apiKey, 'sk-test');
-  assert.equal(resolved.dispatcher.model, 'gpt-5');
+  assert.equal(resolved.dispatcher.customModel, 'gpt-5');
   assert.equal(resolved.dispatcher.protocol, 'auto');
   assert.equal(resolved.dispatcher.responseFormat, 'json_object');
   assert.equal(resolved.dispatcher.maxTokens, 6000);
 });
 
-test('CONFIG-04: 历史 provider（standalone / auto）通过校验并原样保留，端点字段不丢', () => {
+test('CONFIG-04: 历史 provider（standalone / auto）与旧单键 model 通过校验并原样保留', () => {
   for (const legacy of ['standalone', 'auto']) {
     const resolved = Config({
       dispatcher: { provider: legacy, baseURL: 'https://legacy.example/v1', apiKey: 'sk-legacy', model: 'legacy-model' },
@@ -100,8 +104,36 @@ test('CONFIG-04: 历史 provider（standalone / auto）通过校验并原样保�
     assert.equal(resolved.dispatcher.provider, legacy, `${legacy} 必须在解析后保留，由运行时归一化`);
     assert.equal(resolved.dispatcher.baseURL, 'https://legacy.example/v1');
     assert.equal(resolved.dispatcher.apiKey, 'sk-legacy');
-    assert.equal(resolved.dispatcher.model, 'legacy-model');
+    assert.equal(resolved.dispatcher.model, 'legacy-model', '旧单键必须过校验：否则旧配置一加载就丢模型名');
+    assert.equal(resolved.dispatcher.customModel, '', '旧配置不产出新键值，由 resolveDispatcherModels 按当前通道回填旧 model');
   }
+  assert.equal(dispatcherIntersect().list[0].dict.model.meta.hidden, true, '旧单键不得出现在控制台表单里');
+});
+
+test('CONFIG-08: 两条分支不共用可见字段（切 provider 不再互相覆盖）', () => {
+  const [chatluna, custom] = branches();
+  const visible = (branch) =>
+    Object.keys(branch.dict).filter((key) => key !== 'provider' && !branch.dict[key].meta.hidden);
+
+  assert.deepEqual(visible(chatluna), ['chatlunaModel']);
+  assert.deepEqual(visible(custom), ['baseURL', 'apiKey', 'customModel']);
+  assert.deepEqual(
+    visible(chatluna).filter((key) => visible(custom).includes(key)),
+    [],
+    '同名可见键 = 控制台同一配置路径，切模式即串值（0.8.43 的 model 就踩在这里）',
+  );
+});
+
+test('CONFIG-09: ChatLuna 模型与端点模型在解析后互相不可见', () => {
+  const chatluna = Config({ dispatcher: { provider: 'chatluna', chatlunaModel: 'newapi/xz/gemini-3.8-flash' } });
+  assert.equal(chatluna.dispatcher.chatlunaModel, 'newapi/xz/gemini-3.8-flash');
+  assert.equal(chatluna.dispatcher.customModel, undefined, 'chatluna 分支不产出端点模型名');
+
+  const custom = Config({
+    dispatcher: { provider: 'custom', baseURL: 'https://x.example/v1', apiKey: 'k', customModel: 'gpt-5' },
+  });
+  assert.equal(custom.dispatcher.customModel, 'gpt-5');
+  assert.equal(custom.dispatcher.chatlunaModel, undefined, 'custom 分支不产出 ChatLuna 模型 id');
 });
 
 test('CONFIG-05: 序列化契约保留动态模型 / 密钥角色与输出格式枚举，无提示词残留', () => {
@@ -140,7 +172,7 @@ test('CONFIG-06: 词条与主题共用一个相册列表，cron 与动态相册�
 });
 
 test('CONFIG-07: provider 写回幂等——custom 反复解析不被覆盖回 chatluna', () => {
-  const first = Config({ dispatcher: { provider: 'custom', apiKey: 'sk-test', baseURL: 'https://x.example/v1', model: 'm' } });
+  const first = Config({ dispatcher: { provider: 'custom', apiKey: 'sk-test', baseURL: 'https://x.example/v1', customModel: 'm' } });
   assert.equal(first.dispatcher.provider, 'custom', '用户选择的 provider 必须在解析后保留');
 
   const second = Config(first);

@@ -76,7 +76,7 @@ import {
   type TuningSignal,
   type TuningTarget,
 } from '../trigger/tuning';
-import { ModelDispatcher, normalizeDispatcherProvider } from '../dispatcher/dispatcher';
+import { ModelDispatcher, normalizeDispatcherProvider, resolveDispatcherModels } from '../dispatcher/dispatcher';
 import { WikiEngine } from '../wiki/engine';
 import { LocalStore } from '../wiki/storage';
 import type { WikiEntryRecord } from '../wiki/storage';
@@ -383,11 +383,12 @@ export const CHATLUNA_MODEL_INHERIT = '无';
 /**
  * 大模型调度器配置（条件表单）。
  *
- * provider 二值：
- * - `chatluna`：继承 ChatLuna 平台的凭据与适配器，下面**只有一个模型下拉框**——候选项由
- *   ChatLuna 注册的 `model` 动态 Schema 提供（与 livingmemory 的 `mainModel` 同源）；
+ * provider 二值，两个分支各有**自己的**模型键（早期版本共用一个 `model`，控制台切 provider
+ * 时两个字段会互相覆盖，把 ChatLuna 的 `<platform>/<model>` 当成端点模型名发出去）：
+ * - `chatluna`：继承 ChatLuna 平台的凭据与适配器，下面**只有一个模型下拉框** `chatlunaModel`——
+ *   候选项由 ChatLuna 注册的 `model` 动态 Schema 提供（与 livingmemory 的 `mainModel` 同源）；
  *   选「无」= 继承平台默认模型。
- * - `custom`：自定义端点，填 baseURL + API Key + 模型；协议自动探测
+ * - `custom`：自定义端点，填 baseURL + API Key + `customModel`；协议自动探测
  *   （Responses → Gemini 原生 → Chat Completions），无需手选。
  *
  * 结构是 schemastery 的条件渲染写法：`intersect([判别字段, union([各分支])])`，
@@ -399,6 +400,8 @@ export const CHATLUNA_MODEL_INHERIT = '无';
  *
  * 历史值 `auto` / `standalone` 不再出现在下拉里；运行时仍把它们归一化为
  * `chatluna` / `custom`（`normalizeDispatcherProvider`）。旧配置打开表单重选一次即被改写。
+ * 旧单键 `model` 仍被声明为隐藏项（否则旧配置过不了 Schema 校验），由
+ * `resolveDispatcherModels` 只回填当前通道，绝不跨通道复制。
  * 系统提示词固定使用内置最高品质的帕秋莉提示词，需要改动就去悬浮窗设置页
  * （`POST <base>/api/prompt`），控制台配置表单不提供任何提示词项。
  */
@@ -414,7 +417,7 @@ const dispatcherCustomFields = () => ({
     .default('https://api.openai.com/v1')
     .description('端点根地址（OpenAI 兼容 /v1 或 Gemini 原生 /v1beta）；协议自动探测：Responses → Gemini → Chat Completions'),
   apiKey: Schema.string().role('secret').default('').description('API Key（绝不写入日志或词条）'),
-  model: Schema.string().default('').description('端点侧的模型名（如 gpt-5 / gemini-2.5-pro / deepseek-chat）'),
+  customModel: Schema.string().default('').description('端点侧的模型名（如 gpt-5 / gemini-2.5-pro / deepseek-chat）'),
   protocol: Schema.union(['auto', 'responses', 'gemini', 'chat-completions'] as const)
     .default('auto')
     .hidden()
@@ -444,6 +447,10 @@ const dispatcherSchema = Schema.intersect([
     ])
       .default('chatluna')
       .description('chatluna = 继承平台模型与凭据；custom = 自定义端点'),
+    // 0.8.43 及以前的单键：同一份值既当 ChatLuna 模型 id 又当端点模型名，控制台切 provider
+    // 即互相覆盖。保留声明只为让旧配置过 Schema 校验（不渲染、不可编辑），
+    // 运行时由 `resolveDispatcherModels` 只回填**当前**通道。
+    model: Schema.string().default('').hidden().description('历史单键（已废弃，仅用于兼容旧配置）'),
   })
     // 分区标题挂在这个元素上：intersect 的 meta 会被复制到每个元素（3 个元素 = 3 个重复标题），
     // 所以标题只能放在单个元素上。
@@ -454,7 +461,7 @@ const dispatcherSchema = Schema.intersect([
     // 省略 required 后 const 仍会拒绝不匹配的值（如 `custom`），只是容忍「键不存在」。
     Schema.object({
       provider: Schema.const('chatluna'),
-      model: Schema.dynamic('model')
+      chatlunaModel: Schema.dynamic('model')
         .default(CHATLUNA_MODEL_INHERIT)
         .description('ChatLuna 模型（候选项来自已加载的平台模型；选「无」继承平台默认模型）'),
     }),
@@ -475,7 +482,8 @@ const dispatcherSchema = Schema.intersect([
   Schema.object(dispatcherCommonFields()),
 ]).default({
   provider: 'chatluna',
-  model: CHATLUNA_MODEL_INHERIT,
+  chatlunaModel: CHATLUNA_MODEL_INHERIT,
+  model: '',
   temperature: 0.3,
   maxTokens: 6000,
   enableAutoTuning: true,
@@ -1547,12 +1555,13 @@ export function apply(ctx: Context, config: PluginOptions): void {
   });
 
   // 端点字段只在 custom 生效；ChatLuna 通道由 ChatLuna 自己的适配器负责。
+  const models = resolveDispatcherModels(config.dispatcher);
   const protocolId = config.dispatcher.protocol ?? 'auto';
   const formatId = config.dispatcher.responseFormat ?? 'json_object';
   if (provider === 'custom') {
     logger.info(
       `[Patchouli] 自定义端点已启用：协议=${protocolId === 'auto' ? '自动探测（Responses → Gemini → Chat Completions）' : protocolId}` +
-        `，输出格式=${formatId}，baseURL=${config.dispatcher.baseURL ?? '默认'}，model=${config.dispatcher.model?.trim() || '未填写'}`,
+        `，输出格式=${formatId}，baseURL=${config.dispatcher.baseURL ?? '默认'}，model=${models.customModel || '未填写'}`,
     );
   }
   ctx.on('ready', () => {
@@ -1560,7 +1569,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
     if (chatlunaHost) {
       logger.info(
         `[Patchouli] ChatLuna 通道已就绪：端点协议由 ChatLuna 适配器决定` +
-          `（当前模型: ${config.dispatcher.model?.trim() && config.dispatcher.model !== CHATLUNA_MODEL_INHERIT ? config.dispatcher.model : '继承平台默认'}）`,
+          `（当前模型: ${models.chatlunaModel && models.chatlunaModel !== CHATLUNA_MODEL_INHERIT ? models.chatlunaModel : '继承平台默认'}）`,
       );
     } else {
       logger.warn(
@@ -1575,13 +1584,13 @@ export function apply(ctx: Context, config: PluginOptions): void {
     if (!host) {
       throw new Error('ChatLuna 服务尚未就绪');
     }
-    const rawModel = (model || config.dispatcher.model || '').trim();
+    const rawModel = (model || models.chatlunaModel || '').trim();
     const configuredModel = rawModel === CHATLUNA_MODEL_INHERIT ? '' : rawModel;
     const targetModel = resolveChatLunaModel(host, configuredModel);
     const inherited = configuredModel.length === 0;
     if (!targetModel) {
       throw new Error(
-        'ChatLuna 未声明默认模型：请在 ChatLuna 面板选择默认模型，或在本插件 dispatcher.model 显式填写（ChatLuna 模式下无需 apiKey / baseURL）'
+        'ChatLuna 未声明默认模型：请在 ChatLuna 面板选择默认模型，或在本插件 dispatcher.chatlunaModel 显式填写（ChatLuna 模式下无需 apiKey / baseURL）'
       );
     }
     const separatorIndex = targetModel.indexOf('/');
