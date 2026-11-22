@@ -18,14 +18,15 @@
 
 import { randomUUID } from 'node:crypto';
 
-import type {
-  CadenceMetrics,
-  CadencePhase,
-  ChatMessage,
-  DiscussionSession,
-  PotentialMetrics,
-  TriggerMode,
-  TriggerOptions,
+import {
+  MAX_INBOUND_CONTENT_CHARS,
+  type CadenceMetrics,
+  type CadencePhase,
+  type ChatMessage,
+  type DiscussionSession,
+  type PotentialMetrics,
+  type TriggerMode,
+  type TriggerOptions,
 } from '../types';
 import {
   BASELINE_DECAY_HALF_LIFE_MS,
@@ -35,6 +36,7 @@ import {
   MIN_BASELINE_FLOOR,
 } from './baseline';
 import {
+  clampCodePoints,
   codePointLength,
   evaluateWindowEntries,
   MIN_ENTROPY_RATIO,
@@ -49,6 +51,9 @@ import {
   PotentialTracker,
 } from './potential';
 import type { PotentialSnapshot } from './potential';
+
+/** 允许的最大「未来时间偏差」：超过即视为时钟漂移/伪造，钳到当前墙钟。 */
+export const MAX_FUTURE_SKEW_MS = 60_000;
 
 /**
  * 物理层工具与判据常数统一从 detector 再导出，
@@ -802,11 +807,17 @@ export class BurstQuiescenceDetector {
    * 幂等性：窗口内重复的 `message.id` 会被忽略（仅重算度量，不重复计数）。
    * 时序：若本条消息的时间戳已越过上一轮的平息截止点，会**先**结算上一轮再处理本条。
    */
-  onMessage(message: ChatMessage): CadenceMetrics {
-    const channelId = message.channelId;
+  onMessage(input: ChatMessage): CadenceMetrics {
+    const channelId = input.channelId;
     if (typeof channelId !== 'string' || channelId.length === 0) {
       throw new TypeError('[patchouli/trigger] ChatMessage.channelId 不能为空');
     }
+    // 容器守卫：window / buffer / recentMessages 都直接持有消息正文，字节上界必须由
+    // 容器自己保证，不能假设调用方已经裁剪（恢复路径与三方调用同样走这里）。
+    const message: ChatMessage =
+      input.content.length <= MAX_INBOUND_CONTENT_CHARS
+        ? input
+        : { ...input, content: clampCodePoints(input.content, MAX_INBOUND_CONTENT_CHARS) };
 
     const state = this.ensureState(channelId);
     const at = this.normalizeMessageTime(state, message.timestamp);
@@ -1645,7 +1656,10 @@ export class BurstQuiescenceDetector {
   /** 归一化消息时间：非法值回退到墙钟，乱序消息夹紧到逻辑当前时间（时间不倒流）。 */
   private normalizeMessageTime(state: GroupCadenceState, raw: number): number {
     const wall = this.clock();
-    const candidate = Number.isFinite(raw) && raw > 0 ? raw : wall;
+    // 时钟偏移 / 伪造时间戳不得把逻辑时钟推到未来：窗口与结算都以逻辑时间为界，
+    // 一条 +365d 的消息会让 pruneWindow 的边界永远停在未来，窗口与缓冲从此不再收缩。
+    const candidate =
+      Number.isFinite(raw) && raw > 0 ? Math.min(raw, wall + MAX_FUTURE_SKEW_MS) : wall;
     if (state.totalMessages === 0) {
       return candidate;
     }

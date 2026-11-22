@@ -422,7 +422,9 @@ function trimEntriesToBudget(
   budget: number,
 ): { kept: TranscriptEntry[]; omitted: number } {
   const total = entries.reduce((sum, entry) => sum + entry.text.length + 1, 0);
-  if (total <= budget || entries.length <= 4) return { kept: entries.slice(), omitted: 0 };
+  // 预算对**任何条数**生效：此前 `entries.length <= 4` 直接绕过预算，
+  // 4 条长文（实测 100 字符预算 → 4302 字符产出）就等于没有上限。
+  if (total <= budget) return { kept: entries.slice(), omitted: 0 };
 
   const headCount = Math.min(4, entries.length);
   const head = entries.slice(0, headCount);
@@ -460,7 +462,8 @@ export function formatSessionTranscript(
   const selected = selectTranscriptMessages(cleaned, { ...options, noiseFilter: false });
   const filteredCount = rawMessages.length - cleaned.length;
   const entries = buildTranscriptEntries(selected, options.maxCharsPerMessage ?? DEFAULT_PROMPT_LIMITS.maxCharsPerMessage);
-  const budget = Math.max(600, Math.floor(options.maxTotalChars ?? DEFAULT_PROMPT_LIMITS.maxTotalChars));
+  // 不再静默抬到 600：调用方给的预算就是预算（0/负数按 1 处理，避免空转写）。
+  const budget = Math.max(1, Math.floor(options.maxTotalChars ?? DEFAULT_PROMPT_LIMITS.maxTotalChars));
   const { kept, omitted } = trimEntriesToBudget(entries, budget);
 
   const startTime = typeof session.startTime === 'number' ? session.startTime : 0;

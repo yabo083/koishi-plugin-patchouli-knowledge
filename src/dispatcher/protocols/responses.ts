@@ -238,7 +238,9 @@ async function read(response: Response): Promise<ProtocolCompletion> {
 }
 
 function isFormatRejection(detail: string): boolean {
-  return /(text\.format|response_format|json_schema|json mode|structured|unsupported.{0,20}format|format.{0,20}(unsupported|not supported))/iu.test(
+  // 只认「格式参数本身被拒」：裸 `structured` / `json mode` 会命中内容类 400
+  // （如 `structured content required`），把普通失败误降级成 text 并永久粘住。
+  return /(text\.format|response_format|json_schema|response_schema|unsupported.{0,20}format|format.{0,20}(unsupported|not supported))/iu.test(
     detail,
   );
 }

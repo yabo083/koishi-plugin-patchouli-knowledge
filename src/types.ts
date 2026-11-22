@@ -163,6 +163,15 @@ export const RICH_RESOLVE_TIMEOUT_MS = 8000;
 export const RICH_RESOLVE_MAX_ACTIONS = 60;
 /** 同源媒体代理登记表的容量上限（超出按插入顺序淘汰最旧条目）。 */
 export const RICH_MEDIA_REGISTRY_CAPACITY = 256;
+
+/**
+ * 入站单条消息的字符上限（码点）。
+ *
+ * 这是**物理上界**而不是格式约束：窗口 / 缓冲 / 回溯环 / 词频表都按消息正文建结构，
+ * 没有这条上限时一条 10MB 脏消息即可同步阻塞事件循环数秒并使常驻堆增长数百 MB
+ * （实测 9.73MB → 3.87s、+222MB）。4000 码点覆盖正常长文（QQ 单条上限约 4500）。
+ */
+export const MAX_INBOUND_CONTENT_CHARS = 4_000;
 /** 同源媒体代理的路径段：`<basePath>/api/media/<opaqueId>`。 */
 export const MEDIA_PROXY_SEGMENT = 'api/media';
 /** 同源媒体代理向媒体源发起请求的连接/首包超时（毫秒）。 */
@@ -417,6 +426,11 @@ export interface ModelProbeResult {
    * 自动探测成功后即为固定下来的协议。
    */
   protocol?: ProtocolId;
+  /**
+   * 当前**生效**的输出格式（`structured` 被端点拒绝后降级为 `text`，此后 schema 约束失效）。
+   * 自检必须报出它：只看 `ok` 会把「约束已失效」误读成「一切正常」。
+   */
+  responseFormat?: 'json_object' | 'structured' | 'text';
   /** 显式配置的模型标识；留空表示继承 ChatLuna 平台默认模型 */
   model: string;
   latencyMs: number;

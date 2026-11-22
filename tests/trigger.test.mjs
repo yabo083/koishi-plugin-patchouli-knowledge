@@ -542,3 +542,56 @@ test('SLICE-01: 缓冲区达到 120 条触发软切片且相位不变', () => {
   assert.ok(state.buffer.length < BUFFER_SOFT_SLICE_MESSAGES, '切片后缓冲必须清空并重新累积');
   detector.dispose();
 });
+
+test('BOUND-01: 超长消息在进入常驻容器前被裁到入口上限（且不阻塞事件循环）', () => {
+  const detector = new BurstQuiescenceDetector({
+    options: { triggerMode: 'shadow', windowSizeSeconds: 60, minDiscussionMessages: 12, maxBufferMessages: 500 },
+    onQuiescence: async () => {},
+    onDiscard: async () => {},
+  });
+  const started = Date.now();
+  detector.onMessage(makeMessage({ id: 'big', content: 'x'.repeat(5_000_000) }));
+  const elapsed = Date.now() - started;
+
+  assert.ok(elapsed < 500, `5MB 单条不得同步阻塞（实测 ${elapsed}ms）`);
+  const recent = detector.recentMessages.get('group-trigger') ?? [];
+  assert.ok(recent.length > 0, 'shadow 模式必须写入回溯环');
+  for (const entry of recent) {
+    assert.ok(
+      entry.message.content.length <= 4000,
+      `回溯环里不得出现未裁剪正文（${entry.message.content.length} 字符）`,
+    );
+  }
+  for (const entry of detector.states.get('group-trigger')?.window ?? []) {
+    assert.ok(entry.message.content.length <= 4000, '窗口里不得出现未裁剪正文');
+  }
+  detector.dispose();
+});
+
+test('BOUND-02: 未来时间戳不得把逻辑窗口撑到永不收缩', () => {
+  let clock = Date.now();
+  const detector = new BurstQuiescenceDetector({
+    // 注入单调时钟：真实场景里墙钟与消息同步前进，用固定 wall 造不出正确的时间轴。
+    now: () => clock,
+    options: { windowSizeSeconds: 60, minDiscussionMessages: 12, maxBufferMessages: 500 },
+    onQuiescence: async () => {},
+    onDiscard: async () => {},
+  });
+  // 伪造一条 365 天后的消息：必须被钳到「当前 + 允许偏差」
+  detector.onMessage(makeMessage({ id: 'future', timestamp: clock + 365 * 24 * 3600 * 1000, content: '伪造未来' }));
+  const afterFuture = detector.states.get('group-trigger');
+  assert.ok(
+    afterFuture.lastMessageTime - clock <= 61_000,
+    `未来戳必须被钳制（偏移 ${afterFuture.lastMessageTime - clock}ms）`,
+  );
+
+  for (let index = 0; index < 300; index += 1) {
+    clock += 1000;
+    detector.onMessage(
+      makeMessage({ id: `real-${index}`, timestamp: clock, content: `正常消息 ${index} 讨论缓存淘汰` }),
+    );
+  }
+  const window = detector.states.get('group-trigger')?.window ?? [];
+  assert.ok(window.length <= 62, `窗口必须随墙钟收缩，实际保留 ${window.length} 条`);
+  detector.dispose();
+});

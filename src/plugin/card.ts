@@ -15,6 +15,8 @@ import { escapeHtml, type PublicDebatePoint, type PublicWikiView } from '../wiki
 import { createMasker, maskPublicView, type Masker } from '../wiki/mask';
 import { MASCOT_BUST, MASCOT_READING } from './mascot-assets';
 
+/** 单次出图的墙钟上限（setContent / evaluate / screenshot 各自生效）。 */
+const RENDER_TIMEOUT_MS = 15_000;
 const DEFAULT_CARD_WIDTH = 720;
 const MIN_CARD_WIDTH = 320;
 const MAX_CARD_WIDTH = 1600;
@@ -79,7 +81,7 @@ interface ScreenshotOptions {
 /** 页面句柄的公共子集（puppeteer `Page` 结构兼容）。 */
 interface PageHandle {
   setViewport?: (options: { width: number; height?: number; deviceScaleFactor?: number }) => unknown;
-  setContent?: (html: string, options?: { waitUntil?: string }) => unknown;
+  setContent?: (html: string, options?: { waitUntil?: string; timeout?: number }) => unknown;
   evaluate?: (fnOrExpr: (() => unknown) | string) => unknown;
   screenshot?: (options: ScreenshotOptions) => unknown;
   close?: () => unknown;
@@ -110,7 +112,7 @@ function getPuppeteer(ctx: unknown): PuppeteerHandle | undefined {
 
 /** 已确认具备截图能力的页面句柄。 */
 type ReadyPage = PageHandle & {
-  setContent: (html: string, options?: { waitUntil?: string }) => unknown;
+  setContent: (html: string, options?: { waitUntil?: string; timeout?: number }) => unknown;
   screenshot: (options: ScreenshotOptions) => unknown;
 };
 
@@ -213,7 +215,12 @@ export async function renderWeeklyAlbumSummaryPng(
     await page.setContent(renderWeeklyAlbumSummaryHtml(views, { width, weekLabel: options.weekLabel }), { waitUntil: 'load' });
     const measured = await measureHeight(page);
     const height = Math.min(maxHeight, Math.max(1, Math.round(measured ?? 900)));
-    const shot = await page.screenshot({ type: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height } } as ScreenshotOptions);
+    const shot = await page.screenshot({
+      type: 'png',
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width, height },
+      timeout: RENDER_TIMEOUT_MS,
+    } as ScreenshotOptions);
     return toBuffer(shot) ?? null;
   } catch {
     return null;
@@ -787,7 +794,8 @@ async function captureLongImage(
 
     // puppeteer-core 要求 height 必填；长图先给一个中性视口，整页截图不受它限制。
     await page.setViewport?.({ width, height: 900, deviceScaleFactor: 2 });
-    await page.setContent(html, { waitUntil: 'load' });
+    // 墙钟上限：页面挂住时不能让一个 puppeteer page 永久驻留（并拖住整个出图队列）。
+    await page.setContent(html, { waitUntil: 'load', timeout: RENDER_TIMEOUT_MS });
     // 有底图时跑页内取色；失败静默退回默认冷蓝。
     if (backdrop !== '' && page.evaluate !== undefined) {
       try {
@@ -801,7 +809,12 @@ async function captureLongImage(
     if (measured <= maxHeight) {
       try {
         const whole = toBuffer(
-          await page.screenshot({ ...encode(), fullPage: true, captureBeyondViewport: true } as ScreenshotOptions),
+          await page.screenshot({
+            ...encode(),
+            fullPage: true,
+            captureBeyondViewport: true,
+            timeout: RENDER_TIMEOUT_MS,
+          } as ScreenshotOptions),
         );
         if (whole !== undefined) return whole;
       } catch {
@@ -815,6 +828,7 @@ async function captureLongImage(
       ...encode(),
       captureBeyondViewport: true,
       clip: { x: 0, y: 0, width, height },
+      timeout: RENDER_TIMEOUT_MS,
     } as ScreenshotOptions);
     return toBuffer(shot) ?? null;
   } catch {

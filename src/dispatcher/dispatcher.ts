@@ -1501,11 +1501,12 @@ export class ModelDispatcher {
       { role: 'user', content: 'ping' },
     ];
     try {
-      const completion = await this.complete(messages, signal, 'text');
+      const completion = await this.complete(messages, signal, this.activeFormat);
       return {
         ok: true,
         route: this.route,
         protocol: this.protocolId,
+        responseFormat: this.activeFormat,
         model: modelName,
         latencyMs: Date.now() - startedAt,
         content: truncateText(completion.text.trim(), 200),
@@ -1515,6 +1516,7 @@ export class ModelDispatcher {
         ok: false,
         route: this.route,
         protocol: this.protocolId,
+        responseFormat: this.activeFormat,
         model: modelName,
         latencyMs: Date.now() - startedAt,
         error: this.redact(describeError(error)),
@@ -1556,25 +1558,32 @@ export class ModelDispatcher {
   ): Promise<CompletionResponse> {
     let attempt = 0;
     let format: ResponseFormatMode = formatOverride ?? this.activeFormat;
+    // 协议是**本次请求**的局部量：并发两轮各自探测，不得互相改写对方的状态
+    // （实例字段只记录「最近一次生效」，供 UI/日志展示）。
+    let protocol = this.activeProtocol;
 
     for (;;) {
       if (signal?.aborted) throw new RequestAbortedError();
       try {
-        const completion = await this.postCompletion(messages, format, signal);
+        const completion = await this.postCompletion(protocol, messages, format, signal);
         if (completion.cachedTokens !== undefined && completion.cachedTokens > 0) {
-          this.logger?.info?.(
-            `[patchouli] ${this.activeProtocol.label} 缓存命中 ${completion.cachedTokens} tokens`,
-          );
+          this.logger?.info?.(`[patchouli] ${protocol.label} 缓存命中 ${completion.cachedTokens} tokens`);
         }
         return completion;
       } catch (error) {
         if (error instanceof ProtocolParseError) throw new ModelResponseError(error.message);
         if (signal?.aborted) throw new RequestAbortedError();
         if (error instanceof ProtocolUnsupportedError) {
-          // postCompletion 只在探测链还有候选时抛这个错误；守卫仅防止链被改坏后原地打转。
-          if (!this.advanceProtocol(error.status)) {
+          // 只为**这一轮**顺延探测链；链尾直接判失败，绝不原地打转。
+          const next = this.nextProtocolAfter(protocol);
+          if (next === undefined) {
             throw new ModelResponseError(`端点不支持该协议路由（HTTP ${error.status}）`);
           }
+          this.logger?.warn?.(
+            `[patchouli] 端点不支持 ${protocol.label}（HTTP ${error.status}），本次请求切换为 ${next.label}`,
+          );
+          protocol = next;
+          this.activeProtocol = next;
           attempt = 0;
           continue;
         }
@@ -1582,7 +1591,7 @@ export class ModelDispatcher {
           // info 级而非 debug：这条降级意味着「schema 约束已失效」，必须能在日志里看见；
           // 同时粘到实例上，之后不再每轮先撞一次 400。
           this.logger?.warn?.(
-            `[patchouli] ${this.activeProtocol.label} 拒绝了 ${format} 输出，已降级为纯文本并保持该设置`,
+            `[patchouli] ${protocol.label} 拒绝了 ${format} 输出，已降级为纯文本并保持该设置`,
           );
           format = 'text';
           this.activeFormat = 'text';
@@ -1598,37 +1607,22 @@ export class ModelDispatcher {
     }
   }
 
-  /**
-   * 顺延自动探测链到下一个候选协议。
-   * @returns 是否发生了切换（`false` 表示已到链尾，当前协议确实不可用）
-   */
-  private advanceProtocol(status: number): boolean {
-    const next = this.nextProtocol();
-    if (next === undefined) return false;
-    // 只记录协议切换与状态码：不落消息正文，也不落密钥。
-    this.logger?.warn?.(
-      `[patchouli] 端点不支持 ${this.activeProtocol.label}（HTTP ${status}），切换为 ${next.label}`,
-    );
-    this.activeProtocol = next;
-    return true;
-  }
-
-  /** 探测链上当前协议之后的下一个候选；显式协议与链尾均为 `undefined`。 */
-  private nextProtocol(): ModelProtocol | undefined {
-    const index = this.protocolChain.indexOf(this.activeProtocol);
+  /** 探测链上 `protocol` 之后的下一个候选；显式协议与链尾均为 `undefined`。 */
+  private nextProtocolAfter(protocol: ModelProtocol): ModelProtocol | undefined {
+    const index = this.protocolChain.indexOf(protocol);
     return index < 0 ? undefined : this.protocolChain[index + 1];
   }
-
   /** 4xx 是否意味着「这个端点没有这条协议」（而非凭据 / 格式 / 限流问题）。 */
-  private isEndpointRejection(status: number, detail: string): boolean {
+  private isEndpointRejection(protocol: ModelProtocol, status: number, detail: string): boolean {
     if (status === 404 || status === 405) return true;
     if (status !== 400) return false;
-    if (this.activeProtocol.isFormatRejection(detail)) return false;
+    if (protocol.isFormatRejection(detail)) return false;
     if (CREDENTIAL_REJECTION_PATTERN.test(detail)) return false;
     return UNSUPPORTED_ENDPOINT_PATTERN.test(detail);
   }
 
   private async postCompletion(
+    protocol: ModelProtocol,
     messages: readonly PromptMessage[],
     format: ResponseFormatMode,
     external?: AbortSignal,
@@ -1643,7 +1637,7 @@ export class ModelDispatcher {
     external?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      const request = this.activeProtocol.build({
+      const request = protocol.build({
         baseURL: normalizeBaseURL(this.config.baseURL),
         apiKey: this.apiKey,
         model: this.customModel,
@@ -1662,12 +1656,12 @@ export class ModelDispatcher {
 
       if (!response.ok) {
         const detail = await readErrorBody(response);
-        if (response.status === 400 && format !== 'text' && this.activeProtocol.isFormatRejection(detail)) {
+        if (response.status === 400 && format !== 'text' && protocol.isFormatRejection(detail)) {
           throw new JsonModeUnsupportedError();
         }
         // 只有在探测链还有候选时才把「端点不认识这条路由」当成协议不匹配；
         // 显式协议 / 链尾仍按原来的 HTTP 失败语义返回，文案与旧行为一致。
-        if (this.nextProtocol() !== undefined && this.isEndpointRejection(response.status, detail)) {
+        if (this.nextProtocolAfter(protocol) !== undefined && this.isEndpointRejection(protocol, response.status, detail)) {
           throw new ProtocolUnsupportedError(response.status);
         }
         const brief = truncateText(detail, 300);
@@ -1676,7 +1670,7 @@ export class ModelDispatcher {
         throw new ModelResponseError(message);
       }
 
-      return await this.activeProtocol.read(response);
+      return await protocol.read(response);
     } catch (error) {
       if (
         error instanceof ModelResponseError ||

@@ -4682,17 +4682,30 @@ function bindMenuGlobals() {
 }
 
 function loadEntries() {
+  // 请求代号：切群 / 连续输入关键词时，先发后到的响应不得覆盖后发的。
+  const token = (state.entriesRequest = (state.entriesRequest || 0) + 1);
   return requestJson(entriesUrl())
     .then((data) => {
+      if (token !== state.entriesRequest) return;
       applyEntries(data);
       state.entriesLoaded = true;
       state.entriesError = '';
+      state.entriesFetchedAt = Date.now();
     })
     .catch((err) => {
-      state.entries = [];
+      if (token !== state.entriesRequest) return;
+      // 失败保留「最后已知良好」的列表：把未知物化成空列表会让用户以为词条被删了。
       state.entriesError = err && err.message ? err.message : '网络错误';
       toast(`词条索引读取失败：${state.entriesError}`);
     });
+}
+
+/* 列表轮询：后台沉淀 / 另一管理员改名删除后，本页最多 60s 内看见（无需手动刷新）。 */
+const ENTRIES_POLL_MS = 60_000;
+function pollEntriesIfStale() {
+  if (!state.visible || state.stage !== 'entries') return;
+  if (Date.now() - (state.entriesFetchedAt || 0) < ENTRIES_POLL_MS) return;
+  loadEntries();
 }
 
 /* 底栏轮播的独立数据源：只取最新时间序列，不带群聊 / 关键词参数。
@@ -4733,6 +4746,7 @@ function scheduleStatusPoll() {
     loadStatus().then(() => {
       refreshPhase();
       if (state.stage === 'metrics') updateMetrics();
+      pollEntriesIfStale();
       scheduleStatusPoll();
     });
   }, state.stage === 'metrics' ? STATUS_POLL_MS : STATUS_IDLE_POLL_MS);
@@ -4740,15 +4754,22 @@ function scheduleStatusPoll() {
 
 function loadDetail(id) {
   if (!id) return Promise.resolve();
+  const token = (state.detailRequest = (state.detailRequest || 0) + 1);
   state.detailLoading = true;
   renderStage();
   return requestJson(`${API_BASE}/api/entries/${encodeURIComponent(id)}`)
-    .then((data) => { state.detail = data; state.detailError = ''; })
+    .then((data) => {
+      // 代号 + 主键双重复核：慢/快倒挂时正文不得落到别的 activeId 名下。
+      if (token !== state.detailRequest || !data || data.id !== id) return;
+      state.detail = data;
+      state.detailError = '';
+    })
     .catch((err) => {
+      if (token !== state.detailRequest) return;
       state.detail = null;
       state.detailError = err && err.message ? err.message : '网络错误';
     })
-    .then(() => { state.detailLoading = false; });
+    .then(() => { if (token === state.detailRequest) state.detailLoading = false; });
 }
 
 function ensureDetail() {

@@ -673,7 +673,9 @@ export function upsertIndexEntry(indexText: string, line: string, title: string,
 
   const hits: number[] = [];
   lines.forEach((candidate, index) => {
-    if (candidate.includes(linkToken)) hits.push(index);
+    // 只认行首托管前缀：摘要里引用 `[[别的词条]]` 时，`includes` 会把**别人的**索引行
+    // 当成自己的并在 upsert 时整行替换掉（实测可让另一篇词条从 index.md 消失）。
+    if (candidate.trimStart().startsWith(`- ${linkToken}`)) hits.push(index);
   });
 
   if (hits.length > 0) {
@@ -745,7 +747,11 @@ export function upsertLogEntry(logText: string, line: string, title: string): Up
  * 不匹配标题时仅做规范化，不删除任何用户内容。
  */
 export function removeIndexEntry(indexText: string, title: string): string {
-  return removeManagedLines(indexText, title, ensureIndexScaffold);
+  const scaffolded = ensureIndexScaffold(normalizeLines(indexText));
+  if (typeof title !== 'string' || title.trim() === '') return finalizeText(scaffolded);
+  // 与 upsert 同一口径：只删行首托管行，摘要里的引用不算（log 行格式不同，另走包含匹配）。
+  const kept = scaffolded.filter((line) => !line.trimStart().startsWith(`- [[${sanitizeTitle(title)}]]`));
+  return finalizeText(ensureIndexScaffold(kept));
 }
 
 /** 在流水文本中删除该标题的全部托管行，并维持 `# Patchouli Knowledge Log` 标题。 */

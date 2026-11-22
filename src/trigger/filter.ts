@@ -126,6 +126,25 @@ export function stripMessageMarkup(content: string): string {
   return decoded.replace(INVISIBLE_PATTERN, '').replace(WHITESPACE_PATTERN, ' ').trim();
 }
 
+/**
+ * 码点安全截断：超过 `limit` 时只遍历到第 `limit` 个码点即返回。
+ *
+ * 刻意不用 `Array.from(text)` 先摊平：那会对 10MB 串分配千万级数组（实测 +506MB），
+ * 而 `text.length` 是 UTF-16 码元数、恒 ≥ 码点数，可安全用于短路。
+ */
+export function clampCodePoints(text: string, limit: number): string {
+  if (typeof text !== 'string' || text.length === 0 || limit <= 0) return '';
+  if (text.length <= limit) return text;
+  let out = '';
+  let count = 0;
+  for (const char of text) {
+    out += char;
+    count += 1;
+    if (count >= limit) break;
+  }
+  return out;
+}
+
 /** 有效文本长度：只统计字母 / 数字 / 组合记号，表情与标点刷屏计 0。 */
 export function effectiveTextLength(text: string): number {
   let count = 0;

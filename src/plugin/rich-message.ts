@@ -473,12 +473,18 @@ function readNode(raw: unknown): RichNode | undefined {
   return { type, data, children };
 }
 
+/** markup 字符串交给 `h.parse` 前的字符上限：远高于正常消息，只挡畸形超长载荷。 */
+const MAX_MARKUP_CHARS = 100_000;
+
 /** 段列表：数组原样（空数组视为无输入）；CQ 码 / Koishi markup 字符串交给 `h.parse`。 */
 function readSegmentList(source: unknown): unknown[] | undefined {
   if (Array.isArray(source)) return source.length > 0 ? source : undefined;
   if (typeof source === 'string' && source.trim()) {
     try {
-      const parsed = h.parse(source);
+      // 数组路径可以「先切片再遍历」，字符串路径没有这个奢侈：`h.parse` 会整串构造元素树
+      // （实测 10MB markup → 647ms / +75MB，随后才被裁到 60 段）。这里先按字符上限截断。
+      const bounded = source.length <= MAX_MARKUP_CHARS ? source : source.slice(0, MAX_MARKUP_CHARS);
+      const parsed = h.parse(bounded);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     } catch {
       // 非法 markup：交给上层兜底

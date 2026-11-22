@@ -105,7 +105,9 @@ export interface SaveDiscardDumpResult {
 export function discardDumpName(session: DiscussionSession, nowMs: number): string {
   const at = Number.isFinite(session.startTime) && session.startTime > 0 ? session.startTime : nowMs;
   const stamp = formatDate(new Date(at));
-  const id = String(session.sessionId ?? '').trim() || 'session';
+  // 文件名必须剥掉 NTFS 非法字符：`floor-<channelId>-<ts>` 里的 `:` 在 Windows 上会写进
+  // 备用数据流（目录里看不到 `.json`），导致留证永不轮转、字节统计恒为 0。
+  const id = String(session.sessionId ?? '').trim().replace(/[\\/:*?"<>|\s]+/gu, '_') || 'session';
   return `${stamp}-${id}`;
 }
 

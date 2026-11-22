@@ -16,8 +16,15 @@ import type {
   TuningSnapshot,
   WikiStorageConfig,
 } from '../types';
-import { DEFAULT_WEEKLY_CRON, LATEST_MESSAGE_MAX_CHARS, TRAFFIC_CAPACITY, TRAFFIC_SAMPLE_MS } from '../types';
+import {
+  DEFAULT_WEEKLY_CRON,
+  LATEST_MESSAGE_MAX_CHARS,
+  MAX_INBOUND_CONTENT_CHARS,
+  TRAFFIC_CAPACITY,
+  TRAFFIC_SAMPLE_MS,
+} from '../types';
 import type { DispatcherResult } from '../types';
+import { clampCodePoints } from '../trigger/filter';
 import {
   ALBUM_SCHEMA_KEY,
   albumSchemaUnion,
@@ -696,6 +703,13 @@ export class PatchouliKnowledgeSystem {
    * 启动时由持久化快照的 `updatedAt` 回灌，`dispose()` 清空。
    */
   private readonly tuningClocks = new Map<string, number>();
+  /**
+   * 每群「已交付到哪」的水位，**原始时间戳域**（= 被交付片段的 endTime）。
+   *
+   * 绝不能用水位直接比较 `detector.lastSettledTime`：那是**逻辑时间**（可领先墙钟），
+   * 与消息的原始 timestamp 不同域——跨域比较会把每条合法切点判成陈旧（实测丢消息并删档）。
+   */
+  private readonly deliveredWatermarks = new Map<string, number>();
 
   constructor(
     config: PluginOptions,
@@ -765,6 +779,8 @@ export class PatchouliKnowledgeSystem {
     this.detector = new BurstQuiescenceDetector({
       options: config.trigger,
       onQuiescence: async (session: DiscussionSession) => {
+        // 先记水位再交付：本片段的消息到此为止，重启恢复不该再交一次。
+        this.deliveredWatermarks.set(session.channelId, session.endTime);
         await this.handleQuiescence(session);
       },
       onManualSessionEnd: (channelId) => {
@@ -1113,7 +1129,8 @@ export class PatchouliKnowledgeSystem {
     void this.scribe.syncMessage(
       msg,
       recording,
-      recording ? (this.detector.getState(msg.channelId)?.lastSettledTime ?? 0) : 0,
+      // 原始时间域水位；不是 detector 的逻辑时间（跨域比较会丢消息）。
+      recording ? (this.deliveredWatermarks.get(msg.channelId) ?? 0) : 0,
     );
 
     // 边界标注（§4.4）：热路径上只做纯内存 L0 push；`observe` 内部自吞全部异常，
@@ -1947,14 +1964,21 @@ export function apply(ctx: Context, config: PluginOptions): void {
     const rawContent = session.content?.trim();
     if (!rawContent) return;
 
+    // 入口单点裁剪：这条上限之后，窗口 / 缓冲 / 回溯环 / 词频表 / 落盘全部只看到裁剪值。
+    // 之前每个消费者各自处理全文（10MB 单条 = 13 次全串拷贝 + 3.87s 同步阻塞）。
+    // `raw`（Koishi 事件对象）刻意不挂到 ChatMessage 上：长驻容器不得持有宿主大对象。
+    const content =
+      rawContent.length <= MAX_INBOUND_CONTENT_CHARS
+        ? rawContent
+        : clampCodePoints(rawContent, MAX_INBOUND_CONTENT_CHARS);
+
     const msg: ChatMessage = {
       id: session.messageId ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       channelId: session.channelId,
       userId: session.userId ?? 'unknown',
       userName: session.username ?? session.event?.user?.name ?? session.userId ?? '群友',
-      content: rawContent,
+      content,
       timestamp: session.timestamp ?? Date.now(),
-      raw: session.event,
     };
 
     await system.onIncomingMessage(msg, {

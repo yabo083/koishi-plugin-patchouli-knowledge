@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
-import { WikiEngine, LocalStore } from '../lib/index.js';
+import { WikiEngine, LocalStore, formatIndexLine, removeIndexEntry, upsertIndexEntry } from '../lib/index.js';
 
 const TEST_WIKI_DIR = path.resolve('tmp/test-llmwiki');
 
@@ -321,4 +321,21 @@ test('STORE-03: 加载时清理崩溃残留的陈旧 .tmp，但不误删新鲜�
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('INDEX-01: 摘要里引用其它 `[[词条]]` 不得覆盖或删除对方的索引行', () => {
+  const base = '# Patchouli Knowledge Index\n\n## 沉淀词条\n\n';
+  // 甲词条的摘要在正文里提到了乙词条
+  const lineA = formatIndexLine({ title: '甲词条', date: '2026-11-01', summary: '讨论中详见 [[乙词条]] 的结论' });
+  const lineB = formatIndexLine({ title: '乙词条', date: '2026-11-02', summary: '缓存淘汰策略的分层设计' });
+
+  const first = upsertIndexEntry(base, lineA, '甲词条', '2026-11-01');
+  const second = upsertIndexEntry(first.content, lineB, '乙词条', '2026-11-02');
+  assert.ok(second.content.includes('[[甲词条]]'), '甲的索引行必须保留');
+  assert.ok(second.content.includes('[[乙词条]]'), '乙的索引行必须写入');
+
+  // 删除甲：乙的行不得被连带删除（旧实现按 includes 匹配，摘要引用会误伤）
+  const removed = removeIndexEntry(second.content, '甲词条');
+  assert.equal(removed.includes('[[甲词条]]'), false, '甲的行应删除');
+  assert.ok(removed.includes('[[乙词条]]'), '乙的行必须保留');
 });

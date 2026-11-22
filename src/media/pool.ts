@@ -344,6 +344,10 @@ export class MediaPool {
     const ext = type.split('/')[1] ?? '';
     if (!type.startsWith('image/') || IMAGE_MIME[ext] === undefined) return false;
     try {
+      // 先看声明长度：一次 32MB 响应整体 materialize 后再判限会把瞬时堆推到 +96MB。
+      // （无 content-length 的分块响应仍走下载后的兜底判断。）
+      const declared = Number(response.headers.get('content-length') ?? Number.NaN);
+      if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) return false;
       const buffer = Buffer.from(await response.arrayBuffer());
       if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return false;
       await writeFile(join(dir, `${stamp()}-${nonce()}.${ext}`), buffer);

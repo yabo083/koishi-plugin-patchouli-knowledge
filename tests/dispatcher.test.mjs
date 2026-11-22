@@ -1023,3 +1023,54 @@ test('DISPATCH-17: 输出格式降级是粘性的（不再每轮先撞一次 400
   assert.ok(bodies[0].includes('json_schema'), '首轮按 structured 发');
   assert.equal(bodies[2].includes('json_schema'), false, '降级后必须粘住，后续不再下发 schema');
 });
+
+test('DISPATCH-21: 并发两轮各自探测协议，快轮不得把慢轮踩死', async () => {
+  const knowledge = JSON.stringify({
+    shouldDiscard: true, discardReason: 'LOW_DENSITY', qualityScore: 0.1,
+    title: '', summary: '', background: '', narrative: '', status: 'open',
+    tags: [], participants: [], debateMatrix: [], consensus: [], openQuestions: [], glossary: [], keyQuotes: [],
+  });
+  const chatOk = {
+    choices: [{ message: { role: 'assistant', content: knowledge }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 10 },
+  };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.endsWith('/responses')) {
+      // 慢轮：先让出事件循环再返回 404（另有快轮会先拿到 404 并完成切换）
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { ok: false, status: 404, json: async () => ({}), text: async () => 'Not Found' };
+    }
+    return { ok: true, status: 200, json: async () => chatOk, text: async () => JSON.stringify(chatOk) };
+  };
+
+  const dispatcher = new ModelDispatcher(
+    { provider: 'custom', apiKey: 'k', model: 'm', baseURL: 'https://api.example.com/v1' },
+    { fetch: fetchImpl },
+  );
+
+  const makeSession = (id) => ({
+    sessionId: id,
+    channelId: 'g-concurrent',
+    startTime: 1,
+    endTime: 2,
+    peakRate: 3,
+    triggerReason: 'x',
+    messages: [
+      { id: `${id}-1`, channelId: 'g-concurrent', userId: 'u1', userName: 'A', content: '甲说缓存要分层', timestamp: 1 },
+      { id: `${id}-2`, channelId: 'g-concurrent', userId: 'u2', userName: 'B', content: '乙说 LFU 也退化', timestamp: 2 },
+    ],
+  });
+
+  const [slow, fast] = await Promise.all([
+    dispatcher.dispatch(makeSession('slow')),
+    dispatcher.dispatch(makeSession('fast')),
+  ]);
+
+  // 两轮都必须走通：协议探测是**本次请求**的局部状态，快轮切换不得让慢轮落到链尾失败。
+  assert.equal(slow.discardReason, 'LOW_DENSITY', `慢轮失败：${slow.failureReason ?? ''}`);
+  assert.equal(fast.discardReason, 'LOW_DENSITY', `快轮失败：${fast.failureReason ?? ''}`);
+  assert.ok(calls.filter((url) => url.endsWith('/chat/completions')).length >= 2, '两轮都应落到 chat-completions');
+});

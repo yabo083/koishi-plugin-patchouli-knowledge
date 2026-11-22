@@ -185,6 +185,9 @@ export class ScribeStore {
    * 返回 `true` 表示消息行已落盘；IO 异常只告警并返回 `false`——录制是可观测能力，
    * 绝不能把消息主流程拖进异常。并发调用按到达顺序串行，不会互相覆盖。
    * 水位写失败只降级为告警：最坏后果是重启后多恢复一段（重复交付），绝不丢消息。
+   *
+   * `deliveredUpTo` 必须是**原始消息时间戳域**（被交付片段的 endTime）。调用方若传入
+   * 逻辑时间/墙钟以外的时钟，恢复时的 `message.timestamp > deliveredUpTo` 比较会失效。
    */
   append(
     msg: ChatMessage,

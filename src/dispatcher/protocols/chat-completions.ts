@@ -73,7 +73,8 @@ async function read(response: Response): Promise<ProtocolCompletion> {
 }
 
 function isFormatRejection(detail: string): boolean {
-  return /(response_format|json_object|json_schema|json mode|structured)/iu.test(detail);
+  // 同 responses：只认显式格式参数名，不用 `structured` / `json mode` 这类泛词。
+  return /(response_format|json_object|json_schema|response_schema)/iu.test(detail);
 }
 
 export const chatCompletionsProtocol: ModelProtocol = {

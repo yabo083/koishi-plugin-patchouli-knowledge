@@ -1863,15 +1863,28 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
   }
 
   function loadEntries() {
+    /* 请求代号：切群 / 连续输入关键词时，先发后到的响应不得覆盖后发的。 */
+    var token = (state.entriesRequest = (state.entriesRequest || 0) + 1);
     return getJson(entriesUrl()).then(function (data) {
+      if (token !== state.entriesRequest) return;
       applyEntries(data);
       state.entriesLoaded = true;
       state.entriesError = "";
+      state.entriesFetchedAt = Date.now();
     }).catch(function (err) {
-      state.entries = [];
+      if (token !== state.entriesRequest) return;
+      /* 失败保留「最后已知良好」：把未知物化成空列表会让用户以为词条被删了。 */
       state.entriesError = err && err.message ? err.message : "网络错误";
       toast("词条索引读取失败：" + state.entriesError);
     });
+  }
+
+  /* 列表轮询：后台沉淀 / 另一管理员改名删除后，本页最多 60s 内看见。 */
+  var ENTRIES_POLL_MS = 60000;
+  function pollEntriesIfStale() {
+    if (state.stage !== "entries") return;
+    if (Date.now() - (state.entriesFetchedAt || 0) < ENTRIES_POLL_MS) return;
+    loadEntries();
   }
 
   /* 底栏轮播的独立数据源：只取最新时间序列，不带群聊 / 关键词参数。
@@ -1905,16 +1918,20 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
 
   function loadDetail(id) {
     if (!id) return Promise.resolve();
+    var token = (state.detailRequest = (state.detailRequest || 0) + 1);
     state.detailLoading = true;
     render();
     return getJson(BASE + "/api/entries/" + encodeURIComponent(id)).then(function (data) {
+      /* 代号 + 主键双重复核：慢/快倒挂时正文不得落到别的 activeId 名下。 */
+      if (token !== state.detailRequest || !data || data.id !== id) return;
       state.detail = data;
       state.detailError = "";
     }).catch(function (err) {
+      if (token !== state.detailRequest) return;
       state.detail = null;
       state.detailError = err && err.message ? err.message : "网络错误";
     }).then(function () {
-      state.detailLoading = false;
+      if (token === state.detailRequest) state.detailLoading = false;
     });
   }
 
@@ -3087,6 +3104,7 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
       loadStatus().then(function () {
         refreshPhase();
         if (state.stage === "metrics") updateMetrics();
+        pollEntriesIfStale();
         scheduleStatusPoll();
       });
     }, state.stage === "metrics" ? SERIES_POLL_MS : IDLE_POLL_MS);
