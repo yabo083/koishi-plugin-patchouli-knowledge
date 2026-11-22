@@ -646,3 +646,50 @@ test('BOUND-04: getStatus({settle:false}) 是纯读，不推进结算', async ()
   assert.equal(settled.length, 1, '默认路径仍按原语义结算');
   detector.dispose();
 });
+
+test('BOUND-05: 迟到的上一轮完成回调不得清掉当前轮的 SUMMARIZING 闩锁', () => {
+  let clock = Date.now();
+  const sessions = [];
+  const detector = new BurstQuiescenceDetector({
+    now: () => clock,
+    options: { windowSizeSeconds: 60, burstMultiplier: 2.5, minBurstRate: 6, quiescenceSeconds: 300, minDiscussionMessages: 12, maxBufferMessages: 500 },
+    onQuiescence: async (session) => { sessions.push(session); },
+    onDiscard: async () => {},
+  });
+  const burst = (tag) => {
+    for (let index = 0; index < 20; index += 1) {
+      clock += 500;
+      detector.onMessage(makeMessage({
+        id: `${tag}-${index}`,
+        timestamp: clock,
+        userId: `u${index % 5}`,
+        content: `第 ${index} 条密集讨论，涉及缓存分层与共识算法`,
+      }));
+    }
+  };
+
+  // 用 getStatus（推进 settle、但不像 onMessage 那样把相位复位）制造持久的 SUMMARIZING
+  burst('a');
+  clock += 600_000;
+  detector.getStatus('group-trigger');
+  assert.equal(sessions.length, 1, 'A 轮应先结算');
+  assert.equal(detector.getState('group-trigger').phase, 'SUMMARIZING');
+
+  // 新消息触发复位 → B 轮开始并再次结算
+  clock += 1000;
+  detector.onMessage(makeMessage({ id: 'b-start', timestamp: clock, content: '再开一轮讨论' }));
+  burst('b');
+  clock += 600_000;
+  detector.getStatus('group-trigger');
+  assert.equal(sessions.length, 2, 'B 轮也应结算');
+  assert.equal(detector.getState('group-trigger').phase, 'SUMMARIZING');
+
+  // A 的迟到完成回调：id 不匹配，不得释放 B 的闩锁
+  detector.completeSummarizing('group-trigger', sessions[0].sessionId);
+  assert.equal(detector.getState('group-trigger').phase, 'SUMMARIZING', 'A 的回调不得清 B 的闩锁');
+
+  // B 自己的回调：正常释放
+  detector.completeSummarizing('group-trigger', sessions[1].sessionId);
+  assert.equal(detector.getState('group-trigger').phase, 'IDLE');
+  detector.dispose();
+});

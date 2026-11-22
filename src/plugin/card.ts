@@ -110,6 +110,16 @@ function getPuppeteer(ctx: unknown): PuppeteerHandle | undefined {
   return { page: () => service.page.call(service) };
 }
 
+/**
+ * 宿主是否具备出图能力。
+ *
+ * 供出图管线在**领卡号、取素材之前**判断：没有 renderer 时直接返回 `no-puppeteer`，
+ * 不让一次注定失败的渲染消耗序号与素材（序号是词条的稳定编号，不该被空耗）。
+ */
+export function hasRenderService(ctx: unknown): boolean {
+  return getPuppeteer(ctx) !== undefined;
+}
+
 /** 已确认具备截图能力的页面句柄。 */
 type ReadyPage = PageHandle & {
   setContent: (html: string, options?: { waitUntil?: string; timeout?: number }) => unknown;

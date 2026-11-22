@@ -213,6 +213,13 @@ export interface GroupCadenceState {
   quiescenceDeadline: number | null;
   /** 本轮平息期采用的动态延长倍率（1 = 未延长，范围 1.2~2.2 表示已延长）。 */
   quiescenceFactor: number;
+  /**
+   * 当前持有 SUMMARIZING 闩锁的会话 id（`null` = 没有闩锁）。
+   *
+   * 只有会话 id 匹配的完成回调才能释放闩锁：A 轮结算慢、B 轮已开始并也进入 SUMMARIZING 时，
+   * A 的 `finally` 按群直接清相位会误清 B 的闩锁。
+   */
+  summarizingSessionId: string | null;
   /** 最后一条消息的逻辑时间（毫秒）。 */
   lastMessageTime: number;
   /** 最后一次观测消息时的墙钟时间（毫秒），用于把「无消息的静默」折算进逻辑时间。 */
@@ -828,6 +835,7 @@ export class BurstQuiescenceDetector {
     // 2) SUMMARIZING 只是交接闩锁：新消息视为新一轮节奏的起点。
     if (state.phase === 'SUMMARIZING') {
       state.phase = 'IDLE';
+      state.summarizingSessionId = null;
     }
 
     // 3) 去重（窗口内的重投消息）。
@@ -1211,11 +1219,12 @@ export class BurstQuiescenceDetector {
   }
 
   /** 结束 SUMMARIZING 闩锁，允许纯 IDLE 度量复位（不传则清理全部群）。 */
-  completeSummarizing(channelId?: string): void {
+  completeSummarizing(channelId?: string, sessionId?: string): void {
     if (channelId === undefined) {
       for (const state of this.states.values()) {
         if (state.phase === 'SUMMARIZING') {
           state.phase = 'IDLE';
+          state.summarizingSessionId = null;
           this.clearTimer(state.channelId);
         }
       }
@@ -1225,7 +1234,12 @@ export class BurstQuiescenceDetector {
     if (!state || state.phase !== 'SUMMARIZING') {
       return;
     }
+    // 传了会话 id 就必须匹配：否则这是上一轮迟到的完成回调，不得清掉当前轮的闩锁。
+    if (sessionId !== undefined && state.summarizingSessionId !== sessionId) {
+      return;
+    }
     state.phase = 'IDLE';
+    state.summarizingSessionId = null;
     this.clearTimer(channelId);
   }
 
@@ -1476,6 +1490,7 @@ export class BurstQuiescenceDetector {
       coolingSince: null,
       quiescenceDeadline: null,
       quiescenceFactor: 1,
+      summarizingSessionId: null,
       lastMessageTime: 0,
       lastObservedWallClock: this.clock(),
       lastSettledTime: 0,
@@ -2137,6 +2152,7 @@ export class BurstQuiescenceDetector {
     };
 
     state.phase = 'SUMMARIZING';
+    state.summarizingSessionId = session.sessionId;
     state.completedSessions += 1;
     this.invokeHandler(session);
   }

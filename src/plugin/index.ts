@@ -1433,7 +1433,8 @@ export class PatchouliKnowledgeSystem {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger?.error(`[Patchouli] 沉淀处理发生异常: ${msg}`);
     } finally {
-      this.detector.completeSummarizing(session.channelId);
+      // 带会话 id 释放：迟到的上一轮完成回调不得清掉当前轮的闩锁。
+      this.detector.completeSummarizing(session.channelId, session.sessionId);
     }
   }
 

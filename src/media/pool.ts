@@ -78,6 +78,37 @@ function nonce(): string {
 }
 
 /** 带超时的 `fetch`（跟随重定向）。 */
+/**
+ * 读取响应体，累计超过 `limit` 字节立即取消并返回 `undefined`。
+ *
+ * 不提供流（测试桩 / 老运行时）时退回 `arrayBuffer()`，但仍做一次大小检查。
+ */
+async function readBoundedBody(response: Response, limit: number): Promise<Buffer | undefined> {
+  const stream = response.body;
+  if (stream === null || stream === undefined || typeof stream.getReader !== 'function') {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return buffer.byteLength <= limit ? buffer : undefined;
+  }
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch((): undefined => undefined);
+        return undefined;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
 async function fetchWithTimeout(url: string): Promise<Response | undefined> {
   try {
     const controller = new AbortController();
@@ -348,11 +379,12 @@ export class MediaPool {
     if (!type.startsWith('image/') || IMAGE_MIME[ext] === undefined) return false;
     try {
       // 先看声明长度：一次 32MB 响应整体 materialize 后再判限会把瞬时堆推到 +96MB。
-      // （无 content-length 的分块响应仍走下载后的兜底判断。）
       const declared = Number(response.headers.get('content-length') ?? Number.NaN);
       if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) return false;
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return false;
+      // 分块累积到上限即中止：`arrayBuffer()` 会先把整段读进内存，对无 content-length 的
+      // 分块响应（或读中增长的文件）等于没有上限。
+      const buffer = await readBoundedBody(response, MAX_IMAGE_BYTES);
+      if (buffer === undefined || buffer.byteLength === 0) return false;
       await writeFile(join(dir, `${stamp()}-${nonce()}.${ext}`), buffer);
       return true;
     } catch {

@@ -1407,13 +1407,16 @@ export class PatchouliInspector {
     gate: GateStatus,
     traceId: string | null = null,
   ): TelemetryTrace {
+    // 事件描述来自错误文案 / 会话摘要，长度不受控：trace 环（每群 50 条）按条数有界，
+    // 单条 detail 若无上限仍能按字节撑爆。`data` 由调用方构造且字段固定，仅靠条数上限约束。
+    const safeDetail = detail.length <= 512 ? detail : `${detail.slice(0, 512)}…`;
     const trace: TelemetryTrace = {
       eventId: randomUUID(),
       traceId: traceId ?? runtime.episodeTraceId ?? randomUUID(),
       kind,
       channelId: runtime.channelId,
       at: isFiniteNumber(at) && at > 0 ? at : this.clock(),
-      detail,
+      detail: safeDetail,
       gate: { ...gate },
       data,
     };

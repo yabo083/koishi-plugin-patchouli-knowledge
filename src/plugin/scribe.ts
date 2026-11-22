@@ -26,6 +26,9 @@ import type { BurstQuiescenceDetector } from '../trigger/detector';
 /** 单条内容落盘截断长度（码点）：与 `DISCARD_MESSAGE_MAX_CHARS` 同口径。 */
 export const SCRIBE_MESSAGE_MAX_CHARS = 2000;
 
+/** 单群录制文件的字节上限（手动录制只受 2h 熔断约束，jsonl 只追加不轮转）。 */
+export const SCRIBE_FILE_MAX_BYTES = 16 * 1024 * 1024;
+
 /** 恢复并交付所需的最低条数：与 `MANUAL_SESSION_MIN_MESSAGES` 一致，不足即视为残留。 */
 export const SCRIBE_MIN_RESTORE_MESSAGES = 2;
 
@@ -157,6 +160,8 @@ export class ScribeStore {
    * 因而绝大多数消息不需要重写 meta（省掉一半 syscall），但不能省第一次写入。
    */
   private readonly persistedMeta = new Map<string, { deliveredUpTo: number }>();
+  /** 每个录制文件当前字节数（append 时维护；首次访问用 stat 初始化）。 */
+  private readonly fileSizes = new Map<string, number>();
   private queue: Promise<void> = Promise.resolve();
 
   constructor(options: ScribeStoreOptions) {
@@ -201,7 +206,19 @@ export class ScribeStore {
     return this.serialize(async () => {
       try {
         await fs.mkdir(this.dir, { recursive: true });
+        // 单群录制文件必须有字节上界：录制只受 2h 熔断约束，jsonl 只追加不轮转。
+        const known =
+          this.fileSizes.get(path) ?? (await fs.stat(path).then((info) => info.size).catch(() => 0));
+        const lineBytes = Buffer.byteLength(line, 'utf8');
+        if (known + lineBytes > SCRIBE_FILE_MAX_BYTES) {
+          this.logger?.warn(
+            `[Patchouli] 主动书记员文件已达上限，暂停录制（群 ${channelId}，${known} 字节）；原件保留`,
+          );
+          this.fileSizes.set(path, known);
+          return false;
+        }
         await fs.appendFile(path, line, 'utf8');
+        this.fileSizes.set(path, known + lineBytes);
       } catch (error) {
         this.logger?.warn(`[Patchouli] 主动书记员写入失败（群 ${channelId}）: ${describeError(error)}`);
         return false;
@@ -217,6 +234,7 @@ export class ScribeStore {
    * 幂等：记录文件不存在返回 `false`，不抛错；其它删除失败只告警。
    */
   remove(channelId: string): Promise<boolean> {
+    this.fileSizes.delete(this.pathFor(channelId));
     this.recordedChannels.delete(channelId);
     this.persistedMeta.delete(channelId);
     const path = this.pathFor(channelId);

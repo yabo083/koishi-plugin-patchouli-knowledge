@@ -10,7 +10,7 @@ import { toPublicView, type PublicWikiView } from '../wiki/public-view';
 import type { WikiEntryRecord } from '../wiki/storage';
 import type { CardSequence } from '../media/card-sequence';
 import type { MediaPool } from '../media/pool';
-import { renderEntryLongImageJpeg } from './card';
+import { hasRenderService, renderEntryLongImageJpeg } from './card';
 
 /** 出图需要的最小宿主面（`PatchouliKnowledgeSystem` 满足）。 */
 export interface CardPipelineHost {
@@ -94,6 +94,8 @@ export async function renderEntryCard(
     cardView = maskPublicView(view, masker, extraNames);
     knownNames = extraNames.map((name) => masker.maskName(name));
   }
+  // 先确认宿主能出图，再领卡号、取素材：没有 renderer 时这两步都是白耗。
+  if (!hasRenderService(ctx)) return { kind: 'no-puppeteer' };
   const [backdrop, saying, index] = await Promise.all([
     host.media.take('image'),
     host.media.take('saying'),
