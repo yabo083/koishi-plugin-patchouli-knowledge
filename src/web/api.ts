@@ -1285,7 +1285,8 @@ export function registerWebUi(
     const configuredChannels = Array.isArray(system.config?.channels) ? system.config.channels : [];
     const channelId =
       typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : (configuredChannels[0] ?? '');
-    const metrics = system.detector.getStatus(channelId);
+    // 纯读：轮询不得推进结算（否则监控页会以 5s 节奏触发交付）。
+    const metrics = system.detector.getStatus(channelId, undefined, { settle: false });
     const options = system.detector.getOptions(channelId);
     const dispatcherConfig = dispatcherConfigOf(system);
     const dispatcherModels = dispatcherConfig
@@ -1416,7 +1417,7 @@ export function registerWebUi(
       const persisted = await system.localStore.saveCadenceState({
         channelId: body.channelId,
         options: updated,
-        metrics: system.detector.getStatus(body.channelId),
+        metrics: system.detector.getStatus(body.channelId, undefined, { settle: false }),
         updatedAt: Date.now(),
       });
 

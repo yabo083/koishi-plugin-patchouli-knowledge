@@ -302,6 +302,11 @@ export class PatchouliInspector {
    *
    * 逆序还原（后挂的先摘），单个还原器异常不得阻断其余还原。
    */
+  /** 遗忘单群运行时（群被空闲回收时调用，避免 traces/ledger 随群数永久累积）。 */
+  forgetChannel(channelId: string): boolean {
+    return this.channels.delete(channelId);
+  }
+
   dispose(): void {
     // 未满一小时的摘要不能被卸载吞掉：用最后的逻辑时间落一条残片记录。
     for (const [channelId, runtime] of this.channels) {

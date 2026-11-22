@@ -279,7 +279,10 @@ export class ShadowLedger {
         const match = /^shadow-(\d{4}-\d{2}-\d{2})(?:-\d+)?\.jsonl$/u.exec(name);
         if (match === null) continue;
         if (match[1] >= cutoff) continue;
-        await fs.rm(nodePath.join(this.dir, name), { force: true });
+        const target = nodePath.join(this.dir, name);
+        await fs.rm(target, { force: true });
+        // sizes 与文件一一对应：删文件不删尺寸表，累计字节会永久虚高。
+        this.sizes.delete(target);
         removed.push(name);
       }
       if (removed.length > 0) {

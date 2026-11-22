@@ -595,3 +595,54 @@ test('BOUND-02: 未来时间戳不得把逻辑窗口撑到永不收缩', () => {
   assert.ok(window.length <= 62, `窗口必须随墙钟收缩，实际保留 ${window.length} 条`);
   detector.dispose();
 });
+
+test('BOUND-03: 空闲群状态可回收，活跃群不受影响', () => {
+  let clock = Date.now();
+  const detector = new BurstQuiescenceDetector({
+    now: () => clock,
+    options: { windowSizeSeconds: 60, minDiscussionMessages: 12, maxBufferMessages: 500 },
+    onQuiescence: async () => {},
+    onDiscard: async () => {},
+  });
+  detector.onMessage(makeMessage({ id: 'idle-1', channelId: 'chan-idle', timestamp: clock, content: '很久以前的讨论' }));
+  clock += 1000;
+  detector.onMessage(makeMessage({ id: 'hot-1', channelId: 'chan-hot', timestamp: clock, content: '刚刚的讨论' }));
+
+  // 推进 8 天：只有 chan-idle 超过阈值
+  clock += 8 * 86_400_000;
+  detector.onMessage(makeMessage({ id: 'hot-2', channelId: 'chan-hot', timestamp: clock, content: '又是刚刚的讨论' }));
+
+  const removed = detector.sweepIdleChannels(7 * 86_400_000, clock);
+  assert.deepEqual(removed, ['chan-idle']);
+  assert.equal(detector.states.has('chan-idle'), false, '空闲群状态必须被回收');
+  assert.equal(detector.states.has('chan-hot'), true, '活跃群不得被回收');
+  detector.dispose();
+});
+
+test('BOUND-04: getStatus({settle:false}) 是纯读，不推进结算', async () => {
+  let clock = Date.now();
+  const settled = [];
+  const detector = new BurstQuiescenceDetector({
+    now: () => clock,
+    options: { windowSizeSeconds: 60, burstMultiplier: 2.5, minBurstRate: 6, quiescenceSeconds: 300, minDiscussionMessages: 12, maxBufferMessages: 500 },
+    onQuiescence: async (session) => { settled.push(session); },
+    onDiscard: async () => {},
+  });
+  for (let index = 0; index < 20; index += 1) {
+    clock += 500;
+    detector.onMessage(makeMessage({
+      id: `burst-${index}`,
+      timestamp: clock,
+      content: `第 ${index} 条密集讨论，涉及缓存分层与共识算法`,
+      userId: `u${index % 5}`,
+    }));
+  }
+  clock += 600_000; // 远超平息窗口
+
+  detector.getStatus('group-trigger', undefined, { settle: false });
+  assert.equal(settled.length, 0, '纯读不得触发结算');
+
+  detector.getStatus('group-trigger');
+  assert.equal(settled.length, 1, '默认路径仍按原语义结算');
+  detector.dispose();
+});

@@ -61,6 +61,23 @@ const EMPTY_BACKGROUND = '_（无额外背景信息）_';
 const EMPTY_TIMELINE = '_（该主题尚无归入的词条）_';
 const EMPTY_TOPIC_REVIEW = '_（暂无主题综述）_';
 
+/**
+ * 原子写：同目录临时文件 + `rename`。
+ *
+ * index.md / log.md / 词条 md 都是一次性整体覆盖写；直接 `writeFile` 在断电或进程被杀时
+ * 会留下半截文件，而引擎没有任何启动对账能发现它。`rename` 在同分区上是原子的。
+ */
+async function writeTextAtomic(target: string, content: string): Promise<void> {
+  const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(temp, content, 'utf8');
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch((): undefined => undefined);
+    throw error;
+  }
+}
+
 export interface WikiEngineOptions {
   /** llmwiki 根目录，`index.md` / `log.md` 落在其根下。 */
   wikiDir: string;
@@ -259,18 +276,18 @@ export class WikiEngine {
       const markdown = renderEntryMarkdown(rendered);
       const entryPath = this.entryPath(entry.id);
       await fs.mkdir(this.entryDir, { recursive: true });
-      await fs.writeFile(entryPath, ensureTrailingNewline(markdown), 'utf8');
+      await writeTextAtomic(entryPath, ensureTrailingNewline(markdown));
 
       const indexLine = formatIndexLine(rendered, this.maxSummaryLength);
       const indexBefore = await readTextOrNull(this.indexPath);
       const indexOutcome = upsertIndexEntry(indexBefore ?? '', indexLine, title, date);
       await fs.mkdir(nodePath.dirname(this.indexPath), { recursive: true });
-      await fs.writeFile(this.indexPath, indexOutcome.content, 'utf8');
+      await writeTextAtomic(this.indexPath, indexOutcome.content);
 
       const logLine = formatLogLine(rendered, new Date(this.now()));
       const logBefore = await readTextOrNull(this.logPath);
       const logOutcome = upsertLogEntry(logBefore ?? '', logLine, title);
-      await fs.writeFile(this.logPath, logOutcome.content, 'utf8');
+      await writeTextAtomic(this.logPath, logOutcome.content);
 
       this.knownTitles.set(entry.id, title);
 
@@ -359,7 +376,7 @@ export class WikiEngine {
           if (hasManagedLine(indexAfter, candidate)) indexLineRemoved = true;
           indexAfter = removeIndexEntry(indexAfter, candidate);
         }
-        if (indexAfter !== indexBefore) await fs.writeFile(this.indexPath, indexAfter, 'utf8');
+        if (indexAfter !== indexBefore) await writeTextAtomic(this.indexPath, indexAfter);
       }
 
       const logBefore = await readTextOrNull(this.logPath);
@@ -370,7 +387,7 @@ export class WikiEngine {
           if (hasManagedLine(logAfter, candidate)) logLineRemoved = true;
           logAfter = removeLogEntry(logAfter, candidate);
         }
-        if (logAfter !== logBefore) await fs.writeFile(this.logPath, logAfter, 'utf8');
+        if (logAfter !== logBefore) await writeTextAtomic(this.logPath, logAfter);
       }
 
       this.knownTitles.delete(id);
@@ -397,8 +414,8 @@ export class WikiEngine {
       await fs.mkdir(this.entryDir, { recursive: true });
       await fs.mkdir(this.rawDir, { recursive: true });
       await fs.mkdir(nodePath.dirname(this.indexPath), { recursive: true });
-      await fs.writeFile(this.indexPath, finalizeText(ensureIndexScaffold([])), 'utf8');
-      await fs.writeFile(this.logPath, finalizeText(ensureLogScaffold([])), 'utf8');
+      await writeTextAtomic(this.indexPath, finalizeText(ensureIndexScaffold([])));
+      await writeTextAtomic(this.logPath, finalizeText(ensureLogScaffold([])));
       this.knownTitles.clear();
 
       return { clearedDebatesCount, clearedRawsCount };
@@ -427,7 +444,7 @@ export class WikiEngine {
       const entryPath = this.entryPath(id);
       const previousMarkdown = await readTextOrNull(entryPath);
       await fs.mkdir(this.entryDir, { recursive: true });
-      await fs.writeFile(entryPath, ensureTrailingNewline(markdown), 'utf8');
+      await writeTextAtomic(entryPath, ensureTrailingNewline(markdown));
 
       if (metadata.title === undefined && metadata.summary === undefined && metadata.date === undefined) {
         return;
@@ -451,7 +468,7 @@ export class WikiEngine {
         date,
       );
       await fs.mkdir(nodePath.dirname(this.indexPath), { recursive: true });
-      await fs.writeFile(this.indexPath, outcome.content, 'utf8');
+      await writeTextAtomic(this.indexPath, outcome.content);
       this.knownTitles.set(id, title);
     });
   }
@@ -485,19 +502,19 @@ export class WikiEngine {
       const channelId = parseEntryChannel(previous);
 
       const next = applySupersededMarkdown(previous, target);
-      if (next !== previous) await fs.writeFile(entryPath, next, 'utf8');
+      if (next !== previous) await writeTextAtomic(entryPath, next);
 
       const indexBefore = await readTextOrNull(this.indexPath);
       if (indexBefore !== null) {
         const indexAfter = removeIndexEntry(indexBefore, title);
-        if (indexAfter !== indexBefore) await fs.writeFile(this.indexPath, indexAfter, 'utf8');
+        if (indexAfter !== indexBefore) await writeTextAtomic(this.indexPath, indexAfter);
       }
 
       const logLine = `- ${formatDateTime(new Date(this.now()))} [${channelId}] 归并 [[${title}]] → [[${target}]]`;
       const logBefore = await readTextOrNull(this.logPath);
       const logOutcome = upsertLogEntry(logBefore ?? '', logLine, title);
       await fs.mkdir(nodePath.dirname(this.logPath), { recursive: true });
-      if (logOutcome.content !== logBefore) await fs.writeFile(this.logPath, logOutcome.content, 'utf8');
+      if (logOutcome.content !== logBefore) await writeTextAtomic(this.logPath, logOutcome.content);
 
       this.knownTitles.set(id, title);
       return { path: entryPath, title };
@@ -519,7 +536,7 @@ export class WikiEngine {
 
     const payload = `${JSON.stringify(toRawSessionDocument(session, entryId), null, 2)}\n`;
     await fs.mkdir(this.rawDir, { recursive: true });
-    await fs.writeFile(path, payload, 'utf8');
+    await writeTextAtomic(path, payload);
     return { path, created: true };
   }
 }

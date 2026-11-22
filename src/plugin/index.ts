@@ -703,6 +703,8 @@ export class PatchouliKnowledgeSystem {
    * 启动时由持久化快照的 `updatedAt` 回灌，`dispose()` 清空。
    */
   private readonly tuningClocks = new Map<string, number>();
+  /** 单群 AIMD 串行链：两轮结算并发时，后到者必须看到前一步的结果（读-改-写不能交错）。 */
+  private readonly tuningChains = new Map<string, Promise<void>>();
   /**
    * 每群「已交付到哪」的水位，**原始时间戳域**（= 被交付片段的 endTime）。
    *
@@ -710,6 +712,8 @@ export class PatchouliKnowledgeSystem {
    * 与消息的原始 timestamp 不同域——跨域比较会把每条合法切点判成陈旧（实测丢消息并删档）。
    */
   private readonly deliveredWatermarks = new Map<string, number>();
+  /** 空闲群状态回收定时器（每小时一次，`unref` 不阻止进程退出）。 */
+  private idleSweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     config: PluginOptions,
@@ -850,6 +854,17 @@ export class PatchouliKnowledgeSystem {
     await this.restoreCustomPrompt();
     // 判据台账的保留期清扫：失败只告警，绝不阻塞启动。
     void this.shadowLedger.sweep();
+    // 空闲群状态回收：每小时一次；`unref` 保证不拖住进程退出。
+    if (this.idleSweepTimer === null) {
+      this.idleSweepTimer = setInterval(() => {
+        try {
+          this.sweepIdleChannels();
+        } catch (error) {
+          this.logger?.warn(`[Patchouli] 空闲群回收失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }, 3_600_000);
+      this.idleSweepTimer.unref?.();
+    }
   }
 
   /**
@@ -939,6 +954,29 @@ export class PatchouliKnowledgeSystem {
       minEntries: this.config.topics.minEntries,
     });
     return this.getTopicSettings();
+  }
+
+  /**
+   * 回收长期空闲的群级运行时（detector / 遥测 / 流量桶 / 水位 / 素材登记）。
+   *
+   * 这些都是按 channelId 常驻的 Map，此前只有显式 reset / 卸载才会清理——机器人被拉进的群
+   * 只增不减。7 天无消息且无未结讨论的群，缓冲已空、基线也已衰减到地板，重建成本可忽略。
+   */
+  public sweepIdleChannels(idleMs: number = 7 * 86_400_000): string[] {
+    const removed = this.detector.sweepIdleChannels(idleMs);
+    for (const channelId of removed) {
+      this.inspector.forgetChannel(channelId);
+      this.tuningClocks.delete(channelId);
+      this.deliveredWatermarks.delete(channelId);
+      this.trafficBuckets.delete(channelId);
+      this.trafficMonitorStart.delete(channelId);
+      this.latestMessages.delete(channelId);
+      this.mediaRegistry.clearChannel(channelId);
+    }
+    if (removed.length > 0) {
+      this.logger?.info(`[Patchouli] 已回收 ${removed.length} 个空闲群的状态（阈值 7 天）`);
+    }
+    return removed;
   }
 
   /** 当前出图选项（只读副本）。 */
@@ -1169,7 +1207,27 @@ export class PatchouliKnowledgeSystem {
    * 运行时失败同样进来一次：零分且非丢弃的信号只触发时间向心力衰减，
    * 不会把门限继续往上抬。
    */
+  /**
+   * AIMD 步进入口：**按群串行**。
+   *
+   * `applyAimdTuningOnce` 是「读 before → 算 → 写 options」的读-改-写，两轮结算并发时
+   * 会基于同一份 before 各算一次，后写覆盖先写（一次质量信号永久丢失）。这里用一条
+   * per-channel Promise 链把同群的步进排成先后，跨群仍并行。
+   */
   private async applyAimdTuning(channelId: string, signal: TuningSignal): Promise<void> {
+    const previous = this.tuningChains.get(channelId) ?? Promise.resolve();
+    const task = previous.then(
+      () => this.applyAimdTuningOnce(channelId, signal),
+      () => this.applyAimdTuningOnce(channelId, signal),
+    );
+    this.tuningChains.set(channelId, task.then(
+      () => undefined,
+      () => undefined,
+    ));
+    return task;
+  }
+
+  private async applyAimdTuningOnce(channelId: string, signal: TuningSignal): Promise<void> {
     if (this.config.dispatcher.enableAutoTuning === false) return;
 
     const before = this.detector.getOptions(channelId);
@@ -1197,7 +1255,7 @@ export class PatchouliKnowledgeSystem {
     await this.localStore.saveCadenceState({
       channelId,
       options: updated,
-      metrics: this.detector.getStatus(channelId),
+      metrics: this.detector.getStatus(channelId, undefined, { settle: false }),
       updatedAt: tuning.lastUpdated,
     });
 
@@ -1411,7 +1469,7 @@ export class PatchouliKnowledgeSystem {
     const saved = await this.localStore.saveCadenceState({
       channelId,
       options: this.detector.getOptions(channelId),
-      metrics: this.detector.getStatus(channelId),
+      metrics: this.detector.getStatus(channelId, undefined, { settle: false }),
       updatedAt,
     });
     this.tuningClocks.set(channelId, updatedAt);
@@ -1499,6 +1557,10 @@ export class PatchouliKnowledgeSystem {
   }
 
   public dispose(): void {
+    if (this.idleSweepTimer !== null) {
+      clearInterval(this.idleSweepTimer);
+      this.idleSweepTimer = null;
+    }
     // 先还原猴子补丁，再销毁被织入对象：保证卸载过程中不会调用到已清空的遥测状态。
     this.inspector.dispose();
     this.trafficBuckets.clear();
@@ -2019,7 +2081,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
       if (!isScribeAdmin(config, session.userId)) {
         return '馆藏记录权限仅限登记在册的管理者。';
       }
-      const m = system.detector.getStatus(session.channelId);
+      const m = system.detector.getStatus(session.channelId, undefined, { settle: false });
       const opts = system.detector.getOptions(session.channelId);
       const tuning = system.getTuningSnapshot(session.channelId);
       const tunedAt =
@@ -2058,10 +2120,10 @@ export function apply(ctx: Context, config: PluginOptions): void {
     const refusal = scribeScopeRefusal(config, channelId);
     if (refusal !== undefined) return refusal;
     if (system.detector.isManualRecording(channelId)) {
-      const buffered = system.detector.getStatus(channelId).bufferedCount;
+      const buffered = system.detector.getStatus(channelId, undefined, { settle: false }).bufferedCount;
       return `[PATCHOULI] 自动书记开始（群 ${channelId}）：已在记录中，当前缓冲 ${buffered} 条。`;
     }
-    const before = system.detector.getStatus(channelId);
+    const before = system.detector.getStatus(channelId, undefined, { settle: false });
     const metrics = system.detector.startManualSession(channelId);
     const forced = before.phase === 'BURSTING' ? '' : `，已从 ${before.phase} 强制进入 BURSTING`;
     return `[PATCHOULI] 自动书记开始（群 ${channelId}）：当前缓冲 ${metrics.bufferedCount} 条${forced}。`;
@@ -2075,7 +2137,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
     }
     const channelId = session.channelId;
     const wasRecording = system.detector.isManualRecording(channelId);
-    const before = system.detector.getStatus(channelId);
+    const before = system.detector.getStatus(channelId, undefined, { settle: false });
     // `stopManualSession` 经 `onManualSessionEnd('stop')` 回调清档；这里再显式删一次，
     // 覆盖「未在录制但磁盘上仍有残留」的边角（`remove` 幂等，重复调用无副作用）。
     system.detector.stopManualSession(channelId);

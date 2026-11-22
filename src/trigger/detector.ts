@@ -1108,7 +1108,13 @@ export class BurstQuiescenceDetector {
    * 读取某群的节奏度量；缺省按「逻辑当前时间」结算（定时器失效时可作为手动驱动）。
    * 传入 `at` 可用于离线仿真推进时间。
    */
-  getStatus(channelId: string, at?: number): CadenceMetrics {
+  /**
+   * 取节奏快照。
+   *
+   * `options.settle === false` 时**纯读**：不推进结算、不重排定时器。Web 轮询必须走这条路——
+   * 否则打开监控页等于用 5s 轮询驱动 `finalize`，把「看」变成「触发交付」。
+   */
+  getStatus(channelId: string, at?: number, options: { settle?: boolean } = {}): CadenceMetrics {
     const state = this.states.get(channelId);
     if (!state) {
       const baselineRate = this.baseline.getRate(channelId);
@@ -1133,8 +1139,10 @@ export class BurstQuiescenceDetector {
         ? Math.max(at, state.lastMessageTime)
         : this.logicalNow(state);
 
-    this.settleDueSafely(state, now);
-    this.rearm(state);
+    if (options.settle !== false) {
+      this.settleDueSafely(state, now);
+      this.rearm(state);
+    }
     return this.metrics(state, now);
   }
 
@@ -1388,6 +1396,26 @@ export class BurstQuiescenceDetector {
   getOptions(channelId: string): TriggerOptions {
     const state = this.states.get(channelId);
     return { ...(state ? state.options : this.defaults) };
+  }
+
+  /**
+   * 回收长期空闲的群聊状态，返回被回收的 channelId。
+   *
+   * 按频道常驻的结构（states/baseline/trackers/recent/timers…）此前只有 `reset()` 能清，
+   * 而 `reset()` 只由显式操作触发——机器人加入的群只增不减。这里按「无未结讨论 + 空闲超过阈值」
+   * 判定：这些群的缓冲已空、基线也已衰减到地板，重建成本可忽略。
+   */
+  sweepIdleChannels(idleMs: number, now: number = this.clock()): string[] {
+    const removed: string[] = [];
+    for (const [channelId, state] of [...this.states]) {
+      if (state.phase === 'SUMMARIZING') continue;
+      // 只看「有没有未结讨论」：`window` 里的历史条目本身就是要被回收的陈旧状态。
+      if (state.buffer.length > 0) continue;
+      if (now - state.lastMessageTime < idleMs) continue;
+      this.reset(channelId);
+      removed.push(channelId);
+    }
+    return removed;
   }
 
   /** 重置单个群聊；不传 channelId 时清空全部（含基线）。 */
