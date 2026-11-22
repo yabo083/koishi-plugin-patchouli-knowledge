@@ -21,6 +21,7 @@ const TARGET = path.resolve(process.argv[2] ?? path.join(REPO, '..', 'patchouli-
 const WHITELIST = [
   'LICENSE',
   'README.md',
+  '.github',
   'package.json',
   'pnpm-lock.yaml',
   'tsconfig.json',

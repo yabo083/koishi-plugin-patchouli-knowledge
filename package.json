@@ -26,7 +26,10 @@
     "cdc",
     "knowledge-base",
     "patchouli",
-    "burst-detection"
+    "burst-detection",
+    "koishi-plugin",
+    "chatbot",
+    "discord"
   ],
   "peerDependencies": {
     "koishi": "^4.18.0"
@@ -40,5 +43,6 @@
     "description": {
       "zh": "「不动的大图书馆」：基于聊天频率自适应突发感知的迟智群聊思维碰撞总结，自动沉淀为 llmwiki 本地知识库"
     }
-  }
+  },
+  "author": "yabo083"
 }
