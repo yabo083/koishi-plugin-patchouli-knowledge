@@ -145,6 +145,11 @@ export class LocalStore {
   private readonly now: () => number;
   private snapshot: StoreDocument | undefined;
   private queue: Promise<void> = Promise.resolve();
+  /**
+   * 库文件解析失败且已隔离时为 `true`：此时**拒绝写入**。
+   * 以空库继续跑会让下一次 commit 把空表写回原路径，整库元数据只剩隔离副本。
+   */
+  private corrupted = false;
 
   constructor(config: WikiStorageConfig, options: LocalStoreOptions = {}) {
     if (!config || typeof config.wikiDir !== 'string' || config.wikiDir.trim() === '') {
@@ -518,7 +523,10 @@ export class LocalStore {
       parsed = parseDocument(raw);
     } catch {
       // 解析失败只在没有并发落盘时隔离：并发的 commit 已经用合法内容覆盖了同一路径。
-      if (this.snapshot === undefined) await this.quarantineCorruptFile();
+      if (this.snapshot === undefined) {
+        this.corrupted = true;
+        await this.quarantineCorruptFile();
+      }
     }
     this.snapshot ??= parsed ?? emptyDocument();
     return this.snapshot;
@@ -554,6 +562,9 @@ export class LocalStore {
   }
 
   private async commit(next: StoreDocument): Promise<void> {
+    if (this.corrupted) {
+      throw new Error('store.json 解析失败且已隔离；已拒绝以空库覆盖。检查 .corrupt-* 备份后重启即可恢复写入');
+    }
     const directory = nodePath.dirname(this.filePath);
     await fs.mkdir(directory, { recursive: true });
     const payload = `${JSON.stringify(next, null, this.pretty ? 2 : 0)}\n`;
@@ -572,9 +583,11 @@ export class LocalStore {
     const backupPath = `${this.filePath}.corrupt-${this.now()}`;
     try {
       await fs.rename(this.filePath, backupPath);
-      console.warn(`[patchouli-knowledge] 本地存储已损坏，已隔离到 ${backupPath}，以空库启动`);
+      console.warn(
+        `[patchouli-knowledge] 本地存储已损坏，已隔离到 ${backupPath}；重启前拒绝写入（避免空库覆盖）`,
+      );
     } catch (error) {
-      console.warn('[patchouli-knowledge] 本地存储已损坏且无法隔离，将以空库启动', error);
+      console.warn('[patchouli-knowledge] 本地存储已损坏且无法隔离；重启前拒绝写入', error);
     }
   }
 

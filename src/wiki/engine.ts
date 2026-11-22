@@ -226,6 +226,38 @@ export class WikiEngine {
     this.now = options.now ?? Date.now;
   }
 
+  /**
+   * 从现有词条文件重建 id → 标题 索引（启动时调用一次）。
+   *
+   * `knownTitles` 是「改名时要知道旧标题」的唯一内存来源；进程重启后它是空的，
+   * 于是改名只 upsert 新标题、旧标题的索引行永久残留。这里按 `<id>.md` 的 H1 回填。
+   */
+  async hydrateKnownTitles(): Promise<number> {
+    let hydrated = 0;
+    let names: string[];
+    try {
+      names = await fs.readdir(this.entryDir);
+    } catch {
+      return 0;
+    }
+    for (const name of names) {
+      if (!name.endsWith('.md')) continue;
+      const id = name.slice(0, -'.md'.length);
+      if (this.knownTitles.has(id)) continue;
+      try {
+        const text = await fs.readFile(nodePath.join(this.entryDir, name), 'utf8');
+        const title = parseEntryMarkdown(text).title;
+        if (typeof title === 'string' && title.trim().length > 0) {
+          this.knownTitles.set(id, sanitizeTitle(title));
+          hydrated += 1;
+        }
+      } catch {
+        // 单个坏文件不影响其余索引重建
+      }
+    }
+    return hydrated;
+  }
+
   /** llmwiki 根目录（绝对路径）。 */
   get wikiDir(): string {
     return this.rootDir;

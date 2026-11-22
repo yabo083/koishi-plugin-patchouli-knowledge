@@ -198,11 +198,20 @@ function clip(text, limit) {
   return raw.slice(0, limit - 1) + '…';
 }
 
+/* 请求超时：没有它，一个挂死的连接会让 status 轮询链永久停摆（promise 永不 settle）。 */
+const REQUEST_TIMEOUT_MS = 15000;
 function requestJson(url, options) {
-  return fetch(url, Object.assign({ credentials: 'same-origin' }, options)).then((res) => {
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  return fetch(url, Object.assign({ credentials: 'same-origin' }, options, { signal: controller.signal }))
+    .then((res) => {
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }, (err) => {
+      clearTimeout(timer);
+      throw err;
+    });
 }
 
 function tip(text, pos) {

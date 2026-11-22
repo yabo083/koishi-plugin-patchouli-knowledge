@@ -849,6 +849,9 @@ export class PatchouliKnowledgeSystem {
    */
   private async initialize(): Promise<void> {
     await this.ensureStorageLayout();
+    // 重启后 knownTitles 是空的：不回填会让「改名」只写新标题、旧索引行永久残留。
+    const hydrated = await this.wikiEngine.hydrateKnownTitles();
+    if (hydrated > 0) this.logger?.info(`[Patchouli] 已从现有词条重建标题索引：${hydrated} 条`);
     await this.restoreTopicSettings();
     await this.restoreCardSettings();
     await this.restoreCustomPrompt();

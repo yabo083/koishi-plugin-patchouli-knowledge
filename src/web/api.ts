@@ -546,10 +546,17 @@ function parseEntryBody(raw: unknown): EntryBodyParseResult {
  *
  * 正文缺失（`path` 未回填或文件已被删除）时退回纯元数据，响应结构对前端保持稳定。
  */
+/** 详情接口回传正文的字符上限（约 600KB UTF-8）。 */
+const MAX_DETAIL_MARKDOWN_CHARS = 200_000;
+
 async function buildEntryDetail(record: WikiEntryRecord): Promise<Record<string, unknown>> {
   if (!record.path) return { ...record };
   try {
-    const md = await fs.readFile(record.path, 'utf8');
+    // 正文按字符上限回传：10MB 词条实测会产出 21MB JSON 并让服务端 RSS +82MB。
+    // 截断时明确告知前端（`markdownTruncated`），编辑页据此拒绝保存，避免用半截正文覆盖原文。
+    const rawMarkdown = await fs.readFile(record.path, 'utf8');
+    const markdownTruncated = rawMarkdown.length > MAX_DETAIL_MARKDOWN_CHARS;
+    const md = markdownTruncated ? rawMarkdown.slice(0, MAX_DETAIL_MARKDOWN_CHARS) : rawMarkdown;
     const parsedParticipants = parseMarkdownParticipants(md);
     const narrative = parseMarkdownNarrative(md);
     const glossary = parseMarkdownGlossary(md);
@@ -561,6 +568,7 @@ async function buildEntryDetail(record: WikiEntryRecord): Promise<Record<string,
       kind: record.kind ?? parseMarkdownKind(md),
       participants: parsedParticipants.length > 0 ? parsedParticipants : record.participants,
       markdown: md,
+      markdownTruncated,
       debateMatrix: parseMarkdownDebateMatrix(md).map(plainDebatePoint),
       consensus: parseMarkdownBulletSection(md, '共识').map(plainText),
       openQuestions: parseMarkdownBulletSection(md, '分歧').map(plainText),

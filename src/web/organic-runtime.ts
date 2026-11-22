@@ -589,8 +589,14 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
     return ' data-tip="' + esc(text) + '" data-tip-pos="' + (pos || "bottom") + '"';
   }
 
+  var REQUEST_TIMEOUT_MS = 15000;
+
   function getJson(url, options) {
-    return fetch(url, Object.assign({ credentials: "same-origin" }, options)).then(function (res) {
+    /* 请求超时：没有它，一个挂死的连接会让 status 轮询链永久停摆（promise 永不 settle）。 */
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
+    return fetch(url, Object.assign({ credentials: "same-origin" }, options, { signal: controller.signal })).then(function (res) {
+      clearTimeout(timer);
       if (!res.ok) throw new Error("HTTP " + res.status);
       return res.json();
     });
