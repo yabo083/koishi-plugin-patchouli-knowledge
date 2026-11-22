@@ -129,11 +129,12 @@ test('LATEST-01: /api/status 的最新消息只缓存被接受的群，无消息
   assert.equal(aCtx.body.latestMessage.content, '第二条');
   assert.equal(aCtx.body.latestMessage.timestamp, 1_700_000_003_000);
 
-  // 4. 缺省群回落：另一群仍是 null，互不串味
+  // 4. 缺省群 = 宿主配置的第一个频道；回传的必须属于该群，绝不串味
   const defaultCtx = koaContext({});
   await routes.status(defaultCtx);
-  assert.equal(defaultCtx.body.channelId, '854365377');
-  assert.equal(defaultCtx.body.latestMessage, null, '缺省群未接受消息时不得借用他群消息');
+  assert.equal(defaultCtx.body.channelId, 'group-a', '缺省群取宿主配置的第一个频道');
+  assert.equal(defaultCtx.body.latestMessage.channelId, 'group-a', '缺省查询不得回传他群消息');
+  assert.equal(defaultCtx.body.latestMessage.id, 'accepted-2');
 
   // 5. 全局关闭时接受路径直接短路
   const disabledDir = path.join(TMP_ROOT, 'latest-disabled');

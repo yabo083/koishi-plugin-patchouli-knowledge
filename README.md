@@ -1,7 +1,7 @@
 # Patchouli Knowledge (不动的大图书馆)
 
 > 东方幻想乡·帕秋莉·诺蕾姬代号工程：基于自适应群聊频率突发感知的迟智（Post-hoc Deliberate）知识沉淀、llmwiki 知识库与 LLMWiki 知识阅读器插件。
-> 架构指引：遵循 `[[共置声明式上下文工程 CDC]]` 规范与 `E:\Codes\AI\AGENTS.md` 六柱架构（位于 `projects/patchouli-knowledge`）。
+> 一个 Koishi 4.x 插件：在群聊讨论**平息之后**再动手，把思维碰撞沉淀成可检索的 llmwiki 词条，并自带一个零依赖的知识阅读器。
 
 ---
 
@@ -195,7 +195,7 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 ### 3.1 迟智特性 (Post-hoc Deliberation)
 - **不打扰现场**：群友激烈论战与高频交锋期间，触发器进入 `BURSTING` 阶段仅在内存/缓冲区静默收集讨论上下文，严禁插话打断心流。
 - **平息判定 (Quiescence Window)**：当瞬时速率降至常态基准门限以下，并维持平静度过平息观察期（默认 300 秒）且无次级突发，才激活知识萃取。
-- **绝对静默红线**：针对内测群 `854365377`，默认 `notifyOnSummarized = false`。沉淀完成后仅落盘并更新数据库与 WebUI，**绝不主动发出任何群聊消息**。
+- **绝对静默红线**：`notifyOnSummarized` 默认 `false`——沉淀完成后只落盘并更新数据库与 WebUI，**绝不主动向群里发消息**。群内一切输出都必须由群友主动指令触发。
 
 ### 3.2 自适应节奏基准 (Adaptive Cadence Baseline)
 - 结合滑动窗口（默认 60s）与长期 EWMA 动态基线；
@@ -282,7 +282,7 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 - 每日主题校准只写库，不做频道推送；**知识周报**按 `topicDelivery.cron` 的 cron 表达式（默认每周一 04:30，`Asia/Shanghai`）向所选群相册上传一张近 7 天主题总结卡，不逐主题日常灌相册；
 - 调度器由 `ctx['miyako-delivery'].scheduleCron` 提供，**触发规则归本插件**：改表达式保存即重新排程；表达式无效时不排程并留告警，绝不静默改期；
 - 相册候选由插件自动探测（白名单群 ∪ 机器人所在全部群，每 15 分钟复探一次），通过 `ctx.schema.set('patchouli.album', …)` 注入控制台 `Schema.dynamic` 下拉，**在线页面即时生效**，不需要重启插件；单群探测失败时保留该群上一次的候选；
-- 测试群 `836510950` 是唯一跨群读取全库的群：`.search` / `.recent` 在该群自动去掉 channel 过滤；
+- 可用 `testChannel` 指定一个测试群：该群内 `.search` / `.recent` 自动去掉 channel 过滤，跨群读取全库；
 - 测试群可发 `patchouli.deliver-test` 一次验证文本、静默文本、PNG 卡片与相册四种形态；
 - `patchouli.ask <问题>`：**检索前置、零幻觉**——先查本地真实词条，0 条直接答「馆里未曾记载过此事」，绝不唤醒模型编造；1 条直接命中，多条按编号选择（TTL 5 分钟，只有持选择态的问询者发纯数字才会被消费），同一问询者最小间隔 3 秒 / 每分钟 8 次；
 - 命中优先输出卡片图（宿主提供 puppeteer 时），否则回 1~3 行纯文本；卡片为自包含 PNG（米白底、720px 宽、无脚本无外链），超长按底部截断；不再输出任何公开链接；
@@ -300,9 +300,9 @@ $\Theta_{\text{cool}}=1.1\times\max(11.2,\ 12)=13.2$。火要烧过 30 才算点
 plugins:
   patchouli-knowledge:
     enabled: true
-    channels:
-      - '854365377'          # 内测群号（留空则对所有群生效）
-      - '966138163'          # 内测群号（默认白名单，同样绝对静默）
+    channels:                # 群聊白名单；留空 = 监听全部群
+      - '123456789'          # 示例群号，换成你自己的
+      - '987654321'
     notifyOnSummarized: false # 绝对静默原则（严禁主动往群内发消息）
     trigger:
       windowSizeSeconds: 60   # 瞬时滑动窗口 (秒)
@@ -381,12 +381,6 @@ npm run typecheck
 
 ---
 
-## 7. CDC 上下文导航表 (Context Map)
+## 8. 许可证
 
-- L0: `AGENTS.md` (宪法与任务路由)
-- L1: `roadmap.md` & `.context/{DECISIONS,STATE,LESSONS}.md`
-- L2: `src/trigger/README.md` (自适应突发数学原理与状态机)
-- L2: `src/dispatcher/README.md` (Prompt 矩阵与 ChatLuna 调度时序)
-- L2: `src/wiki/README.md` (llmwiki 契约与单行索引规范)
-- L2: `src/plugin/README.md` (Koishi 交互与生命周期)
-- L4: `tests/test-suite.md` (核心行为测试规格)
+MIT。见 [LICENSE](LICENSE)。

@@ -17,7 +17,7 @@ function createEntry(overrides = {}) {
   return {
     id: '2026-11-16-plain-text',
     title: '隐匿状态会对队友造成额外的生存压力',
-    channelId: 'qq-group-966138163',
+    channelId: 'qq-group-100000001',
     date: '2026-11-16',
     status: 'tentative',
     tags: ['隐匿状态'],
@@ -95,7 +95,7 @@ test('PLAIN-03: 卡片视图（toPublicView）拿到的是纯文本论据', () =
     {
       id: '2026-11-16-plain-text',
       title: '隐匿状态会对队友造成额外的生存压力',
-      channelId: 'qq-group-966138163',
+      channelId: 'qq-group-100000001',
       date: '2026-11-16',
       status: 'tentative',
       tags: ['隐匿状态'],
@@ -128,7 +128,7 @@ test('PLAIN-04: 展厅详情接口（GET /api/entries/:id）同样摊平 LaTeX',
   const record = {
     id: '2026-11-16-plain-text',
     title: '隐匿状态会对队友造成额外的生存压力',
-    channelId: 'qq-group-966138163',
+    channelId: 'qq-group-100000001',
     date: '2026-11-16',
     status: 'tentative',
     tags: ['隐匿状态'],

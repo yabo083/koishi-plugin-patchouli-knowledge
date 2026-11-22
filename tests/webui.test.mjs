@@ -28,7 +28,8 @@ test('WEBUI-01: HTML 模板渲染与 llmwiki 术语要素检验', () => {
   const html = renderLibraryHtml('/patchouli');
   assert.ok(html.includes('LLMWiki 知识阅读器'), '标题应为 LLMWiki 知识阅读器');
   assert.ok(html.includes('争点对照') && html.includes('讨论脉络'), '详情页必须以讨论脉络为主体、争点对照为索引');
-  assert.ok(html.includes('854365377'), '应默认预填内测群号 854365377');
+  // 公开产物不得预置任何真实群号：作用域由宿主配置与频道列表决定
+  assert.equal(html.includes("'100000000'"), false, '页面不得硬编码真实群号');
   assert.equal((html.match(/class="ptx-tab[" ]/g) || []).length, 3, '恰好三个核心页签（词条 / 主题 / 监控）');
   assert.ok(html.includes('data-stage="topics"') && html.includes('主题'), '第二个核心页签必须是主题');
   assert.ok(html.includes('跨时间主题聚合'), '主题页签须说明它是跨时间的聚合视图');
@@ -48,7 +49,7 @@ test('WEBUI-03: 阅读器内嵌组件结构与拖拽收回引擎检验', () => {
   assert.ok(dockHtml.includes('function floatWindow'), '内嵌组件首次拖拽必须转为浮动层');
   assert.ok(dockHtml.includes('IDLE_MS = 5000'), '静置 5 秒应自动收回');
   assert.ok(dockHtml.includes('data-tip'), '说明文字必须收敛于 hover 浮层');
-  assert.ok(dockHtml.includes('854365377'), '应包含内测群标识');
+  assert.equal(dockHtml.includes("'100000000'"), false, '内嵌组件不得硬编码真实群号');
   assert.ok(dockHtml.includes('LLMWiki 知识阅读器'), '大标题应为 LLMWiki 知识阅读器');
   assert.ok(dockHtml.includes('ptxDockRoot'), '必须以独立根节点隔离样式');
 });
@@ -91,7 +92,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
         { timestamp: 1700000010000, count: 5 },
       ].slice(-limit),
     getLatestMessage: (channelId) =>
-      channelId === '854365377'
+      channelId === '100000000'
         ? { id: 'latest-msg-1', channelId, userName: '甲', content: '[图片] 只读横条', timestamp: 1700000010000, elements: [{ type: 'text', text: '[图片] 只读横条' }] }
         : null,
     localStore: {
@@ -99,7 +100,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
         {
           id: '2026-10-25-ai-debate',
           title: '大模型思维链与系统二架构之争',
-          channelId: '854365377',
+          channelId: '100000000',
           date: '2026-10-25',
           status: 'verified',
           tags: ['AI架构', '思维链'],
@@ -126,13 +127,13 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
   const entriesCtx = { params: {}, query: {}, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET:/patchouli/api/entries')(entriesCtx);
   assert.equal(entriesCtx.body.length, 1);
-  assert.equal(entriesCtx.body[0].channelId, '854365377');
+  assert.equal(entriesCtx.body[0].channelId, '100000000');
 
   // 3. 验证 API: 监控指标
   assert.ok(routes.has('GET:/patchouli/api/status'));
-  const statusCtx = { params: {}, query: { channelId: '854365377' }, request: {}, status: 200, body: null, set: () => {} };
+  const statusCtx = { params: {}, query: { channelId: '100000000' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET:/patchouli/api/status')(statusCtx);
-  assert.equal(statusCtx.body.channelId, '854365377');
+  assert.equal(statusCtx.body.channelId, '100000000');
   assert.equal(statusCtx.body.phase, 'BURSTING');
   assert.equal(statusCtx.body.options.burstMultiplier, 2.5);
   assert.deepEqual(
@@ -152,7 +153,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
 
   // 3b. 验证 API: 单独拉取流量序列（limit 截取 + 上限 60）
   assert.ok(routes.has('GET:/patchouli/api/series'));
-  const seriesCtx = { params: {}, query: { channelId: '854365377', limit: '2' }, request: {}, status: 200, body: null, set: () => {} };
+  const seriesCtx = { params: {}, query: { channelId: '100000000', limit: '2' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET:/patchouli/api/series')(seriesCtx);
   assert.deepEqual(
     seriesCtx.body.traffic,
@@ -165,7 +166,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
   assert.equal(seriesCtx.body.sampleMs, 5000, '采样间隔必须为 5 秒');
   assert.equal(typeof seriesCtx.body.serverTime, 'number');
   assert.equal('series' in seriesCtx.body, false, '旧 series 字段必须彻底移除');
-  const seriesCapCtx = { params: {}, query: { channelId: '854365377', limit: '9999' }, request: {}, status: 200, body: null, set: () => {} };
+  const seriesCapCtx = { params: {}, query: { channelId: '100000000', limit: '9999' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET:/patchouli/api/series')(seriesCapCtx);
   assert.equal(seriesCapCtx.body.limit, 60, 'limit 上限必须收敛到 60 点');
 
@@ -176,7 +177,7 @@ test('WEBUI-02: Web 路由与 API 交互模拟', async () => {
     query: {},
     request: {
       body: {
-        channelId: '854365377',
+        channelId: '100000000',
         options: { burstMultiplier: 3.0, quiescenceSeconds: 180 },
       },
     },

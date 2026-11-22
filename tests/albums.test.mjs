@@ -80,21 +80,21 @@ test('ALBUM-01: 投递服务优先，服务空列表时回退 bot 直查', async
 
 test('ALBUM-02: 相册分页读取 data 内的 attach_info / has_more（SnowLuma 响应形状）', async () => {
   const { bot, calls } = fakeBot({
-    groups: ['635492503'],
+    groups: ['100000003'],
     albums: {
-      '635492503': [
+      '100000003': [
         page([album('p1', '第一页')], 'page-1'),
         page([album('p2', '第二页')], 'page-2'),
         page([album('p3', '第三页')]),
       ],
     },
   });
-  const albums = await probeGroupAlbums({ groupIds: ['635492503'], bots: [bot] });
+  const albums = await probeGroupAlbums({ groupIds: ['100000003'], bots: [bot] });
   assert.deepEqual(albums.map((item) => item.albumId), ['p1', 'p2', 'p3']);
   const listCalls = calls.filter((call) => call.action === 'get_qun_album_list');
   assert.equal(listCalls.length, 3);
   assert.equal(listCalls[1].params.attach_info, 'page-1', '第二页必须带上第一页的 attach_info');
-  assert.equal(albums[0].groupName, '群635492503');
+  assert.equal(albums[0].groupName, '群100000003');
 });
 
 test('ALBUM-03: 单群本轮探测为空时保留旧候选，其它群正常覆盖', async () => {
@@ -134,8 +134,8 @@ test('ALBUM-05: 候选 union 以空值为首（新行默认不上传），保留
 
 test('ALBUM-06: 频道条目归一成群号，非 OneBot 条目丢弃', () => {
   assert.deepEqual(
-    channelGroupIds(['854365377', 'onebot:966138163', 'onebot:group:836510950', ' telegram:1', 'onebot:private:2']),
-    ['854365377', '966138163', '836510950'],
+    channelGroupIds(['100000000', 'onebot:100000001', 'onebot:group:100000002', ' telegram:1', 'onebot:private:2']),
+    ['100000000', '100000001', '100000002'],
   );
 });
 

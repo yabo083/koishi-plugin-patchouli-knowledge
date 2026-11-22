@@ -1281,7 +1281,10 @@ export function registerWebUi(
 
   // 4. API: 监控指标（含 5 秒粒度真实流量桶，供面板按真实时间轴绘制曲线）
   router.get(`${cleanBase}/api/status`, async (kCtx: KoishiKoaContext) => {
-    const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
+    // 未指定群时取宿主配置的第一个频道；不硬编码任何真实群号。
+    const configuredChannels = Array.isArray(system.config?.channels) ? system.config.channels : [];
+    const channelId =
+      typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : (configuredChannels[0] ?? '');
     const metrics = system.detector.getStatus(channelId);
     const options = system.detector.getOptions(channelId);
     const dispatcherConfig = dispatcherConfigOf(system);
@@ -1327,7 +1330,10 @@ export function registerWebUi(
 
   // 4b. API: 单独拉取流量序列（缺省 60 点，上限 60 点）
   router.get(`${cleanBase}/api/series`, (kCtx: KoishiKoaContext) => {
-    const channelId = typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : '854365377';
+    // 未指定群时取宿主配置的第一个频道；不硬编码任何真实群号。
+    const configuredChannels = Array.isArray(system.config?.channels) ? system.config.channels : [];
+    const channelId =
+      typeof kCtx.query.channelId === 'string' ? kCtx.query.channelId : (configuredChannels[0] ?? '');
     const rawLimit = typeof kCtx.query.limit === 'string' ? Number.parseInt(kCtx.query.limit, 10) : Number.NaN;
     const limit = Number.isFinite(rawLimit) ? Math.min(TRAFFIC_CAPACITY, Math.max(1, rawLimit)) : TRAFFIC_CAPACITY;
     const payload: TrafficSeries & { limit: number } = {

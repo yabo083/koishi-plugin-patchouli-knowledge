@@ -398,7 +398,7 @@ test('SCRIBE-STORE-10: logon 范围校验——插件停用 / 非白名单群明
     '空白名单项按 channelScope 的同一口径处理（不等于「监听全部群」）',
   );
 
-  // 缺省配置的 channels 白名单非空：名单外的群同样拒绝。
-  assert.match(scribeScopeRefusal(Config({}), 'group-9'), /不在 channels 白名单/u);
-  assert.equal(scribeScopeRefusal(Config({}), '854365377'), undefined);
+  // 公开版本默认不预置任何真实群号：缺省配置的 channels 为空 = 监听全部群
+  assert.equal(scribeScopeRefusal(Config({}), 'group-9'), undefined, '缺省空白名单必须放行');
+  assert.equal(scribeScopeRefusal(Config({}), '100000000'), undefined);
 });

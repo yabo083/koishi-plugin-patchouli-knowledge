@@ -143,7 +143,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
   const latestCalls = [];
   const latestMessage = {
     id: 'msg-status-1',
-    channelId: '854365377',
+    channelId: '100000000',
     userName: '甲',
     content: '[图片] 只读横条',
     timestamp: 1_700_000_012_000,
@@ -153,7 +153,7 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
   const { router, routes } = createRouterDouble();
   const system = {
     media: { stats: async () => ({ pending: 0, used: 0 }), metrics: { produced: 0, failed: 0, consumed: 0, swept: 0 } },
-    config: { channels: ['854365377'] },
+    config: { channels: ['100000000'] },
     localStore: { listChannels: async () => [] },
     detector: {
       getStatus: () => ({ currentRate: 6, baselineRate: 2, phase: 'BURSTING', bufferedCount: 3 }),
@@ -173,10 +173,10 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
   registerWebUi({ router }, system, '/patchouli');
 
   // 1. /api/status：指标 + traffic + sampleMs + serverTime，且旧 series 字段彻底消失
-  const statusCtx = { params: {}, query: { channelId: '854365377' }, request: {}, status: 200, body: null, set: () => {} };
+  const statusCtx = { params: {}, query: { channelId: '100000000' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET /patchouli/api/status')(statusCtx);
 
-  assert.equal(statusCtx.body.channelId, '854365377');
+  assert.equal(statusCtx.body.channelId, '100000000');
   assert.equal(statusCtx.body.phase, 'BURSTING');
   assert.equal(statusCtx.body.options.burstMultiplier, 2.5);
   assert.deepEqual(statusCtx.body.traffic, traffic, '状态响应必须携带真实 5 秒流量桶');
@@ -184,13 +184,13 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
   assert.equal(typeof statusCtx.body.serverTime, 'number', '必须回传服务器墙钟供前端对齐时间轴');
   assert.ok(Math.abs(statusCtx.body.serverTime - Date.now()) < 5000, 'serverTime 必须为当前服务器墙钟');
   assert.deepEqual(statusCtx.body.latestMessage, latestMessage, '状态响应必须附带当前群最新消息预览');
-  assert.equal(latestCalls[0], '854365377', 'latestMessage 必须按请求群取值');
+  assert.equal(latestCalls[0], '100000000', 'latestMessage 必须按请求群取值');
   assert.equal('series' in statusCtx.body, false, '旧 series 字段必须彻底移除');
 
   // 2. /api/series：同新契约，limit 截取最近 N 点
-  const seriesCtx = { params: {}, query: { channelId: '854365377', limit: '2' }, request: {}, status: 200, body: null, set: () => {} };
+  const seriesCtx = { params: {}, query: { channelId: '100000000', limit: '2' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET /patchouli/api/series')(seriesCtx);
-  assert.equal(seriesCtx.body.channelId, '854365377');
+  assert.equal(seriesCtx.body.channelId, '100000000');
   assert.equal(seriesCtx.body.limit, 2);
   assert.deepEqual(seriesCtx.body.traffic, traffic.slice(-2), 'limit 必须截取最近 N 个流量桶');
   assert.equal(seriesCtx.body.sampleMs, TRAFFIC_SAMPLE_MS);
@@ -198,20 +198,20 @@ test('API-TRAFFIC-01: /api/status 与 /api/series 回传 traffic + sampleMs + se
   assert.equal('series' in seriesCtx.body, false, '旧 series 字段必须彻底移除');
 
   // 3. limit 越界收敛：上限 60，下限 1
-  const capCtx = { params: {}, query: { channelId: '854365377', limit: '9999' }, request: {}, status: 200, body: null, set: () => {} };
+  const capCtx = { params: {}, query: { channelId: '100000000', limit: '9999' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET /patchouli/api/series')(capCtx);
   assert.equal(capCtx.body.limit, TRAFFIC_CAPACITY, 'limit 上限必须收敛到 60 点');
   assert.equal(calls[calls.length - 1].limit, TRAFFIC_CAPACITY, '必须以收敛后的 limit 调用 getTraffic');
 
-  const zeroCtx = { params: {}, query: { channelId: '854365377', limit: '0' }, request: {}, status: 200, body: null, set: () => {} };
+  const zeroCtx = { params: {}, query: { channelId: '100000000', limit: '0' }, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET /patchouli/api/series')(zeroCtx);
   assert.equal(zeroCtx.body.limit, 1, 'limit 下限必须收敛到 1 点');
 
   // 4. 缺省 channelId 回落到内测群
   const defaultCtx = { params: {}, query: {}, request: {}, status: 200, body: null, set: () => {} };
   await routes.get('GET /patchouli/api/status')(defaultCtx);
-  assert.equal(defaultCtx.body.channelId, '854365377');
-  assert.equal(calls[calls.length - 1].channelId, '854365377');
+  assert.equal(defaultCtx.body.channelId, '100000000');
+  assert.equal(calls[calls.length - 1].channelId, '100000000');
   assert.deepEqual(defaultCtx.body.traffic, traffic, '缺省群同样返回完整流量桶');
 });
 
@@ -724,7 +724,7 @@ test('API-OBS-01: 宿主缺 shadowLedger 时 /api/status 回零值而不是 500'
   const { router, routes } = createRouterDouble();
   registerWebUi({ router }, statusHost(), '/patchouli');
 
-  const ctx = statusCtx({ channelId: '854365377' });
+  const ctx = statusCtx({ channelId: '100000000' });
   await routes.get('GET /patchouli/api/status')(ctx);
 
   assert.equal(ctx.status, 200, '缺可观测性切片不得把监控页打成 500');
@@ -737,7 +737,7 @@ test('API-OBS-01: 宿主缺 shadowLedger 时 /api/status 回零值而不是 500'
     statusHost({ shadowLedger: { stats: () => ({ written: 7, failed: 1, lastWriteAt: 1234 }) } }),
     '/patchouli',
   );
-  const realCtx = statusCtx({ channelId: '854365377' });
+  const realCtx = statusCtx({ channelId: '100000000' });
   await withLedger.routes.get('GET /patchouli/api/status')(realCtx);
   assert.deepEqual(realCtx.body.observability, { written: 7, failed: 1, lastWriteAt: 1234 });
 });

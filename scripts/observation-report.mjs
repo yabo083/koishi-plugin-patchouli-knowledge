@@ -5,7 +5,7 @@
  * 用法（本地或服务器均可，只读）：
  *   node scripts/observation-report.mjs <wikiDir> [--since YYYY-MM-DD]
  *
- *   <wikiDir> 例如 /root/.koishi/data/instances/default/data/llmwiki
+ *   <wikiDir> 例如 /path/to/koishi/data/instances/default/data/llmwiki
  *   脚本读取：observability/shadow-*.jsonl（裁决台账）、discards/*.json（丢弃/失败留证）、
  *             store.json（已落库词条）。
  *

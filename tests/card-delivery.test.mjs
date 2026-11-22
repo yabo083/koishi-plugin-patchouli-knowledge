@@ -85,14 +85,14 @@ test('DELIVERY-02: 有 delivery 服务时全量委托并归一化结果', async 
     },
   };
 
-  const outcome = await deliverElements(ctx, { channelId: 'onebot:854365377' }, ['hello'], {
+  const outcome = await deliverElements(ctx, { channelId: 'onebot:100000000' }, ['hello'], {
     scope: 'patchouli',
     dedupeKey: 'entry-1',
   });
 
   assert.deepEqual(outcome, { ok: true, attempts: 2, messageId: 'svc-1' });
   assert.equal(captured.length, 1);
-  assert.equal(captured[0].target.channelId, 'onebot:854365377');
+  assert.equal(captured[0].target.channelId, 'onebot:100000000');
   assert.deepEqual(captured[0].elements, ['hello']);
   assert.equal(captured[0].scope, 'patchouli');
   assert.equal(captured[0].dedupeKey, 'entry-1');
@@ -127,7 +127,7 @@ test('DELIVERY-04: 无 delivery 服务时频道目标也显式失败，绝不绕
   const group = createBot('onebot');
   const ctx = { bots: [group.bot] };
 
-  const outcome = await deliverElements(ctx, { channelId: 'onebot:854365377' }, ['hello']);
+  const outcome = await deliverElements(ctx, { channelId: 'onebot:100000000' }, ['hello']);
   assert.equal(outcome.ok, false);
   assert.equal(outcome.error.code, 'NO_DELIVERY_SERVICE');
   assert.equal(outcome.attempts, 0);

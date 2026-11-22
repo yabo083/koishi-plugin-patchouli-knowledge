@@ -199,5 +199,11 @@ export function organicIds(prefix: string): OrganicIds {
   };
 }
 
-export const PATCHOULI_CHANNEL = '854365377';
-export const PATCHOULI_CHANNELS: readonly string[] = [PATCHOULI_CHANNEL, '966138163'];
+/**
+ * 频道作用域的兜底值。
+ *
+ * 刻意留空：订阅哪些群由宿主配置（`channels`）决定，界面在拿到频道列表前不该假设任何
+ * 真实群号——公开版本里硬编码群号既泄露部署信息，也会让新宿主把请求打到别人的群上。
+ */
+export const PATCHOULI_CHANNEL = '';
+export const PATCHOULI_CHANNELS: readonly string[] = [];

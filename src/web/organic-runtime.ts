@@ -1745,7 +1745,9 @@ export function organicRuntime(options: OrganicRuntimeOptions): string {
   /* ---------------- 数据 ---------------- */
 
   function channelScopeId() {
-    return state.channel && state.channel !== "all" ? state.channel : CHANNEL;
+    if (state.channel && state.channel !== "all") return state.channel;
+    /* 「全部」在服务端按单群读取时，取宿主配置里的第一个群；没有频道列表才落到兜底常量。 */
+    return (state.channels && state.channels.length > 0 ? state.channels[0] : "") || CHANNEL;
   }
 
   function entriesUrl() {

@@ -28,7 +28,7 @@ function decision(at, overrides = {}) {
     kind: 'decision',
     at,
     iso: new Date(at).toISOString(),
-    channelId: '966138163',
+    channelId: '100000001',
     triggerMode: 'shadow',
     phase: 'IDLE',
     rate: { ready: false, rate: 6.4, threshold: 6.3, baseline: 1.95, speakers: 3, entropy: 0.62 },
@@ -53,7 +53,7 @@ function session(at, overrides = {}) {
     kind: 'session',
     at,
     iso: new Date(at).toISOString(),
-    channelId: '966138163',
+    channelId: '100000001',
     sessionId: '2026-11-11-session-test',
     verdict: 'finalized',
     messages: 35,
@@ -191,7 +191,7 @@ test('SHADOW-LEDGER-07: evaluateVerdicts 两侧结论与同口径门限一致', 
   for (let index = 0; index < 24; index += 1) {
     detector.onMessage({
       id: `m${index}`,
-      channelId: '966138163',
+      channelId: '100000001',
       userId: users[index % 3],
       userName: users[index % 3],
       content: `第 ${index} 条：势能判据的交互熵来自不同发言人的异质内容`,
@@ -199,7 +199,7 @@ test('SHADOW-LEDGER-07: evaluateVerdicts 两侧结论与同口径门限一致', 
     });
   }
 
-  const verdicts = detector.evaluateVerdicts('966138163');
+  const verdicts = detector.evaluateVerdicts('100000001');
   assert.ok(verdicts !== null, '已知群必须给出两侧判据');
   // 两侧口径与状态机同一个辅助函数：门限必须相等，不能出现遥测自立的第二套公式。
   assert.ok(verdicts.rate.threshold > 0);

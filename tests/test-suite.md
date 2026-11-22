@@ -15,7 +15,7 @@
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
-| **WEBUI-01** | 独立页面渲染 | 标题为 `LLMWiki 知识阅读器`，恰好两个核心页签（词条 / 监控），含观点碰撞矩阵与群号 854365377，零外部字体/资源 | 渲染结果字符串断言 |
+| **WEBUI-01** | 独立页面渲染 | 标题为 `LLMWiki 知识阅读器`，恰好两个核心页签（词条 / 监控），含观点碰撞矩阵，且不硬编码任何真实群号，零外部字体/资源 | 渲染结果字符串断言 |
 | **WEBUI-02** | 路由与 API 交互 | `/patchouli` 及 `entries`/`status`/`tune` 三个 API 均注册并可用 | 模拟 Router 注册表调用 |
 | **WEBUI-03** | 内嵌组件与拖拽收回 | 含 `ptx-window`、`ptx-rail`、`ptx-pill`、两个 `ptx-tab` 图标按键（词条 / 监控）、`clampPosition` 钳制引擎、`floatWindow` 浮动层与 5 秒收回常量 | 结构字符串断言 |
 | **WEBUI-04** | Console 组件注入 | `addEntry` 收到绝对路径且目录内存在 `index.js`，仅可能出现 node_modules 403 风险提示 | 模拟 `ctx.console` 捕获入参 |

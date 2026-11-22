@@ -343,7 +343,7 @@ Participants: [[Yellow A]], [[Yellow B]], [[Yellow D]]
   "version": 1,
   "id": "2026-10-27-session-alpha",
   "sessionId": "session-alpha",
-  "channelId": "966138163",
+  "channelId": "100000001",
   "startTime": 1793100000000,
   "endTime": 1793100400000,
   "peakRate": 26,

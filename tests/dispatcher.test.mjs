@@ -704,7 +704,7 @@ test('DISPATCH-08: 历史配置 + auto 协议探测（Gemini 端点自动用原�
 /* ------------------------------------------------------------------ *
  * 契约韧性：强化提示词重试
  *
- * 线上实测（long.moyuu.cc / gemini-4-hydrogen / responses 协议）：模型不按契约
+ * 线上实测（api.example.com / gemini-4-hydrogen / responses 协议）：模型不按契约
  * 输出字段，整轮被判「无知识要素」。契约失败时追加一次强化提示词重发。
  * ------------------------------------------------------------------ */
 
@@ -794,7 +794,7 @@ test('DISPATCH-12: 重试耗尽后仍失败则返回失败并记录重试次数�
 
 test('DISPATCH-18: Gemini 严格模式下发 responseSchema（键名由解码器约束，非事后修补）', () => {
   const request = MODEL_PROTOCOLS.gemini.build({
-    baseURL: 'https://long.moyuu.cc/v1beta',
+    baseURL: 'https://api.example.com/v1beta',
     apiKey: 'k',
     model: 'gemini-3.8-flash',
     messages: [
@@ -823,7 +823,7 @@ test('DISPATCH-18: Gemini 严格模式下发 responseSchema（键名由解码器
 
   // json_object 模式不下发 schema（保持既有行为，端点不支持时不必付一次 400）
   const loose = MODEL_PROTOCOLS.gemini.build({
-    baseURL: 'https://long.moyuu.cc/v1beta',
+    baseURL: 'https://api.example.com/v1beta',
     apiKey: 'k',
     model: 'm',
     messages: [{ role: 'user', content: 'x' }],

@@ -491,7 +491,7 @@ const dispatcherSchema = Schema.intersect([
 
 export const Config: Schema<PluginOptions> = Schema.object({
   enabled: Schema.boolean().default(true).description('启用沉淀监听'),
-  channels: Schema.array(Schema.string()).default(['854365377', '966138163']).description('群聊白名单，留空监听全部群'),
+  channels: Schema.array(Schema.string()).default([]).description('群聊白名单，留空监听全部群（公开版本不预置任何真实群号）'),
   adminUsers: Schema.array(Schema.string())
     .default([])
     .description(

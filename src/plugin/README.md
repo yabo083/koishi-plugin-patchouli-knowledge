@@ -123,7 +123,7 @@ Schema.intersect([
 | :--- | :--- |
 | 留空 / 空白串（`Config` 默认即 `data/llmwiki`） | `path.resolve(baseDir \|\| process.cwd(), 'data/llmwiki')` |
 | 相对路径（`data/llmwiki` / `./wiki-store` / `../shared/llmwiki`） | `path.resolve(baseDir, value)` —— **恒以 Koishi 实例 `ctx.baseDir` 为锚**，绝不依赖进程 cwd |
-| 绝对路径（如 `/root/.koishi/data/instances/default/data/llmwiki`） | 原样使用（`path.resolve` 对绝对路径幂等） |
+| 绝对路径（如 `/path/to/koishi/data/instances/default/data/llmwiki`） | 原样使用（`path.resolve` 对绝对路径幂等） |
 
 系统构造时立即 `ensureWikiLayout(wikiDir)` 建全 `raw/sessions/`、`wiki/debates/`、`.patchouli/`
 三段骨架（失败仅 `logger.warn`，不阻断插件加载），并把解析后的绝对路径写入启动日志：
@@ -145,7 +145,7 @@ Schema.intersect([
 - **媒体代理**：图片及音视频子资源若来源为 HTTP，改写为同源 `/api/media/<opaqueId>`；HTTPS 媒体保留直链。代理只服务当前缓存消息登记的 URL，固定公网 DNS 地址、逐跳校验重定向、拒绝 active content、支持 Range 与正文空闲超时；卡片导航与文件下载不改写为代理。
 - **前端渲染**：元素使用 DOM 节点与 `textContent`，不把消息拼进 `innerHTML`；图片可放大、转发可展开、音视频使用原生控件且不自动播放，卡片 / 引用 / 表情 / 文件按元素类型呈现。同一 message id 与元素指纹相同则复用媒体 DOM 节点，轮询不会中断播放或折叠状态。
 - **HTTP 暴露**：`GET /api/status?channelId=<群号>` 附带 `latestMessage: LatestMessage | null`
-  （跟随群筛选，缺省群回落 `854365377`）；`GET /api/latest?limit=<1..20>`（缺省 20，越界收敛）
+  （跟随群筛选，缺省群回落配置里的第一个群）；`GET /api/latest?limit=<1..20>`（缺省 20，越界收敛）
   恒定调用 `localStore.getRecentEntries(undefined, limit)`，即**独立于关键词检索与群聊筛选**的
   全局最新词条裸数组（`WikiEntryRecord[]`，最新在前），供底栏轮播使用。
 
@@ -272,7 +272,7 @@ if (session.partial !== true && peak !== undefined && margin > 0 &&
 
 - `albumDelivery.entryEnabled`（默认开）：沉淀成功后渲染该词条长图并投递；失败只告警，不影响沉淀与结算。
 - 目标：`albumDelivery.albums`（`<group>/<album>` 列表，词条与主题**共用**）。
-- `albumDelivery.entryRedirectChannelId`：灰度改道。填群号（`836510950`）后**所有词条卡片改发该群聊天、不进相册**；
+- `albumDelivery.entryRedirectChannelId`：灰度改道。填群号（如 `100000002`）后**所有词条卡片改发该群聊天、不进相册**；
   留空恢复相册投递。主题周报不受影响。
 - 与 HTTP 导出共用 `src/plugin/card-pipeline.ts`（脱敏 + 素材池 + 序号），不存在两条出图路径。
 - **重试与幂等归 `miyako-delivery`**：多目标走它的 `broadcast`（一次 Write-Ahead + 每目标独立指数退避），

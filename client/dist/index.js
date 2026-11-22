@@ -37,8 +37,9 @@
 /* global window, document, fetch, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame */
 
 const API_BASE = '/patchouli';
-const CHANNEL_ID = '854365377';
-const DEFAULT_CHANNELS = ['854365377', '966138163'];
+/* 频道作用域兜底：留空，由宿主配置的频道列表决定（不在公开产物里硬编码任何真实群号）。 */
+const CHANNEL_ID = '';
+const DEFAULT_CHANNELS = [];
 const IDLE_COLLAPSE_MS = 5000;
 const TICKER_SWAP_MS = 400;
 const TICKER_COUNT_DEFAULT = 6;
@@ -4522,7 +4523,9 @@ function refreshPhase() {
  * ------------------------------------------------------------------ */
 
 function channelScopeId() {
-  return state.channel && state.channel !== 'all' ? state.channel : CHANNEL_ID;
+  if (state.channel && state.channel !== 'all') return state.channel;
+  // 「全部」按单群读取时取频道列表首个；没有列表才落到兜底常量
+  return (state.channels && state.channels.length > 0 ? state.channels[0] : '') || CHANNEL_ID;
 }
 
 function entriesUrl() {
