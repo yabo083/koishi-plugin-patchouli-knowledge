@@ -28,6 +28,14 @@ import {
   type ProtocolHttpRequest,
 } from './types';
 
+/**
+ * 单次响应的字符上限（SSE 累积）。
+ *
+ * 网关不回 `[DONE]`、或事件流缺少空行分隔时，`buffer`/`text` 会一直增长直到进程 OOM；
+ * `max_output_tokens` 只约束正常端点，这里给传输层兜底。
+ */
+const MAX_STREAM_CHARS = 8 * 1024 * 1024;
+
 /** 结构化输出的 schema 名称（Responses 必填）。 */
 export const RESPONSES_SCHEMA_NAME = 'patchouli_wiki_entry';
 
@@ -95,7 +103,10 @@ function extractText(root: Record<string, unknown>): string {
         if (content === undefined) continue;
         if (content.type !== 'output_text') continue;
         const piece = toText(content.text);
-        if (piece !== undefined) text += piece;
+        if (piece !== undefined) {
+          text += piece;
+          if (text.length > MAX_STREAM_CHARS) throw new ProtocolParseError('Responses 流式输出超过上限');
+        }
       }
     }
   }
@@ -203,6 +214,7 @@ async function readStream(response: Response): Promise<ProtocolCompletion> {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/gu, '\n');
+      if (buffer.length > MAX_STREAM_CHARS) throw new ProtocolParseError('Responses 事件流超过上限');
       let boundary = buffer.indexOf('\n\n');
       while (boundary >= 0) {
         consume(buffer.slice(0, boundary));

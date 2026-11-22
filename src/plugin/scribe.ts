@@ -53,7 +53,7 @@ export interface ScribeStoreOptions {
 
 /** 单次恢复的结局：恢复成功的群、被删的残留、因损坏而原样保留的文件。 */
 export interface ScribeRestoreResult {
-  restored: Array<{ channelId: string; count: number }>;
+  restored: Array<{ channelId: string; count: number; deliveredUpTo: number }>;
   discarded: string[];
   kept: string[];
 }
@@ -242,6 +242,18 @@ export class ScribeStore {
   }
 
   /**
+   * 把磁盘上的水位灌回内存表（启动恢复后调用）。
+   *
+   * `persistedMeta` 是「磁盘水位」的内存镜像，但它在启动时是空的；不灌回就会在
+   * 「磁盘有旧水位、内存无记录」时跳过写盘，让两者永久分叉。
+   */
+  hydrateMeta(channelId: string, deliveredUpTo: number): void {
+    if (this.persistedMeta.has(channelId)) return;
+    if (!Number.isFinite(deliveredUpTo) || deliveredUpTo <= 0) return;
+    this.persistedMeta.set(channelId, { deliveredUpTo });
+  }
+
+  /**
    * 写 meta：内容与上次落盘一致则跳过，缺省状态（水位 0）不落文件。
    * 水位单调：内存里更旧的值绝不会覆盖磁盘上的新值。
    */
@@ -325,7 +337,7 @@ export async function restoreScribeSessions(options: ScribeRestoreOptions): Prom
     const channelId = pending[0].channelId;
     options.detector.restoreManualSession(channelId, pending, deliveredUpTo);
     options.logger?.info(`[Patchouli] 已恢复主动书记员会话: 群 ${channelId}，${pending.length} 条消息`);
-    result.restored.push({ channelId, count: pending.length });
+    result.restored.push({ channelId, count: pending.length, deliveredUpTo });
   }
 
   // 孤立 meta（对应 jsonl 已不存在）只描述「已交付到哪里」，没有可恢复内容，顺手清掉。

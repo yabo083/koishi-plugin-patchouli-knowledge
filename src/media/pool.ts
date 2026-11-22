@@ -276,6 +276,9 @@ export class MediaPool {
         const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
         const mime = IMAGE_MIME[ext];
         if (mime === undefined) return undefined;
+        // base64 会把体积放大 4/3 并整体驻留：先按文件大小拒绝，再读。
+        const info = await stat(path).catch((): undefined => undefined);
+        if (info === undefined || info.size > MAX_IMAGE_BYTES) return undefined;
         return `data:${mime};base64,${(await readFile(path)).toString('base64')}`;
       }
       return (await readFile(path, 'utf8')).trim();

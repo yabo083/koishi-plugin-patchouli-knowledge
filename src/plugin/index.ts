@@ -1989,6 +1989,11 @@ export function apply(ctx: Context, config: PluginOptions): void {
     // 消息会看到 `manualRecording = false` 而不落盘，随后又被 `restoreManualSession` 整体
     // 替换缓冲而丢失；期间 `rec off` 也会与恢复交错。
     void restoreScribeSessions({ dir: system.scribe.directory, detector: system.detector, logger })
+      .then((restored) => {
+        // 把磁盘水位灌回内存表：否则「磁盘有旧水位、内存无记录」会让 persistMeta 跳过写盘，
+        // 两者永久分叉，下次启动按旧水位重复恢复。
+        for (const item of restored.restored) system.scribe.hydrateMeta(item.channelId, item.deliveredUpTo);
+      })
       .catch((error: unknown) => {
         logger.warn(`[Patchouli] 主动书记员恢复失败: ${error instanceof Error ? error.message : String(error)}`);
       })

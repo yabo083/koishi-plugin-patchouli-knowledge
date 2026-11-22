@@ -1096,12 +1096,16 @@ export class PatchouliInspector {
       const success = payload?.success === true;
       const qualityScore = isFiniteNumber(payload?.qualityScore) ? payload.qualityScore : 0;
       const discardReason = readDiscardReason(payload?.discardReason);
+      // 截断：这两段会进 traces（50 条/群）与 dispatch ledger（跨小时），
+      // 上游把一个 10MB 错误体塞进 failureReason 会让它们按字节无界增长。
       const failureReason =
         typeof payload?.failureReason === 'string' && payload.failureReason.length > 0
-          ? payload.failureReason
+          ? payload.failureReason.slice(0, 300)
           : null;
       const errorText =
-        error === null ? null : error instanceof Error ? error.message : String(error);
+        error === null
+          ? null
+          : (error instanceof Error ? error.message : String(error)).slice(0, 300);
       const ok = success && error === null;
 
       runtime.counters.dispatches += 1;

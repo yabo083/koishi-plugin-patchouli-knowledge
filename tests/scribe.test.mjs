@@ -150,7 +150,7 @@ test('SCRIBE-STORE-03: 启动恢复 15 条会话，不足 2 条的残留被删�
 
   assert.equal(detector.isManualRecording(channelId), true, '恢复后必须仍处于录制态');
   assert.equal(detector.getState(channelId).buffer.length, 15);
-  assert.deepEqual(result.restored, [{ channelId, count: 15 }]);
+  assert.deepEqual(result.restored, [{ channelId, count: 15, deliveredUpTo: 0 }]);
   assert.ok(
     logs.includes(`[Patchouli] 已恢复主动书记员会话: 群 ${channelId}，15 条消息`),
     '恢复必须留一行可检索日志',
@@ -349,7 +349,7 @@ test('SCRIBE-STORE-09: 恢复只装载未交付部分，水位写回 lastSettled
   });
   const result = await restoreScribeSessions({ dir, detector });
 
-  assert.deepEqual(result.restored, [{ channelId, count: 5 }], '只恢复未交付的 5 条');
+  assert.deepEqual(result.restored, [{ channelId, count: 5, deliveredUpTo }], '只恢复未交付的 5 条');
   const state = detector.getState(channelId);
   assert.equal(state.buffer.length, 5);
   assert.deepEqual(

@@ -126,9 +126,19 @@ export async function saveDiscardDump(options: SaveDiscardDumpOptions): Promise<
   };
   clampMessageContents(document, options.maxMessageChars ?? DISCARD_MESSAGE_MAX_CHARS);
 
+  // 写入前按字节预算再压一次单条正文：`maxMessageChars` 只按条数截断，
+  // 2000 条 × 2000 字实测可达 28MiB，单份就击穿整个目录预算（文件头写明的硬约束）。
+  const budget = options.maxBytes ?? 0;
+  let payload = `${JSON.stringify(document, null, 2)}\n`;
+  if (budget > 0 && Buffer.byteLength(payload) > budget) {
+    const perMessage = Math.max(64, Math.floor(budget / Math.max(1, document.messages.length * 4)));
+    clampMessageContents(document, Math.min(options.maxMessageChars ?? DISCARD_MESSAGE_MAX_CHARS, perMessage));
+    payload = `${JSON.stringify(document, null, 2)}\n`;
+  }
+
   await fs.mkdir(dir, { recursive: true });
   const path = nodePath.join(dir, `${name}.json`);
-  await fs.writeFile(path, `${JSON.stringify(document, null, 2)}\n`, 'utf8');
+  await fs.writeFile(path, payload, 'utf8');
   const pruned = await pruneDiscardDumps(dir, { limit: options.limit, maxBytes: options.maxBytes });
   return { path, pruned };
 }
