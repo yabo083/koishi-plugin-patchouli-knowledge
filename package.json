@@ -44,5 +44,17 @@
       "zh": "「不动的大图书馆」：基于聊天频率自适应突发感知的迟智群聊思维碰撞总结，自动沉淀为 llmwiki 本地知识库"
     }
   },
-  "author": "yabo083"
+  "author": "yabo083",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yabo083/koishi-plugin-patchouli-knowledge.git"
+  },
+  "homepage": "https://github.com/yabo083/koishi-plugin-patchouli-knowledge#readme",
+  "bugs": {
+    "url": "https://github.com/yabo083/koishi-plugin-patchouli-knowledge/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
 }
