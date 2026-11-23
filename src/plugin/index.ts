@@ -1757,7 +1757,11 @@ export function apply(ctx: Context, config: PluginOptions): void {
   system.setEntryCardSink(async (entryId: string, sourceChannelId: string) => {
     const albumConfig = config.albumDelivery;
     if (albumConfig.entryEnabled === false) return;
-    const targets = planEntryTargets(albumConfig.albums, albumConfig.entryRedirectChannelId);
+    const targets = planEntryTargets(
+      albumConfig.albums,
+      albumConfig.entryRedirectChannelId,
+      sourceChannelId,
+    );
     if (targets.length === 0) {
       logger.warn(`[Patchouli] 词条《${entryId}》未投递：相册未选择且未配置改道目标`);
       return;
@@ -1808,8 +1812,21 @@ export function apply(ctx: Context, config: PluginOptions): void {
     return service !== undefined && typeof service.listAlbums === 'function' ? service : undefined;
   }
 
+  /**
+   * 插件卸载标志。
+   *
+   * 相册探测是异步且可跨秒的：unload 之后探测才返回时，`ctx.schema.set` 会在已销毁的
+   * context 上创建 effect，cordis 抛 `cannot create effect on inactive context`，
+   * 卸载流程被这条异常打断（表现为「无法停止插件」）。
+   */
+  let disposed = false;
+  ctx.on('dispose', () => {
+    disposed = true;
+  });
+
   /** 把候选注入控制台：`Schema.dynamic` 角色按 key 读取，注入后在线页面立即刷新。 */
   function applyAlbumSchema(albums: readonly AlbumCandidate[]): void {
+    if (disposed) return;
     const schemaHost = (ctx as unknown as { schema?: { set?: (key: string, value: unknown) => void } }).schema;
     if (typeof schemaHost?.set !== 'function') return;
     schemaHost.set(ALBUM_SCHEMA_KEY, albumSchemaUnion(albums, config.albumDelivery.albums));
@@ -1823,6 +1840,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
    * `minGapMs > 0` 时按上次探测时间节流（供控制台连接时按需触发）。
    */
   async function refreshAlbumSchema(): Promise<void> {
+    if (disposed) return;
     const bots = ctx.bots.filter((bot) => bot.platform === 'onebot') as unknown as AlbumBot[];
     const groupIds: string[] = channelGroupIds(config.channels);
     for (const groupId of await listBotGroupIds(bots)) {
@@ -1833,6 +1851,7 @@ export function apply(ctx: Context, config: PluginOptions): void {
       return;
     }
     const discovered = await probeGroupAlbums({ groupIds, bots, service: deliveryAlbumService() });
+    if (disposed) return;
     const previous = await readAlbumCache(system.wikiDir);
     const merged = mergeAlbumCandidates(previous, discovered, groupIds);
     applyAlbumSchema(merged);
