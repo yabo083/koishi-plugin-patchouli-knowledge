@@ -246,3 +246,12 @@
 - **与 ledger 结论的口径差异**：ledger 的 `potential.ready` 记的是「裁决时刻」布尔，session 级口径应该用「整轮 maxQ」——三天 13 条判废轮的回放 maxQ 与 A 分布重叠很小，正是「会话内瞬时过阈但整轮不达标」的形态；之前「potential 过滤不了误触」是按裁决时刻采样的伪证。
 - **部署落点**：`thetaMin` 可经 `koishi.yml` 配置，`updateParameters` 的锚点即 `config.trigger`；但 `store.json` 的 `cadence.<群>.options` 逐群持久化会覆盖 yml，故两处同步：`koishi.yml` 的 `trigger` 块补 `thetaMin: 28 / rhoMin: 1.2`，`store.json` 两群 `options.thetaMin` 22.941/19.963 → 28。flock 重启后 `config` startup 记录与 `burstThreshold:28`（cool 12.32）已见账。**`minBurstRate` 锚点保持 6 不动**：作为 shadow 对照组，rate 侧漂移只由反馈驱动，校准变量保持单因子。
 - **遗留**：①`potential` 切换决策仍待观察——新门限下 shadow 再跑 ≥3 天，若 potential-ready episode 的 dispatch 精确率显著高于 rate 再切；②B1 拉稀与冷启动慢群盲区在 Θ=28 下等比恶化（已在 ADR-016 量化，接受）；③`TUNING_LIMITS.thetaMin=[10,60]` 与 `minBurstRate=[3,8]` 不随本次变更，AIMD 可在区间内继续漂移。
+
+## ADR-022: 运行时状态与宿主 config 解耦——控制台启停被翻成 reload 的根因（2026-11-23）
+
+- **现象**：控制台点「停止」后 `koishi.yml` 写入 `~` 前缀，1–2 秒后被写回启用并重新 `apply`；点「启动」后实例在跑（日志有初始化输出）但左侧状态点仍是灰的，偶发「此插件已在运行且不可重用」。手工 restart 可恢复。
+- **观测**：`DEBUG=koishi:loader*,cordis:registry*` 下抓到 18:04:07–18:04:37 的序列——`unload` 与 `apply` 交替、`koishi.yml` 的 mtime 每次随之更新；把实例从 `group:xik6k5 › group:fqaogn` 移到 `plugins` 顶层后 loader 仍把位置写回原嵌套处，说明层级不是根因。
+- **根因**：插件在运行期改写宿主 `config` 对象（`Object.assign(this.config.topics, overlay)`、`config.dispatcher.customSystemPrompt = …`）。Koishi loader 在启停时会序列化/比较这棵配置树，运行期写入被当作「配置变更」，把用户点下的「停止」翻成 reload；apply 期异步任务（相册探测 / 索引重建 / 端点握手）在卸载后仍触达 `ctx.schema.set`，cordis 抛 `cannot create effect on inactive context`，事务中断 → 内存里的键前缀（`~xxx`）与 yml 不一致。
+- **修法**：`PatchouliKnowledgeSystem` 持有 `topicRuntime`（`config.topics` 的深拷贝）与 `promptOverrides`；`TopicScheduler` 拿 `system.topicConfig` 的实时引用，热更新不重建实例。`ModelDispatcher` 增 `setPromptOverrides` / `customSystemPromptText` / `topicPrompt`，`systemPrompt` 改读覆盖而非 `config`。`persistCustomPrompt` / `persistTopicPrompt` 只落盘并返回规范化值，由 system 推进覆盖；Web API 改调 `system.saveCustomPrompt` / `saveTopicPrompt`。
+- **契约**：新增 `CONFIG-READONLY-01`（启动回灌与运行期热更新后宿主 `config` 逐字节不变，同时运行时值与调度器解析即刻生效）；`API-PROMPT-*` 断言改测运行时覆盖，并显式断言宿主 `config.dispatcher.customSystemPrompt` 保持 `undefined`。
+- **不变量**：① 对 `ctx` / 宿主 `config` 的写入只允许发生在插件自有字段；② `dispose()` 逐项容错、绝不抛（0.8.53）；③ apply 期异步任务的每个 `await` 之后必须检查 `disposed`。
