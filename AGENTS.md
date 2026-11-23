@@ -71,3 +71,11 @@
 - **包管理**：`pnpm` (结合 mise)
 - **底层依赖**：`koishi` (peerDependency >= 4.18.0)
 - **测试框架**：Node 原生测试运行器 (`node --test`)
+
+## 4. 发布流程（硬约束，2026-11-23 事故后立）
+
+- 顺序固定：`pnpm build` + `pnpm test` → `pnpm pack` 产物**直装服务器验证**（`yarn add <pkg>@file:/root/pk-test/<tgz>` + 重启）→ 交互/日志确认 → 才 `export-public.mjs` / push / 打 tag。
+- 理由：tag 会触发 CI 发布到 npm，不可撤回；当天「边发边验」把两个缺陷版本（0.8.55 / 0.8.56）留在了 npm 上。
+- 验证期版本号照常递增、不复用；服务器验证期用 `file:` 依赖，通过后 `yarn add <pkg>@<version>` 归一。
+- 一次性部署脚本放 `tmp/`，验证完立即删除（不留在仓库）。
+
