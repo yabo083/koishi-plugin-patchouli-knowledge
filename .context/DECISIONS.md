@@ -265,3 +265,12 @@
 - **修法**：删除 `export default apply`，入口只做命名空间导出（`apply` / `name` / `Config` / `schema` / `inject` / `reusable`）。实测诊断 `[diag] forkable=true`（修复前 `forkable=n/a`，修复后 `true`），0.8.59 起启动单次 `apply`、零回弹。
 - **契约**：`PLUGIN-ENTRY-02`——用 `createRequire` 读 `lib/index.js`，断言 `default === undefined` 且 `apply`/`reusable`/`inject`/`Config` 都挂在模块对象上。
 - **判据（可复用）**：Koishi 插件只要出现「启停 UI 不跟随 + 横幅常驻 + 其他插件正常」，先查包入口是否存在 `default` 导出（含 `module.exports = apply` 且把元数据挂在函数上的写法），再看 `reusable/config/inject` 是否真的被 loader 读到。
+
+## ADR-024: 配置分层——插件页只留五块，深度参数进自建面板（2026-11-23）
+
+- **背景**：配置表单 30+ 字段平铺，用户判定「太冗杂」。折叠方案在该版本不可用：`.collapse(true)` 挂在 `intersect` 子段上被强制 `foldable:false`；挂在顶层字段上虽渲染成折叠面板，但点「展开以编辑」后内容不出现（只有 `...` 菜单的「展开」能恢复），属 `el-collapse-transition` 与 `v-show` 叠加的组件缺陷。
+- **结构**：插件页只留 `modelConfig`（置顶）/ `enabled` / `subscriptions`（表格）/ `features`（`entries`/`weekly`/`topics`/`media` 四个启停总闸）/ `storage.wikiDir` / `security.apiToken`；其余字段 `.hidden()`，值仍保留。`features` 只控制「此刻是否运行」，关掉不解构任何参数。
+- **覆盖层**：深度参数（`trigger`/`topics`/`media`/`query`/`judge`）由自建面板写入 `<wikiDir>/.patchouli/settings.json`，读取顺序「覆盖 > config」，**不写宿主 config**（守 ADR-022）。
+- **表格渲染**：`Schema.array(Schema.object(primitive))` 必须链 `.role('table')` 才走 table 组件（`schemastery-vue/src/index.ts` 的注册条件），否则退化成每行一张展开卡片——这是「加了行却不是表格」的直接原因；`adminUsers` 这类 `string[]` 加同一 role 后是无表头单列表格。
+- **文案**：description 只留格式与单位，删掉解释性长句。`triggerMode` 可见枚举只留 `potential` / `rate`，`shadow` 以 `.hidden()` 保留在 union 里（旧配置必须能加载）。
+- **补充（0.8.73，多对多订阅）**：单值 `target` 无法表达「一个群的产出投多个相册」与「多个群投同一相册」。改为 `targets: string[]`（元素 `@chat` 或 `群号/相册ID`，空数组 = 只沉淀不投递），旧 `target` 单值读取时归一为 `[target]`。订阅编辑搬进浮窗的「订阅」视图：目标为标签式 chip 列表，`+` 弹出候选（本群聊天 / 机器人可见的群相册，显示 `群名 · 相册名`），候选来自相册探测缓存并经 `GET /patchouli/api/albums` 暴露；保存走 `POST /patchouli/api/subscriptions` 写入覆盖层（settings.json），优先级「覆盖 > 宿主 config」，不写宿主配置。Koishi 插件页的表格保留给直接改 yml 的场景。

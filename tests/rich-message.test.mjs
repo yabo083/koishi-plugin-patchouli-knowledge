@@ -903,33 +903,33 @@ test('RICH-07: 晚到的富解析不得覆盖新消息，且 /api/status 元素�
 test('RICH-10: OneBot reply 后面自动附加的被回复内容镜像文本不被重复渲染', async () => {
   const { system, dir } = await makeTmpSystem('rich-reply');
   const rawMessage = [
-    { type: 'reply', data: { id: '929647569' } },
-    { type: 'text', data: { text: '到时候找个理由跟码头异格或者空降一起出\n' } },
-    { type: 'at', data: { qq: '1113935787' } },
-    { type: 'text', data: { text: ' 马头是莱塔尼亚线人了' } },
+    { type: 'reply', data: { id: '100000002' } },
+    { type: 'text', data: { text: '示例回复引用正文\n' } },
+    { type: 'at', data: { qq: '1000000001' } },
+    { type: 'text', data: { text: ' 示例回复正文' } },
   ];
   await system.onIncomingMessage(
-    message({ id: 'msg-reply-1', content: '@成员 马头是莱塔尼亚线人了', userName: '猫' }),
+    message({ id: 'msg-reply-1', content: '@成员 示例回复正文', userName: '猫' }),
     {
       rawMessage,
       quote: {
-        id: '929647569',
+        id: '100000002',
         user: { name: 'Vader' },
-        content: '到时候找个理由跟码头异格或者空降一起出',
+        content: '示例回复引用正文',
       },
     },
   );
   const latest = system.getLatestMessage('group-a');
   assert.ok(latest);
-  // 必须只包含 quote + at + text，绝不包含重复的“到时候找个理由...”单独文本段
+  // 必须只包含 quote + at + text，绝不包含重复的“示例回复引用正文”单独文本段
   assert.equal(latest.elements.length, 3);
   assert.equal(latest.elements[0].type, 'quote');
   assert.equal(latest.elements[0].title, 'Vader');
-  assert.equal(latest.elements[0].text, '到时候找个理由跟码头异格或者空降一起出');
+  assert.equal(latest.elements[0].text, '示例回复引用正文');
   assert.equal(latest.elements[1].type, 'text');
   assert.equal(latest.elements[1].text, '@成员');
   assert.equal(latest.elements[2].type, 'text');
-  assert.equal(latest.elements[2].text, '马头是莱塔尼亚线人了');
+  assert.equal(latest.elements[2].text, '示例回复正文');
 
   system.dispose();
   await fs.rm(dir, { recursive: true, force: true });

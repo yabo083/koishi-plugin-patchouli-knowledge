@@ -11,25 +11,16 @@
 | **WIKI-01** | llmwiki 文件与索引写入 | 调度器输出有效 `WikiEntry` + 本轮 `DiscussionSession` | 写入指定 wiki 根目录 | 生成 `wiki/debates/<id>.md` 与 `raw/sessions/<id>.json`，更新 `index.md` 单行索引，追加 `log.md` | 严格遵守 llmwiki 单行索引、真理源只增不改与 `Source:` 可追溯规范 |
 | **STORE-01** | 本地数据持久化与查询 | 沉淀完成并持久化 | 调用 `search` 或 `getRecent` API | 能够按关键词搜索到标题/摘要，并按时间倒序查阅 | 本地存储保证离线与群指令高效检索 |
 
-### Web UI / Console 组件补充用例 (WEBUI-01 ~ WEBUI-22)
+### Web UI / Console 组件补充用例 (WEBUI-02 / 04 / 05 / 06 / 15 / 18)
 
 | 用例 ID | 场景描述 | 预期结果 | 底层判定机制 |
 | :--- | :--- | :--- | :--- |
-| **WEBUI-01** | 独立页面渲染 | 标题为 `LLMWiki 知识阅读器`，恰好两个核心页签（词条 / 监控），含观点碰撞矩阵，且不硬编码任何真实群号，零外部字体/资源 | 渲染结果字符串断言 |
-| **WEBUI-02** | 路由与 API 交互 | `/patchouli` 及 `entries`/`status`/`tune` 三个 API 均注册并可用 | 模拟 Router 注册表调用 |
-| **WEBUI-03** | 内嵌组件与拖拽收回 | 含 `ptx-window`、`ptx-rail`、`ptx-pill`、两个 `ptx-tab` 图标按键（词条 / 监控）、`clampPosition` 钳制引擎、`floatWindow` 浮动层与 5 秒收回常量 | 结构字符串断言 |
+| **WEBUI-02** | 路由清单 | 只注册 `<base>/session`、`POST <base>/login` / `logout` / `bootstrap` 与 `<base>/api/*`；`GET <base>` / `GET <base>/` 必须不存在（服务端不再渲染任何 HTML，UI 只在 Console 浮窗） | 模拟 Router 注册表调用 |
 | **WEBUI-04** | Console 组件注入 | `addEntry` 收到绝对路径且目录内存在 `index.js`，仅可能出现 node_modules 403 风险提示 | 模拟 `ctx.console` 捕获入参 |
 | **WEBUI-05** | 控制台缺失降级 | 无 console 服务或 `addEntry` 非函数时不注入、不抛错 | 无 console 的 ctx 调用 |
 | **WEBUI-06** | 配置表单清洁 | `Config.toJSON()` 序列化结果无 `_preview`、无 `iframe` | Schema 序列化检查 |
-| **WEBUI-11** | 极简 UI 契约 | 长段口号与 Hero 宣传块已清除；说明全部由 `[data-tip]:hover::after` 承载；零 Emoji | 渲染结果 + 源码断言 |
-| **WEBUI-15** | 内联运行时语法自洽 | 页面 / 内嵌组件的 `<script>` 与客户端产物均可被 `new Function` 编译 | 语法编译断言 |
-| **WEBUI-16** | 图标规格统一 | 三端图标均为 Lucide（24px 网格 / 2px 圆头描边 / `currentColor` 内联），且无任何外链或图标字体 | 图标属性与红线断言 |
+| **WEBUI-15** | 客户端产物语法自洽 | `client/dist/index.js` 可被 `new Function` 编译 | 语法编译断言 |
 | **WEBUI-18** | 真实时间轴流量绘线 | 空采样不画线、不伪造基线；已监测无消息落在基线 0；X 按真实时间戳定位、Y 按条数/满刻度（峰值不拉满）；缺桶与 NaN 采样断开不跨线；窗口外采样不绘制（过期点不堆积在左边界）；单点画短横线 | 数值坐标断言 |
-| **WEBUI-19** | 卡片 / 列表视图切换 | 词条索引标题行右端渲染 `ptx-view-mode` 分段胶囊，两枚按钮各带 `data-mode` 与 `aria-pressed`，图标为 Lucide `grid` / `list`；模式以 `patchouli-view-mode` 落库并容错收敛到 `card` \| `list`；列表模式给 `.ptx-spores` 挂 `is-list`（单列 / 最小 46px / 标题单行省略 / 隐藏大摘要）；页面、内嵌组件与客户端三端结构与样式同步 | 渲染结果 + 客户端源码断言 |
-| **WEBUI-20** | 双槽位轮播 / 群聊记忆 / 索引视图 / 页签收敛 | 长轨道 `ptx-ticker-track` 与 `TICKER_ROW` 彻底移除，容器自身为唯一裁切槽位；`.ptx-trow` 绝对定位，`is-active` 归位 0、`is-entering` 自下方 100% 滑入、`is-leaving` 向上 100% 滑出，`TICKER_SWAP_MS = 400` 后移出 DOM；群聊选择写入 `patchouli-channel-scope` 并在 `pickChannel` 落库；设置页「索引视图」复用同一枚 `renderViewToggle()`；`data-stage="matrix"` / `data-stage="quotes"` 已从侧栏消失而详情页仍展示矩阵与引用 | 渲染结果 + 客户端源码断言 |
-| **WEBUI-23** | 阅读区视觉结构 | 相关线索无外框、名词注两列网格、附录为固定列宽对照表、内联昵称 0.95em；双端同步 | `organic-style.ts` / `client/dist` 双端正则断言 |
-| **WEBUI-21** | 系统提示词原生编辑器（双端同步） | 设置页提示词区复用原生 `ptx-editor` 卡片：`ptx-editor-field` / `ptx-editor-label`（帕秋莉系统提示词 (SYSTEM PROMPT)）/ `textarea.ptx-input.ptx-editor-area.ptx-editor-md[data-role="system-prompt"]` / `ptx-editor-foot` / `ptx-editor-hint` / 恢复默认 + 保存并应用（Lucide `check`）；旧 `.ptx-prompt`、`.ptx-prompt-desc`、`.ptx-prompt-editor`、`.ptx-prompt-actions` 彻底消失，只保留 `.ptx-prompt-status(.is-custom)`；页面、内嵌组件与客户端三端一致 | 渲染结果 + 客户端源码断言 |
-| **WEBUI-22** | 拖拽合成层平移 / 主题原语顺序 | 拖拽帧只写 `translate3d(dx, dy, 0)`（`applyDrag` 体内不出现 `style.left` / `style.top`），`.ptx-window.is-dragging` 带 `will-change: transform` 而 `.is-resizing` 不提升合成层；手势态仍零材质重写；几何经 `snapPx`（`round(v·dpr)/dpr`）对齐设备像素；`DARK_TOKENS` / `LIGHT_TOKENS` / `THEME_KEY` 声明在 `state` 的 `detectHostDark()` 调用之前（var 提升会让数组为 undefined 并抛 TypeError 使运行时停摆） | 三端源码断言 + DPR 1.25 真机拖动实测（拖动中 left/top 不变、抬手后 rect 与 left 逐位一致且无回弹） |
 | **TRAFFIC-01..03** | 采样与静默群 | 墙钟对齐5秒桶，按接受消息计数；静默为真实0，未监测历史缺失；60点上限、读取副本、启动半桶不丢真实消息 | 虚拟时钟与真实触发器 |
 | **LATEST-01..03** | 当前群消息预览 | 仅接受群缓存、无消息null、去除markup、无raw/userId、返回副本、长度上限且不切断代理对；`elements` 恒为非空 JSON 安全 AST 且不含 userId/原始 attrs | 真实系统消息入口与API读取 |
 | **LATEST-04** | 最新词条轮播源 | 真实存储按最新排序，限制1–20条，独立于关键词与群筛选 | 真实LocalStore与API查询 |
@@ -204,8 +195,11 @@
 | **CARDSEQ-01..06** | 卡片序号（按群独立） | 每群各自从 1 递增；同一词条恒同号且与传入群无关；跨实例延续（文件 `{version:2,channels:{群:{next,map}}}`）；同 id 并发同号、异 id 不重号；结构不符 / 损坏一律当空表从头数；空路径只内存计数 | `CardSequence` |
 | **API-CARD-01..03** | 管理面长图导出 | `GET /patchouli/api/card/:id`：空 id 400、缺失 404、无 puppeteer 503 + 纯文本（不伪造图片）、有 puppeteer 时 `image/png` 且渲染 HTML 已脱敏（不含真实昵称与号码）、页眉带序号、页脚为一言、整张卡不含任何 URL | `registerWebUi` 模拟 Router + 假 page |
 | **DELIVERY-01..07** | 投递桥 | 只认 `ctx['miyako-delivery']`；**服务缺失时频道目标也显式失败且不触碰 bot**；服务异常收敛为 `DELIVERY_FAILED`；卡片以图片元素投递 | `getDeliveryService` / `deliverElements` |
-| **ALBUM-01..08** | 群相册候选目录 | 投递服务优先、空结果回退 bot；`data.attach_info`/`has_more` 翻页；单群空结果保留旧候选；退群丢弃；union 以空值为首并保留已配置未探测项；频道条目归一；缓存往返与损坏容错；`get_group_list` 覆盖全部群 | `probeGroupAlbums` / `mergeAlbumCandidates` / `albumSchemaUnion` / `readAlbumCache` |
+| **ALBUM-01..17** | 群相册候选目录 | 投递服务优先、空结果回退 bot；`data.attach_info`/`has_more` 翻页；单群空结果保留旧候选；退群丢弃；**表外群的历史缓存被 `scopeAlbumCandidates` 丢弃，`configured` 点名的具体相册（含旧命名）仍保留、同群其它相册不出现**；union 以空值为首并保留已配置未探测项；频道条目归一；缓存往返与损坏容错；`get_group_list` 覆盖全部群；目标候选 = `@chat` + **按群分段**（每组一条 `#group:<群号>` 的 `Schema.disabled()` 标题项、文案就是群名，组内按相册名排序，标题项不可选且被 `resolveTarget` / 归一丢弃；**相册项取值 = 唯一可读名**（相册名；同批重名一律改成 `群名 · 相册名`、群名也重再追加 `（群号）`、仍重加 `#n`，名字缺失回退稳定地址，`@chat` / `#group:` 为保留值），文案与取值一致；旧名 / 旧地址作为不可选保留项并注明能否解析；无空串项、`@chat` 不重复）；目标注册 schema 是 `array(const union)` + role `select`（标签多选）；**启动期静态候选** `readStartupTargetValues`：读实例配置 + `<wikiDir>/.patchouli/albums.json`、键名变体（`~` / `:id` / 分组嵌套）与自定义/缺省 `wikiDir`、配置缺失或损坏时静默降级为空；**启动期辅助表** `readStartupTargetMaps`：`nameToValue`（唯一名 → 地址；歧义名字不登记，ALBUM-16 断言）与 `valueToName`（日志展示 `相册名（群号）`）；`albumUnionItems` 原地替换 `inner.list` 后序列化与校验随新候选（ALBUM-12，重载刷新可行） | `probeGroupAlbums` / `mergeAlbumCandidates` / `scopeAlbumCandidates` / `albumSchemaUnion` / `albumUnionItems` / `albumTargetOptions` / `legacyAlbumTargetOptions` / `subscriptionTargetsSchema` / `readAlbumCache` / `readStartupTargetValues` / `readStartupTargetMaps` |
+| **SUBS-01..19** | 订阅表编译（多值目标） | 空表回退旧配置；`*` 行监听全部群；`@chat` 解析为来源群聊天（无来源 / `*` 来源丢弃）；多值目标合并去重、非法项丢弃；`*` 行里的 `@chat` 丢弃（无具体来源）；历史单值 `target` 归一成 `targets`（`目标 = 来源群` 等价写成 `@chat`）；**归一原样保留名字**、投递期按唯一名表解析（未登记 / 歧义名字丢弃并 warn、`@chat` 恒为保留值、`#group:` 丢弃）、名字与旧地址指向同一投递点只投一次、面板接受候选唯一名 ∪ 稳定地址 ∪ 现有值（`@chat` 恒可写）；POST 校验的值域 / 去重 / 单行 ≤16 / 总行 ≤256 / 目录为空时只做形状校验 / 拒绝 `#group:` 分组标题；日志目标显示 `相册名（群号）`（值先解析成地址再取文案，解析不了原样回显）、`@chat` → 本群聊天、分组标题不显示 | `compileSubscriptions` / `resolveTarget` / `resolveTargets` / `albumValueOfTarget` / `buildTargetNameIndex` / `installSubscriptionTargetLabels` / `installSubscriptionTargetWarnings` / `normalizeSubscriptionRows` / `validateSubscriptionRows` |
+| **SUBS-HTTP-01..08** | 面板订阅接口 | `GET /api/albums` 缓存优先（命中不探测）、冷启动探测一次并回写、探测失败降级空目录不 500；`GET /api/subscriptions` 带 `source`（`settings`/`config`）与相册目录；`POST` 校验失败 400、成功落 `settings.json` 顶层 `subscriptions` 且与标量段互不抹除、绝不写宿主 config、并发串行、覆盖层整段顶替 config 并即时改变监听范围 | `registerWebUi` + 真 `PatchouliKnowledgeSystem` + 模拟 Router |
 | **WEEKLY-01..05** | 知识周报排程 | 空表达式回落默认并按 `Asia/Shanghai` 注册；配置表达式收敛空白后使用；段数不足 / 宿主解析抛错 / 缺 `scheduleCron` 一律不注册且留可读告警 | `registerWeeklyCron` |
+| **WEEKLY-SCOPE-01..09** | 知识周报按来源取材与投递 | 只给 A 开周报时只渲染 / 投递 A 的主题（B 的标题不进卡）；`*` 行取全库；订阅表为空保持旧的「全库 + `albumDelivery.albums`」；同来源多行目标一张图多目标且 `dedupeKey=<分钟桶>:<来源>:<相册>`；来源无主题记 info 不渲染；无相册目标 `album-not-configured`；过期主题不参与且全过期 `no-topics`；取材上限 500 | `runWeeklyAlbumDelivery` / `planWeeklyAlbumSources`（注入假 store / render / deliver） |
 
 ---
 
@@ -370,8 +364,6 @@
 | **TUNING-04** | 高价值讨论才放宽，且舍弃判定优先于评分 | `tuning.test.mjs` |
 | **TUNING-05** | 硬限幅恒成立（minBurstRate 3~8 / minDiscussionMessages 6~16 / thetaMin 10~60） | `tuning.test.mjs` |
 | **TUNING-06** | 初始状态与非法输入收敛到锚点/默认值 | `tuning.test.mjs` |
-| **WEBUI-24** | 主题校准 / 沉淀下限 / 主题提示词三块设置能力双端同源 | `webui.test.mjs` |
-| **WEBUI-25** | 设置页大纲 / 单栏折叠 / 紫色辅助标签 / 表格无底色（双端同源） | `webui.test.mjs` |
 | **WIKI-EDIT-01** | removeIndexEntry 删除全部同标题托管行并保留脚手架与用户分区 | `wiki-edit-delete.test.mjs` |
 | **WIKI-EDIT-02** | removeLogEntry 删除全部同标题流水行并保留标题脚手架 | `wiki-edit-delete.test.mjs` |
 | **WIKI-DELETE-01** | deleteEntry 精确删除单个词条的文件/原始 dump/索引/流水，且幂等 | `wiki-edit-delete.test.mjs` |
