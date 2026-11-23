@@ -1,5 +1,7 @@
 # 开发状态记录 (STATE.md)
 
+- **0.8.60 删除 default 导出，loader 元数据恢复（2026-11-23）**：控制台「状态点不跟随 + 黄条常驻」的决定性根因是包入口 `export default apply`——`@koishijs/loader` 的 `unwrapExports(module) = module?.default || module` 让 loader 拿到裸 apply 函数，`reusable`/`Config`/`inject`/`name` 全丢 → `isForkable=false`（黄条条件 `runtime.id && !runtime.forkable && current.disabled` 恒成立；启停作用在共享 MainScope runtime 上，`runtime.id` 不消失，客户端拿不到「已停」快照）。修法＝入口只做命名空间导出；新增 `PLUGIN-ENTRY-02`；线上实测 `[diag] forkable=n/a → true`。详见 ADR-023。
+
 - **0.8.55 声明插件 reusable（2026-11-23）**：控制台「插件已停用。」下方仍挂「此插件已在运行且不可重用」的成因不是残留实例，而是 `@koishijs/plugin-config` 的渲染条件 `runtime.id && !runtime.forkable && current.disabled`——`forkable` 即 `export const reusable`，缺省 `false` 时任何停用态都显示。插件状态全在 `apply()` 闭包与 `PatchouliKnowledgeSystem` 内、`dispose()` 逐项还原，故导出 `reusable = true`；新增 `PLUGIN-REUSABLE-01`。
 
 - **0.8.54 运行时状态与宿主 config 解耦（2026-11-23）**：控制台「停止/启动」被翻成 reload 的根因是插件运行期改写宿主 `config`（`Object.assign(config.topics, …)`、`config.dispatcher.customSystemPrompt = …`）——loader 启停时序列化/比较该对象，写入被当作配置变更。改为 `topicRuntime` / `promptOverrides` 运行时副本（`TopicScheduler` 持 `system.topicConfig` 实时引用），`ModelDispatcher` 增 `setPromptOverrides` / `customSystemPromptText` / `topicPrompt`；`persistCustomPrompt` / `persistTopicPrompt` 只落盘并返回规范化值，Web API 改调 `system.saveCustomPrompt` / `saveTopicPrompt`。新增 `CONFIG-READONLY-01` 契约。详见 ADR-022。
