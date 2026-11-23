@@ -20,7 +20,15 @@ import { createRequire } from 'node:module';
 import { join as joinPath, dirname, resolve as resolvePath } from 'node:path';
 import { Schema } from 'koishi';
 import { DEFAULT_WIKI_SUBDIR } from '../wiki/layout';
-import { CHAT_TARGET, isTargetGroupHeader, targetGroupValue } from './subscriptions';
+import type { SubscriptionRow } from '../types';
+import { readTargetBindingsSync } from './settings-store';
+import {
+  ALBUM_TARGET_PATTERN,
+  CHAT_TARGET,
+  installSubscriptionTargetLabels,
+  isTargetGroupHeader,
+  targetGroupValue,
+} from './subscriptions';
 
 /** 动态 schema 的注册键（`Schema.dynamic` 与 `ctx.schema.set` 必须一致）。 */
 export const ALBUM_SCHEMA_KEY = 'patchouli.album';
@@ -385,7 +393,9 @@ interface NamedAlbumTarget {
  *
  * 1. 枚举内唯一：同批重名一律加限定，绝不靠「先到先得」决定谁是裸名字
  *    （探测顺序会变，裸名字换主就等于把卡投进另一个群）；
- * 2. 永占保留值：`@chat` 与 `#group:<群号>` 不会被相册名截走。
+ * 2. 永占保留值：`@chat` 与 `#group:<群号>` 不会被相册名截走。相册恰好叫 `@chat`
+ *    （或 `#group:…`）时跳过裸名，直接落到限定名 `群名 · @chat`——它在候选里可见可选，
+ *    但不占用保留值。
  *
  * 优先级：相册名（本批唯一时）→ `群名 · 相册名` → `群名 · 相册名（群号）` → 末尾 `#n`；
  * 相册名缺失（探测无名）→ 回退稳定地址 `群号/相册ID`（地址天然唯一）。
@@ -447,8 +457,9 @@ function claimTargetName(taken: Set<string>, preferred: readonly string[], fallb
  *
  * **value 就是相册的唯一可读名**（见 `nameAlbumTargets`）：schemastery-vue 的
  * `<el-option>` 没有 `:label`，已选标签只显示 value，所以可读名必须直接当值。
- * 「不会错投」由两件事保证：枚举内名字唯一；解析时名字查不到对应相册就**拒绝投递**
- * 并 warn（见 `resolveTarget`），绝不按名字猜。
+ * 「不会错投」由两件事保证：枚举内名字唯一；**保存时**把名字绑定成 `群号/相册ID`
+ * （`resolveTargetBindings`），投递期只查那张绑定表，查不到就**拒绝投递**并 warn
+ * （见 `resolveTarget`），绝不按名字猜。
  *
  * 分组靠 `<el-option :disabled>`：上游的 multiselect 只渲染平铺选项（没有
  * `el-option-group`），于是每组先插一条 `#group:<群号>` 的不可选条目当标题，下拉看起来
@@ -506,14 +517,14 @@ export function albumTargetOptions(
             : `旧值 ${trimmed}（对应「${known}」，建议重新选择）`,
       });
     } else {
-      // 旧可读名：能唯一解析就说明仍可用，否则说清会被丢弃。
+      // 旧可读名：候选里还能唯一解析就说明保存后能重新绑定，否则说清会被丢弃。
       const resolved = nameIndex.get(trimmed);
       options.push({
         value: trimmed,
         description:
           resolved === undefined
             ? `无法解析的旧值「${trimmed}」：相册可能已改名或删除，请重新选择`
-            : `旧相册名「${trimmed}」（仍可用：投到 ${resolved}；建议重新选择）`,
+            : `旧相册名「${trimmed}」（候选里对应 ${resolved}；保存后按它重新绑定）`,
         disabled: true,
       });
     }
@@ -568,6 +579,9 @@ export function buildLegacyTargetIndex(albums: readonly AlbumCandidate[]): Map<s
     const trimmed = label.trim();
     // 名字缺失时旧版本的 value 就是稳定地址本身，不需要登记。
     if (trimmed === '' || trimmed === value) return;
+    // 保留值永不登记：相册恰好叫 `@chat` / `#group:…` 时，只能被改名成 `群名 · @chat`
+    // 再出现在候选里，绝不能借相册名把保留值变成相册投递点。
+    if (trimmed === CHAT_TARGET || isTargetGroupHeader(trimmed)) return;
     const bucket = index.get(trimmed);
     if (bucket === undefined) index.set(trimmed, new Set([value]));
     else bucket.add(value);
@@ -591,11 +605,15 @@ export function buildLegacyTargetIndex(albums: readonly AlbumCandidate[]): Map<s
 }
 
 /**
- * 可读名 → 稳定地址的**唯一索引**（新命名的名字 + 旧形态的唯一别名）。
+ * 可读名 → 稳定地址的**候选索引**（保存订阅表与首轮迁移用它把名字绑定成地址）。
  *
- * 这就是投递期的解析表：**没登记的名字一律解析失败**（丢弃 + warn），绝不按名字猜。
- * 本批重名的短名不会被登记——只有 `nameAlbumTargets` 实际分配给某个相册的名字，
- * 以及旧索引里恰好一个候选的别名才会进来。
+ * 这里是**保存期**的解析：用当时的候选把面板交上来的名字换成 `群号/相册ID`，结果写进
+ * `settings.json` 的 `targetBindings`。投递期只读那张绑定表，不再碰这个索引
+ * （否则探测顺序变化 / 别的群出现同名相册就会悄悄换主）。
+ *
+ * 只登记恰好一个候选的名字：本批重名的短名不登记（只有 `nameAlbumTargets` 实际分配
+ * 给某个相册的名字、以及旧索引里唯一匹配的别名才会进来），解析不到就是「未绑定」。
+ * 保留值（`@chat` / `#group:`）永不登记。
  *
  * 条数 ≤ 5 × 候选数，与候选缓存同一份数据，不额外读盘。
  */
@@ -607,6 +625,69 @@ export function buildTargetNameIndex(albums: readonly AlbumCandidate[]): Map<str
     index.set(label, values[0]);
   }
   return index;
+}
+
+/** `POST /api/subscriptions` 响应与日志里上报的未绑定名字上限（有界）。 */
+export const MAX_UNRESOLVED_TARGETS = 64;
+
+/** 保存订阅表时的绑定结果。 */
+export interface TargetBindingResult {
+  /** 名字 → 稳定地址；这是 `targetBindings` 的**整份新值**（旧绑定在这里被替换/丢弃）。 */
+  bindings: Record<string, string>;
+  /** 解析不到或与旧绑定冲突的名字：保留名字但不绑定，投递期停投并 warn。 */
+  unresolved: string[];
+}
+
+/**
+ * 保存订阅表时把名字绑定成稳定地址（`settings.json` 的 `targetBindings`）。
+ *
+ * 跳过两类值：`@chat` / `#group:`（保留值，本来就不是相册）与已经是 `群号/相册ID`
+ * 的旧地址（不需要解析）。其余名字按**当时候选**解析，规则只有「不猜」：
+ *
+ * 1. **已有绑定**：本轮候选里还能看到那个相册（`live`）→ 绑定原样保留。名字即使换了主
+ *    （探测顺序 / 别的群出现同名相册）也不会改写收件人；候选为空（探测抖动 / 掉线）时
+ *    同样原样保留——没有证据就不动。
+ * 2. **已有绑定、但相册在候选里没了**：掉绑并进 `unresolved` → 停投 + warn，
+ *    绝不给同名的新相册当替身。
+ * 3. **没有绑定的名字**：解析成功就绑定；解析不到（歧义 / 改名 / 已删除）进 `unresolved`。
+ *
+ * 绑定只从当前行重建：删掉的目标不会留下孤儿绑定（上限 = 行数 × 单行目标数）。
+ */
+export function resolveTargetBindings(
+  rows: readonly SubscriptionRow[],
+  albums: readonly AlbumCandidate[],
+  previous: Readonly<Record<string, string>> = {},
+): TargetBindingResult {
+  const index = buildTargetNameIndex(albums);
+  // 探测为空时「相册还在不在」无从判断：已有绑定一律原样保留，免得一次掉线清空投递。
+  const live = albums.length === 0 ? undefined : new Set(albums.map(albumValue));
+  const bindings: Record<string, string> = {};
+  const unresolved: string[] = [];
+  const reported = new Set<string>();
+  const report = (name: string): void => {
+    if (reported.has(name) || unresolved.length >= MAX_UNRESOLVED_TARGETS) return;
+    reported.add(name);
+    unresolved.push(name);
+  };
+  for (const row of rows) {
+    for (const target of row.targets) {
+      const name = target.trim();
+      if (name === '' || name === '__proto__') continue;
+      if (name === CHAT_TARGET || isTargetGroupHeader(name)) continue;
+      if (ALBUM_TARGET_PATTERN.test(name)) continue;
+      // 只认自有键：`constructor` / `toString` 这类原型属性不得被当成绑定。
+      const existing = Object.hasOwn(previous, name) ? previous[name] : undefined;
+      if (existing !== undefined) {
+        if (live === undefined || live.has(existing)) bindings[name] = existing;
+        else report(name);
+        continue;
+      }
+      const address = index.get(name);
+      if (address !== undefined) bindings[name] = address;
+      else report(name);
+    }
+  }
+  return { bindings, unresolved };
 }
 
 /**
@@ -816,11 +897,13 @@ export const STARTUP_CONFIG_FILES = [
 /** 本插件在 `plugins` 树里的键名（实例键可能带 `~` 前缀或 `:id` 后缀）。 */
 const PLUGIN_CONFIG_KEY = 'patchouli-knowledge';
 
-/** `readStartupTargetValues` 的结果：相册候选 + yml 里已配置的目标值。 */
+/** `readStartupTargetValues` 的结果：相册候选 + yml 里已配置的目标值 + 持久化绑定表。 */
 export interface StartupTargetValues {
   albums: AlbumCandidate[];
   /** 已配置但可能没探测到的目标（交给 `albumSchemaUnion` 保留成「未探测到」条目）。 */
   configured: string[];
+  /** `settings.json` 的 `targetBindings`：可读名 → 稳定地址（投递期解析的唯一真源）。 */
+  bindings: Record<string, string>;
 }
 
 export interface StartupTargetOptions {
@@ -918,7 +1001,7 @@ function configuredFromBlocks(blocks: readonly Record<string, unknown>[]): strin
 }
 
 /**
- * 订阅目标候选：同步读一次实例配置 + 相册缓存。
+ * 订阅目标候选：同步读一次实例配置 + 相册缓存 + `settings.json` 的绑定表。
  *
  * 调用两次：模块加载期（`Config` 求值时算初值，首次启动就能用）与 `apply()` 每次
  * **重载**（`require` 缓存让重载不重跑模块顶层，不重算的话新相册永远进不了候选）。
@@ -930,6 +1013,7 @@ function configuredFromBlocks(blocks: readonly Record<string, unknown>[]): strin
  * 读取内容：
  * - `plugins` 树里本插件块的 `storage.wikiDir`（缺省 `data/llmwiki`）；
  * - `<wikiDir>/.patchouli/albums.json`（上次探测结果，即候选）；
+ * - `<wikiDir>/.patchouli/settings.json` 的 `targetBindings`（名字 → 稳定地址）；
  * - 同一批插件块的 `subscriptions[].targets`（+ 历史 `target`，供「未探测到」保留项）。
  *
  * `configured` 必须把配置里已有的目标都带上：静态 const union 的校验是严格的，
@@ -939,7 +1023,7 @@ function configuredFromBlocks(blocks: readonly Record<string, unknown>[]): strin
  * 而它给出的只是「下拉里多几个选项」。
  */
 export function readStartupTargetValues(options: StartupTargetOptions = {}): StartupTargetValues {
-  const empty: StartupTargetValues = { albums: [], configured: [] };
+  const empty: StartupTargetValues = { albums: [], configured: [], bindings: {} };
   try {
     const cwd = options.cwd ?? process.cwd();
     const yaml = loadYaml();
@@ -971,41 +1055,65 @@ export function readStartupTargetValues(options: StartupTargetOptions = {}): Sta
     } catch {
       albums = [];
     }
-    return { albums, configured: configuredFromBlocks(blocks) };
+    // 绑定表与相册缓存同一目录：读不到 = 尚未建立绑定（首轮迁移会补），不是故障。
+    return {
+      albums,
+      configured: configuredFromBlocks(blocks),
+      bindings: readTargetBindingsSync(resolvePath(cwd, wikiDir)),
+    };
   } catch {
     return empty;
   }
 }
 
 /**
- * 启动期候选的两张表：一张把**名字解析成投递地址**，一张只给日志起可读文案。
+ * 投递期用的两张表：一张把**名字解析成投递地址**（落盘绑定表），一张只给日志起可读文案。
  *
- * 「解析不了就拒绝」是这一层的安全边界：表里没有的名字（相册改过名 / 已删除 /
- * 本批重名没分配到的裸名字）一律按解析失败处理，丢弃并 warn，绝不按名字猜群。
+ * 「解析不了就拒绝」是这一层的安全边界：绑定表里没有的名字（相册改过名 / 已删除 /
+ * 从未保存过的旧值）一律按解析失败处理，丢弃并 warn，绝不按当前候选猜名字。
  */
 export interface StartupTargetMaps {
-  /** 唯一可读名 → 稳定地址 `群号/相册ID`（歧义名字不登记）。 */
+  /** 名字 → 稳定地址 `群号/相册ID`（**来自 `settings.json` 的 `targetBindings`**）。 */
   nameToValue: Map<string, string>;
   /** `群号/相册ID` → 日志文案 `相册名（群号）`（`formatSubscriptionLogLines` 用）。 */
   valueToName: Map<string, string>;
 }
 
 /**
- * 由候选构建启动期辅助表（模块加载期算一次，`apply()` 每次重载重算）。
+ * 当前候选的展示表：`群号/相册ID` → `相册名（群号）`。
  *
- * - `nameToValue` 见 `buildTargetNameIndex`：新命名 + 旧形态唯一别名，歧义项不登记；
- * - `valueToName`：同名相册光写名字分不清群，光写 `群号/相册ID` 又没法读，所以拼成
- *   `相册名（群号）`。
- *
- * 条数 ≤ 5 × `MAX_ALBUM_CANDIDATES`，与候选缓存是同一份数据——不额外读盘。
+ * 只影响日志文案，不参与投递；同名相册光写名字分不清群，光写地址又没法读。
+ * 条数 = 候选数，与候选缓存是同一份数据。
  */
-export function readStartupTargetMaps(values: StartupTargetValues = readStartupTargetValues()): StartupTargetMaps {
+export function albumValueNames(albums: readonly AlbumCandidate[]): Map<string, string> {
   const valueToName = new Map<string, string>();
-  for (const album of values.albums) {
+  for (const album of albums) {
     const albumName = album.albumName.trim() !== '' ? album.albumName.trim() : album.albumId;
     valueToName.set(albumValue(album), `${albumName}（${album.groupId}）`);
   }
-  return { nameToValue: buildTargetNameIndex(values.albums), valueToName };
+  return valueToName;
+}
+
+/**
+ * 由「候选 + 落盘绑定表」构建两张表（模块加载期算一次，`apply()` 每次重载 / 每轮探测重算）。
+ *
+ * `nameToValue` **只来自绑定表**：探测候选只负责展示文案与下拉，绝不参与解析。
+ */
+export function readStartupTargetTables(values: StartupTargetValues): StartupTargetMaps {
+  return {
+    nameToValue: new Map(Object.entries(values.bindings)),
+    valueToName: albumValueNames(values.albums),
+  };
+}
+
+/**
+ * 安装解析 / 展示表（`installSubscriptionTargetLabels` 的唯一调用点）。
+ *
+ * 解析表 = 落盘绑定表；展示表 = 当前候选。两者刻意分开：候选每轮都会变，
+ * 绑定只有在「保存订阅表 / 首轮迁移」时才改写。
+ */
+export function installTargetTables(values: StartupTargetValues): void {
+  installSubscriptionTargetLabels(readStartupTargetTables(values));
 }
 
 /** 落盘探测结果（失败只影响下次冷启动的候选，不影响当前会话）。 */

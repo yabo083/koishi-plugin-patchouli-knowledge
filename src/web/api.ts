@@ -1212,6 +1212,9 @@ export function registerWebUi(
   // 校验在 `system.updateSubscriptions` 里（纯函数 `validateSubscriptionRows`）：
   // 行数 ≤256、单行目标 ≤16 且去重。值域 = 候选唯一名 ∪ 候选稳定地址（升级前的值）
   // ∪ 现有值（暂时解析不了也允许原样保存）。
+  //
+  // 同一批候选还用于**保存时绑定**：名字在这里换成 `群号/相册ID` 写进 `targetBindings`，
+  // 投递期只认那张表；解析不到的名字进响应 `unresolved`（保留但不投递）。
   router.post(`${cleanBase}/api/subscriptions`, async (kCtx: KoishiKoaContext) => {
     const body = kCtx.request.body as { rows?: unknown } | undefined;
     if (typeof body !== 'object' || body === null || !('rows' in body)) {
@@ -1237,14 +1240,16 @@ export function registerWebUi(
           if (value !== '') allowed.add(value);
         }
       }
-      const result = await system.updateSubscriptions(body.rows, allowed);
+      const result = await system.updateSubscriptions(body.rows, allowed, candidates);
       kCtx.type = 'application/json';
       if (!result.ok) {
         kCtx.status = 400;
         kCtx.body = { ok: false, error: result.error };
         return;
       }
-      kCtx.body = { ok: true, rows: result.rows };
+      // `unresolved`：这些名字解析不到相册（歧义 / 改名 / 删除），保留在表里但投递期停投，
+      // 面板据此提示「请重新选择」。
+      kCtx.body = { ok: true, rows: result.rows, unresolved: result.unresolved };
     } catch (err: unknown) {
       kCtx.status = 500;
       kCtx.body = { ok: false, error: `订阅表保存失败：${errorMessage(err)}` };

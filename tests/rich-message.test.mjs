@@ -11,6 +11,7 @@ import {
   createMediaProxyHandler,
   isAllowedMediaType,
   isPrivateOrLocalHost,
+  isIPv4MappedIPv6,
   isProxyRequiredMediaUrl,
   mapElementMediaUrls,
   parseRichElements,
@@ -281,6 +282,58 @@ test('RICH-02: 媒体地址只放行公网 http(s)，拒绝 data/file/本地/私
   assert.deepEqual(mapElementMediaUrls([{ type: 'image', url: 'http://a.example.com/x.png' }], () => undefined), [
     { type: 'image' },
   ]);
+});
+
+test('RICH-02: IPv4 映射 IPv6 字面量（十六进制 / 全展开 / 大小写混写）判定为私网 / 不可用', () => {
+  // 内嵌私网 / 本机 / 云 metadata 地址（`::ffff:HHHH:HHHH` 拼回 32 位后按 IPv4 段判定）
+  for (const host of [
+    '[::ffff:7f00:1]',
+    '[::ffff:c0a8:101]',
+    '[::ffff:a9fe:a9fe]',
+    '[::ffff:0a00:1]',
+    '[0:0:0:0:0:ffff:7f00:1]',
+    '[0:0:0:0:0:ffff:a9fe:a9fe]',
+    '[::FFFF:7F00:1]',
+  ]) {
+    assert.equal(isPrivateOrLocalHost(host), true, `${host} 必须判定为私网 / 不可用`);
+    assert.equal(sanitizeMediaUrl(`http://${host}/a.png`), undefined, `${host} 必须被拒绝`);
+    assert.equal(new MediaRegistry(4).register('group-a', `http://${host}/a.png`), undefined, `${host} 不得进入登记表`);
+  }
+
+  // 点分写法与十六进制写法等价（点分私网映射同样拒绝）
+  assert.equal(isPrivateOrLocalHost('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateOrLocalHost('::ffff:169.254.169.254'), true);
+
+  // 映射形式识别：点分 / 十六进制 / 全展开 / 大小写混写都算映射（媒体代理由此整体拒绝该写法）
+  for (const host of [
+    '::ffff:7f00:1',
+    '::ffff:c0a8:101',
+    '::ffff:8.8.8.8',
+    '0:0:0:0:0:ffff:8.8.8.8',
+    '::FFFF:A9FE:A9FE',
+    '[::ffff:7f00:1]',
+  ]) {
+    assert.equal(isIPv4MappedIPv6(host), true, `${host} 必须识别为 IPv4 映射形式`);
+  }
+  // 内嵌公网 IPv4 的点分映射按 IPv4 规则不算私网，但仍是映射写法（代理层整体拒绝，见 media-proxy 用例）
+  assert.equal(isPrivateOrLocalHost('::ffff:8.8.8.8'), false);
+
+  // 普通公网 IPv6 不受影响；非 IPv6 一律不是映射形式
+  assert.equal(isPrivateOrLocalHost('[2606:4700:4700::1111]'), false);
+  assert.equal(sanitizeMediaUrl('https://[2606:4700:4700::1111]/a.png'), 'https://[2606:4700:4700::1111]/a.png');
+  for (const host of ['2606:4700:4700::1111', '::1', '::', 'fd00::1', 'fe80::1', 'ff02::1', '93.184.216.34', 'example.com']) {
+    assert.equal(isIPv4MappedIPv6(host), false, `${host} 不是 IPv4 映射形式`);
+  }
+  assert.equal(isPrivateOrLocalHost('fd00::1'), true);
+  assert.equal(isPrivateOrLocalHost('fe80::1'), true);
+
+  // 既有 IPv4 私网 / 本机 / 保留段与公网判定不回归
+  assert.equal(isPrivateOrLocalHost('93.184.216.34'), false);
+  assert.equal(isPrivateOrLocalHost('8.8.8.8'), false);
+  for (const host of ['127.0.0.1', '10.0.0.1', '192.168.1.5', '172.16.3.4', '169.254.169.254', '100.64.1.1', '198.18.1.1', '0.0.0.0', '224.0.0.1']) {
+    assert.equal(isPrivateOrLocalHost(host), true, `${host} 仍必须判定为私网 / 保留段`);
+    assert.equal(sanitizeMediaUrl(`http://${host}/a.png`), undefined);
+  }
 });
 
 /* ------------------------------------------------------------------ *

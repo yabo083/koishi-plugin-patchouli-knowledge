@@ -9,19 +9,27 @@ import {
   albumTargetOptions,
   albumUnionItems,
   albumValue,
+  buildTargetNameIndex,
   channelGroupIds,
   legacyAlbumTargetOptions,
   listBotGroupIds,
   mergeAlbumCandidates,
   probeGroupAlbums,
   readAlbumCache,
-  readStartupTargetMaps,
+  readStartupTargetTables,
   readStartupTargetValues,
+  resolveTargetBindings,
   scopeAlbumCandidates,
   subscriptionTargetsSchema,
   writeAlbumCache,
 } from '../lib/index.js';
-import { normalizeSubscriptionRows, resolveTarget } from '../lib/plugin/subscriptions.js';
+import {
+  albumValueOfTarget,
+  installSubscriptionTargetLabels,
+  installSubscriptionTargetWarnings,
+  normalizeSubscriptionRows,
+  resolveTarget,
+} from '../lib/plugin/subscriptions.js';
 
 const ALBUM_WIKI_DIR = path.resolve('tmp/albums-test');
 
@@ -203,7 +211,7 @@ test('ALBUM-10: 订阅目标候选 = @chat + 各群标题 + 各相册（取值 =
   assert.equal(union.list[2].meta.description, '词条', '文案与 value 一致');
   assert.equal(union.list[2].meta.disabled, undefined, '相册项可选');
   assert.equal(union.list[3].meta.disabled, true, '旧名保留项不可选：它只让旧配置过校验');
-  assert.match(union.list[3].meta.description, /仍可用：投到 1\/a/u, '能唯一解析的旧名照实说投到哪');
+  assert.match(union.list[3].meta.description, /候选里对应 1\/a/u, '能唯一解析的旧名照实说保存后会绑到哪');
   assert.equal(
     union.list[4].meta.description,
     '2 的相册 legacy（未探测到：确认机器人在该群且相册已创建）',
@@ -437,15 +445,16 @@ test('ALBUM-14: 启动期候选——koishi.yml 缺失 / 损坏时静默降级�
   // 缓存存在但实例配置缺失：不去猜 wikiDir，直接空候选。
   const missing = path.resolve('tmp/startup-targets-missing');
   await makeInstance(missing, undefined, cached);
-  assert.deepEqual(readStartupTargetValues({ cwd: missing }), { albums: [], configured: [] });
+  assert.deepEqual(readStartupTargetValues({ cwd: missing }), { albums: [], configured: [], bindings: {} });
 
   const broken = path.resolve('tmp/startup-targets-broken');
   await makeInstance(broken, ['plugins: [unclosed', '  - {'], cached);
-  assert.deepEqual(readStartupTargetValues({ cwd: broken }), { albums: [], configured: [] });
+  assert.deepEqual(readStartupTargetValues({ cwd: broken }), { albums: [], configured: [], bindings: {} });
 
   assert.deepEqual(readStartupTargetValues({ cwd: path.join(missing, 'no-such-dir') }), {
     albums: [],
     configured: [],
+    bindings: {},
   });
 });
 
@@ -487,7 +496,7 @@ test('ALBUM-15: 启动期候选——自定义 wikiDir、键名变体（~ 前缀
   assert.deepEqual(defaults.configured, ['9/k']);
 });
 
-test('ALBUM-16: 启动期辅助表——名字→地址只登记唯一项，日志表只做展示', async () => {
+test('ALBUM-16: 启动期辅助表——解析只认落盘绑定，候选只给展示文案', async () => {
   const dir = path.resolve('tmp/startup-target-maps');
   await makeInstance(
     dir,
@@ -499,9 +508,11 @@ test('ALBUM-16: 启动期辅助表——名字→地址只登记唯一项，日�
     ],
   );
   const values = readStartupTargetValues({ cwd: dir });
-  const maps = readStartupTargetMaps(values);
+  assert.deepEqual(values.bindings, {}, 'settings.json 里没有 targetBindings → 空绑定表（不是候选的反解表）');
+
+  const tables = readStartupTargetTables(values);
   assert.deepEqual(
-    [...maps.valueToName],
+    [...tables.valueToName],
     [
       ['1/a', '词条（1）'],
       ['1/b', '词条（1）'],
@@ -509,17 +520,22 @@ test('ALBUM-16: 启动期辅助表——名字→地址只登记唯一项，日�
     ],
     '日志文案表：相册名（群号）；相册无名回退相册ID，群号永远写出来（同名相册要分得清）',
   );
+  assert.equal(tables.nameToValue.size, 0, '解析表只来自绑定表：没有绑定就没有可解析的名字');
+
+  const bound = readStartupTargetTables({
+    ...values,
+    bindings: { '群1 · 词条': '1/a', '2/c': '2/c' },
+  });
   assert.deepEqual(
-    [...maps.nameToValue],
+    [...bound.nameToValue],
     [
       ['群1 · 词条', '1/a'],
-      ['群1 · 词条（1）', '1/b'],
       ['2/c', '2/c'],
     ],
-    '解析表只登记下拉真正分配的唯名；裸「词条」同批重名 → 不登记（解析失败即拒绝）',
+    '绑定表原样照用：投递期不拿候选重算',
   );
 
-  // union 的相册项取值就是那张表的键（名字），文案与取值一致。
+  // union 的相册项取值就是候选分配的名字（保存时按它绑定）。
   const union = albumSchemaUnion(values.albums, [], { targets: true });
   const albumItems = union.list.filter((item) => !item.value.startsWith('#group:') && item.value !== '@chat');
   assert.deepEqual(
@@ -532,11 +548,17 @@ test('ALBUM-16: 启动期辅助表——名字→地址只登记唯一项，日�
     ['2/c', '群1 · 词条', '群1 · 词条（1）'],
     '文案 = 取值',
   );
-  for (const item of albumItems) {
-    assert.equal(maps.nameToValue.get(item.value) !== undefined, true, '每个可选名字都能唯一解析：' + item.value);
-  }
-  const empty = readStartupTargetMaps({ albums: [], configured: [] });
-  assert.equal(empty.valueToName.size, 0, '空候选 → 空表');
+  assert.deepEqual(
+    [...buildTargetNameIndex(values.albums)],
+    [
+      ['群1 · 词条', '1/a'],
+      ['群1 · 词条（1）', '1/b'],
+      ['2/c', '2/c'],
+    ],
+    '保存期索引只登记枚举内唯一的名字（裸「词条」同批重名 → 不登记），它是绑定表的来源',
+  );
+  const empty = readStartupTargetTables({ albums: [], configured: [], bindings: {} });
+  assert.equal(empty.valueToName.size, 0, '空候选 → 空展示表');
   assert.equal(empty.nameToValue.size, 0);
 });
 
@@ -599,4 +621,70 @@ test('ALBUM-17: 表外群的历史缓存被丢弃；configured 点名的具体�
   assert.deepEqual(missing.map((item) => item.value), ['@chat', '#group:100000001', '词条', '999/legacy']);
   assert.match(missing[3].meta.description, /未探测到/u);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('BIND-01: 同群同名相册交换探测顺序——已保存目标的最终地址不变', () => {
+  const first = { groupId: '100000001', groupName: '图书室', albumId: 'ALBUM01', albumName: '词条' };
+  const second = { groupId: '100000001', groupName: '图书室', albumId: 'ALBUM02', albumName: '词条' };
+  const rows = [{ source: '100000001', targets: ['图书室 · 词条'], entry: true, weekly: false }];
+
+  // 面板保存（候选顺序 A,B）：名字 → 稳定地址写进绑定表。
+  const saved = resolveTargetBindings(rows, [first, second]);
+  assert.deepEqual(saved, {
+    bindings: { '图书室 · 词条': '100000001/ALBUM01' },
+    unresolved: [],
+  });
+
+  // 探测顺序交换：同一个名字在候选里换主——这正是「只查实时索引」会静默改投的情形。
+  assert.equal(buildTargetNameIndex([second, first]).get('图书室 · 词条'), '100000001/ALBUM02');
+
+  // 投递期只查绑定表：目标仍是保存时那个相册。
+  installSubscriptionTargetLabels({ nameToValue: new Map(Object.entries(saved.bindings)) });
+  try {
+    assert.deepEqual(resolveTarget('图书室 · 词条'), [
+      { kind: 'album', channelId: 'onebot:100000001', albumId: 'ALBUM01' },
+    ]);
+    assert.equal(albumValueOfTarget('图书室 · 词条'), '100000001/ALBUM01');
+  } finally {
+    installSubscriptionTargetLabels();
+  }
+});
+
+test('BIND-02: 唯一名消失 + 新群同名相册出现——停投并 warn，绝不改投', () => {
+  const gone = { groupId: '100000001', groupName: '图书室', albumId: 'ALBUM01', albumName: '词条' };
+  const newcomer = { groupId: '100000002', groupName: '阅览室', albumId: 'ALBUM09', albumName: '词条' };
+  const rows = [{ source: '100000001', targets: ['词条'], entry: true, weekly: false }];
+
+  // ① 唯一名当时能解析 → 绑定到老地址。
+  const saved = resolveTargetBindings(rows, [gone]);
+  assert.deepEqual(saved.bindings, { 词条: '100000001/ALBUM01' });
+
+  // 新群出现同名相册：保存期索引会把它算成「词条」（旧实现据此静默改投）。
+  assert.equal(buildTargetNameIndex([newcomer]).get('词条'), '100000002/ALBUM09');
+
+  installSubscriptionTargetLabels({ nameToValue: new Map(Object.entries(saved.bindings)) });
+  const warnings = [];
+  installSubscriptionTargetWarnings((message) => warnings.push(message));
+  try {
+    // ② 已绑定：继续投老地址，绝不追新同名相册。
+    assert.deepEqual(resolveTarget('词条'), [
+      { kind: 'album', channelId: 'onebot:100000001', albumId: 'ALBUM01' },
+    ]);
+    assert.deepEqual(warnings, [], '绑定还在时不喊「未绑定」');
+
+    // ③ 面板再保存一次，而候选里已经没有那个相册：名字保留、绑定被丢掉 → 停投 + warn。
+    //    （没有历史绑定时旧实现会直接解析到新群的同名相册——所以必须带上 previous。）
+    const resaved = resolveTargetBindings(rows, [newcomer], saved.bindings);
+    assert.deepEqual(resaved, { bindings: {}, unresolved: ['词条'] });
+    installSubscriptionTargetLabels({ nameToValue: new Map(Object.entries(resaved.bindings)) });
+    assert.deepEqual(resolveTarget('词条'), [], '未绑定即停投');
+    assert.deepEqual(warnings, ['目标未绑定或相册已变更：词条，请在面板重新选择'], '不得静默改投到新群的同名相册');
+
+    // ④ 相册还在（只是名字换了主）：绑定原样保留，多次保存也不会换收件人。
+    const kept = resolveTargetBindings(rows, [gone, newcomer], { 词条: '100000001/ALBUM01' });
+    assert.deepEqual(kept, { bindings: { 词条: '100000001/ALBUM01' }, unresolved: [] });
+  } finally {
+    installSubscriptionTargetLabels();
+    installSubscriptionTargetWarnings();
+  }
 });

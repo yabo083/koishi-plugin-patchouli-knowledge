@@ -20,12 +20,12 @@ import type { PatchouliPluginConfig, SubscriptionRow } from '../types';
 import type { EntryDeliveryTarget } from './entry-delivery';
 
 /**
- * 相册的**旧**目标串：`<群号>/<相册ID>`。
+ * 相册的稳定地址：`<群号>/<相册ID>`。
  *
- * 现在的持久化值是唯一可读名（`词条` / `群1 · 词条`），但升级前写进 yml 的稳定地址
- * 仍然兼容：解析时名字先查表，查不到再按本形状直接认；面板白名单同样收它。
+ * 两种来源：①升级前直接写进 yml 的旧值（永远兼容）；②绑定表的值——保存订阅表时
+ * 由可读名解析出来（`targetBindings`）。面板白名单同样收它。
  */
-const ALBUM_PATTERN = /^(\d+)\/([^/]+)$/u;
+export const ALBUM_TARGET_PATTERN = /^(\d+)\/([^/]+)$/u;
 
 /** 投递到**来源群本身**聊天：替代「source 即目标群」的隐式写法，跨群时不产生歧义。 */
 export const CHAT_TARGET = '@chat';
@@ -224,10 +224,11 @@ export interface SubscriptionSnapshot {
 }
 
 /**
- * 唯一可读名 → 稳定地址 `群号/相册ID`。
+ * 可读名 → 稳定地址 `群号/相册ID`（**持久化绑定表**，`settings.json` 的 `targetBindings`）。
  *
- * **这是投递期的解析表**：查不到 = 解析失败，丢弃并 warn。表由 `readStartupTargetMaps`
- * 构建（`apply()` 每次重载 / 每轮探测后重装），歧义名字根本不登记——绝不按名字猜。
+ * **这是投递期的唯一解析表**：查不到 = 解析失败，丢弃并 warn。表只在「保存订阅表 /
+ * 首轮迁移」时由当时的候选写入，投递期绝不回退到按当前候选猜名字——否则同群同名相册
+ * 换顺序、别的群出现同名相册都会悄悄换主。
  */
 let targetNameToValue: ReadonlyMap<string, string> = new Map();
 
@@ -252,22 +253,23 @@ const MAX_WARNED_TARGETS = 64;
 function warnUnresolvedTarget(value: string): void {
   if (targetWarn === undefined || warnedTargets.has(value) || warnedTargets.size >= MAX_WARNED_TARGETS) return;
   warnedTargets.add(value);
-  targetWarn(`无法解析投递目标：${value}（相册可能已改名或删除，请重新选择）`);
+  targetWarn(`目标未绑定或相册已变更：${value}，请在面板重新选择`);
 }
 
 /** `installSubscriptionTargetLabels` 的入参：一张用于解析，一张只给日志起文案。 */
 export interface SubscriptionTargetLabels {
-  /** 唯一可读名 → 稳定地址 `群号/相册ID`；缺省为空（任何名字都解析失败）。 */
+  /** 持久化绑定表：可读名 → 稳定地址 `群号/相册ID`；缺省为空（任何名字都解析失败）。 */
   nameToValue?: ReadonlyMap<string, string>;
   /** `群号/相册ID` → 日志文案 `相册名（群号）`；缺省为空（日志回退稳定值）。 */
   valueToName?: ReadonlyMap<string, string>;
 }
 
 /**
- * 安装解析 / 展示表（`index.ts` 模块加载期一次、每次重载与每轮探测后重装；测试按需）。
+ * 安装解析 / 展示表（模块加载期、每轮探测后与每次保存后重装；测试按需）。
  *
- * `nameToValue` 决定「名字投到哪个相册」：重装候选表时清空告警去重集合，让改名后的
- * 旧值在新一轮里重新报一次。
+ * `nameToValue` 必须是**落盘的绑定表**，不是当前候选的反解表：绑定决定「名字投到哪个
+ * 相册」，探测顺序 / 同名相册进出都不该改写它。重装时清空告警去重集合，
+ * 让改名后的旧值在新一轮里重新报一次。
  */
 export function installSubscriptionTargetLabels(labels: SubscriptionTargetLabels = {}): void {
   targetNameToValue = labels.nameToValue ?? new Map();
@@ -281,16 +283,21 @@ export function installSubscriptionTargetWarnings(report?: (message: string) => 
 }
 
 /**
- * `target` → 相册的稳定值 `群号/相册ID`：先查唯一名表，再按旧稳定地址形状直接认。
+ * `target` → 相册的稳定值 `群号/相册ID`：先排除保留值，再查绑定表，最后按旧稳定地址认。
  *
- * 都不命中返回 `undefined`（`@chat` / 分组标题 / 脏值 / 查不到的名字）。
- * 周报上传与日志文案用它拿地址，名字能不能解析和 `resolveTarget` 是同一张表。
+ * **保留值优先于绑定表**：`@chat` 与 `#group:<群号>` 永远不是相册，哪怕某个相册就叫
+ * 这个名字（候选会给它改名 `群名 · @chat`）。周报上传与日志文案都走这里，所以
+ * 「一行只勾了 `@chat` 却上传到某个相册」在源头就不可能发生。
+ *
+ * 都不命中返回 `undefined`（未绑定的名字 / 脏值）：绑定表缺失时停投并 warn，
+ * 绝不回退到当前候选里找同名相册。
  */
 export function albumValueOfTarget(target: string): string | undefined {
   const value = target.trim();
+  if (value === '' || value === CHAT_TARGET || isTargetGroupHeader(value)) return undefined;
   const mapped = targetNameToValue.get(value);
   if (mapped !== undefined) return mapped;
-  const match = ALBUM_PATTERN.exec(value);
+  const match = ALBUM_TARGET_PATTERN.exec(value);
   return match === null ? undefined : `${match[1]}/${match[2]}`;
 }
 
@@ -342,12 +349,12 @@ export function formatSubscriptionLogLines(
  * 单个目标串 → 投递目标；解析不了返回空数组（不猜测、不广播）。
  *
  * 顺序固定，每一步都不会「猜」：
- * 1. `@chat` → 该行来源群聊天；
- * 2. 唯一可读名 → 查 `targetNameToValue` 得到 `群号/相册ID`；
+ * 1. `@chat` → 该行来源群聊天（保留值，优先于绑定表）；
+ * 2. 绑定表 → 查 `targetNameToValue` 得到 `群号/相册ID`（保存订阅表时写入的绑定）；
  * 3. 旧稳定地址 `群号/相册ID` → 直接认（升级前写进 yml 的值仍能用）。
  *
- * 其余一律**拒绝并 warn**（同一个值只喊一次）：相册改名 / 删除后旧名字会走到这里，
- * 用户能在日志里看见「请重新选择」，而不是静默投到某个群。
+ * 其余一律**拒绝并 warn**（同一个值只喊一次）：未绑定 / 相册已删除的旧名字会走到这里，
+ * 用户能在日志里看见「请在面板重新选择」，而不是静默投到别的群或别的同名相册。
  *
  * 分组标题项（`#group:<群号>`）只是下拉分段、不是目标，永远返回空数组且不 warn。
  *
@@ -366,7 +373,7 @@ export function resolveTarget(target: string, source?: string): EntryDeliveryTar
     warnUnresolvedTarget(value);
     return [];
   }
-  const match = ALBUM_PATTERN.exec(id);
+  const match = ALBUM_TARGET_PATTERN.exec(id);
   // `albumValueOfTarget` 只返回本形状；这里不猜任何其它形态。
   return match === null ? [] : [{ kind: 'album', channelId: withPlatform(match[1]), albumId: match[2] }];
 }
@@ -500,7 +507,7 @@ function targetIssue(target: string, allowed: ReadonlySet<string>): string | und
   if (isTargetGroupHeader(target)) return `target 不能是下拉分组标题（${TARGET_GROUP_PREFIX}… 只是分段，不可选）`;
   if (allowed.has(target)) return undefined;
   const shapeOnly = allowed.size === 0;
-  const looksLikeValue = ALBUM_PATTERN.test(target);
+  const looksLikeValue = ALBUM_TARGET_PATTERN.test(target);
   if (shapeOnly) {
     return looksLikeValue
       ? undefined

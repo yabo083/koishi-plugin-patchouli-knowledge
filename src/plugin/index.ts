@@ -33,12 +33,13 @@ import {
   albumSchemaUnion,
   albumUnionItems,
   channelGroupIds,
+  installTargetTables,
   listBotGroupIds,
   mergeAlbumCandidates,
   probeGroupAlbums,
   readAlbumCache,
-  readStartupTargetMaps,
   readStartupTargetValues,
+  resolveTargetBindings,
   scopeAlbumCandidates,
   subscriptionTargetsSchema,
   writeAlbumCache,
@@ -62,10 +63,13 @@ import {
   readSettingsOverridesSync,
   readSubscriptionOverride,
   readSubscriptionOverrideSync,
+  readTargetBindings,
+  readTargetBindingsSync,
   validateMergedSettings,
   validateSettingsPatch,
   writeSettingsOverrides,
   writeSubscriptionOverride,
+  writeTargetBindings,
   redactSettingsSection,
   SETTINGS_META,
   SETTINGS_SECTIONS,
@@ -132,12 +136,14 @@ import { CardSequence, cardSequencePath } from '../media/card-sequence';
 import { collectSessionNames, renderEntryCard } from './card-pipeline';
 import { planEntryTargets } from './entry-delivery';
 import {
+  ALBUM_TARGET_PATTERN,
+  CHAT_TARGET,
   compileSubscriptions,
   entryTargetsFor,
   formatSubscriptionLogLines,
-  installSubscriptionTargetLabels,
   installSubscriptionTargetWarnings,
   isListening,
+  isTargetGroupHeader,
   listeningGroupIds,
   normalizeSubscriptionRows,
   projectLegacySubscriptionRows,
@@ -172,6 +178,7 @@ export {
   type TopicSettingsPatch,
 } from './topic-settings';
 export {
+  MAX_TARGET_BINDINGS,
   SETTINGS_META,
   SETTINGS_SECRET_KEYS,
   SETTINGS_SECTIONS,
@@ -180,12 +187,16 @@ export {
   readSettingsOverridesSync,
   readSubscriptionOverride,
   readSubscriptionOverrideSync,
+  readTargetBindings,
+  readTargetBindingsSync,
   redactSettingsSection,
+  sanitizeTargetBindings,
   settingsPath,
   validateMergedSettings,
   validateSettingsPatch,
   writeSettingsOverrides,
   writeSubscriptionOverride,
+  writeTargetBindings,
   type SettingsBaseSections,
   type SettingsFieldMeta,
   type SettingsOverrides,
@@ -627,12 +638,12 @@ const HIDDEN_LEGACY_FIELDS: Record<string, Schema> = Object.fromEntries(
 const STARTUP_TARGETS = readStartupTargetValues();
 
 /**
- * 解析 / 展示用候选表：`targets` 的 const value 是相册的**唯一可读名**，
- * `nameToValue` 决定名字投到哪个相册（查不到就拒绝并 warn），`valueToName` 只给日志
- * 起文案（`相册名（群号）`）。模块加载期安装一次，`apply()` 每次重载重装。
+ * 解析 / 展示用两张表：`targets` 的 const value 是相册的**唯一可读名**，
+ * `nameToValue` 是 `settings.json` 里的**绑定表**（名字 → `群号/相册ID`，查不到就拒绝
+ * 并 warn），`valueToName` 只给日志起文案（`相册名（群号）`）。
+ * 模块加载期安装一次，`apply()` 每次重载、每轮探测与每次保存后重装。
  */
-const STARTUP_TARGET_MAPS = readStartupTargetMaps(STARTUP_TARGETS);
-installSubscriptionTargetLabels(STARTUP_TARGET_MAPS);
+installTargetTables(STARTUP_TARGETS);
 
 /** 订阅表 `targets` 的多选 schema（`@chat` + 相册候选）。 */
 const SUBSCRIPTION_TARGETS_SCHEMA = subscriptionTargetsSchema(STARTUP_TARGETS.albums, STARTUP_TARGETS.configured);
@@ -672,15 +683,20 @@ function refreshSubscriptionTargets(
   values: StartupTargetValues,
   groupIds?: readonly string[],
 ): StartupTargetValues {
-  if (values.albums.length === 0 && values.configured.length === 0) return values;
+  if (values.albums.length === 0 && values.configured.length === 0) {
+    // 没有候选也要装表：解析表只认绑定表，展示表为空即可——不装的话残留的是上一份快照。
+    installTargetTables(values);
+    return values;
+  }
   const albums =
     groupIds === undefined ? values.albums : scopeAlbumCandidates(values.albums, groupIds, values.configured);
-  const maps = readStartupTargetMaps({ albums: [...albums], configured: values.configured });
-  installSubscriptionTargetLabels(maps);
+  const next: StartupTargetValues = { albums: [...albums], configured: values.configured, bindings: values.bindings };
+  // 解析表 = 落盘绑定（不随候选变）；展示表 = 本轮候选。
+  installTargetTables(next);
   const union = Config.dict?.['subscriptions']?.inner?.dict?.['targets']?.inner;
-  if (union === undefined) return { albums: [...albums], configured: values.configured };
+  if (union === undefined) return next;
   union.list = albumUnionItems(albums, values.configured, { targets: true });
-  return { albums: [...albums], configured: values.configured };
+  return next;
 }
 
 /**
@@ -1066,6 +1082,14 @@ export class PatchouliKnowledgeSystem {
    */
   private subscriptionOverride: readonly SubscriptionRow[] | null = null;
   /**
+   * 绑定表（`settings.json` 顶层 `targetBindings` 键）：可读名 → `群号/相册ID`。
+   *
+   * **投递期解析名字的唯一真源**：一旦绑定，探测顺序变化 / 同名相册进出 / 相册改名
+   * 都不会改变收件人。只在「保存订阅表」与「首轮迁移」时写入，构造期同步载入一次、
+   * `initialize()` 再异步回灌。
+   */
+  private targetBindings: Record<string, string> = {};
+  /**
    * 订阅表变更回调：由 `apply()` 注入。
    *
    * 订阅表一变，控制台里跟订阅有关的候选就要重新同步（`albumDelivery.albums` 的
@@ -1159,6 +1183,8 @@ export class PatchouliKnowledgeSystem {
     this.settingsOverrides = readSettingsOverridesSync(this.wikiDir, this.settingsRepairContext());
     // 订阅表同住一个文件，必须一起回灌：否则「面板改过表 + 重启」会静默退回 yml 配置。
     this.subscriptionOverride = readSubscriptionOverrideSync(this.wikiDir);
+    // 绑定表与订阅表同一次落盘：名字→地址的对应必须跟着行一起回灌，否则重启后停投。
+    this.targetBindings = readTargetBindingsSync(this.wikiDir);
     // 主题校准运行时参数：合并后的段值（覆盖层 > config）。调度器持有同一引用，改完即生效。
     this.topicRuntime = { ...this.mergedSection('topics') };
     this.discardsDir = resolveWikiLayout(this.wikiDir).discardsDir;
@@ -1285,6 +1311,7 @@ export class PatchouliKnowledgeSystem {
     const hydrated = await this.wikiEngine.hydrateKnownTitles();
     if (hydrated > 0) this.logger?.info(`[Patchouli] 已从现有词条重建标题索引：${hydrated} 条`);
     await this.restoreSettings();
+    await this.migrateTargetBindings();
     await this.restoreCardSettings();
     await this.restoreCustomPrompt();
     // 判据台账的保留期清扫：失败只告警，绝不阻塞启动。
@@ -1349,10 +1376,53 @@ export class PatchouliKnowledgeSystem {
       this.applySettingsOverrides(overrides);
       // 订阅表与标量段同一个文件、同一条读取路径：两处都要回灌，避免读到构造期的旧快照。
       this.subscriptionOverride = await readSubscriptionOverride(this.wikiDir);
+      this.targetBindings = await readTargetBindings(this.wikiDir);
       // 覆盖层回灌完成：控制台候选要跟着换（构造期注入时读到的还是空覆盖）。
       this.onSubscriptionsChanged?.();
     } catch (error: unknown) {
       this.logger?.warn(`[Patchouli] 读取运行时设置失败，沿用配置文件与构造期快照: ${String(error)}`);
+    }
+  }
+
+  /**
+   * 首轮绑定迁移：绑定表为空、但订阅表里还有可读名时，用**当前候选**一次性填充并落盘。
+   *
+   * 之后不再自动改写：相册改名 / 别的群出现同名相册都不会动已保存的绑定
+   * （那正是「悄悄换主」的来源）。解析不到的名字不绑定、只 warn——用户在面板重选。
+   *
+   * 幂等：绑定表非空直接返回；一个名字都解析不到时也不写空表（下次启动还能再试）。
+   */
+  private async migrateTargetBindings(): Promise<void> {
+    try {
+      this.targetBindings = await readTargetBindings(this.wikiDir);
+      if (Object.keys(this.targetBindings).length > 0) return;
+      const rows = resolveRows(this.config, this.subscriptionOverride ?? undefined);
+      const hasNames = rows.some((row) =>
+        row.targets.some((target) => {
+          const name = target.trim();
+          return (
+            name !== '' && name !== CHAT_TARGET && !isTargetGroupHeader(name) && !ALBUM_TARGET_PATTERN.test(name)
+          );
+        }),
+      );
+      if (!hasNames) return;
+      const albums = await readAlbumCache(this.wikiDir);
+      const { bindings, unresolved } = resolveTargetBindings(rows, albums);
+      if (Object.keys(bindings).length === 0) {
+        this.logger?.warn(
+          `[Patchouli] 订阅目标尚未建立绑定（投递期会停投）：${unresolved.join('、')} —— 请重新选择相册`,
+        );
+        return;
+      }
+      this.targetBindings = await writeTargetBindings(this.wikiDir, bindings);
+      const bound = Object.keys(this.targetBindings).length;
+      this.logger?.info(
+        `[Patchouli] 已为 ${bound} 个订阅目标建立相册绑定（写入 .patchouli/settings.json）` +
+          (unresolved.length > 0 ? `；未绑定：${unresolved.join('、')}` : ''),
+      );
+      this.onSubscriptionsChanged?.();
+    } catch (error: unknown) {
+      this.logger?.warn(`[Patchouli] 订阅目标绑定迁移失败，沿用现有绑定: ${String(error)}`);
     }
   }
 
@@ -1622,6 +1692,15 @@ export class PatchouliKnowledgeSystem {
   }
 
   /**
+   * 当前绑定表（只读副本）：`apply()` 注入的变更回调拿它重装投递期解析表。
+   *
+   * 投递期解析只认这张表——它不是候选的反解表，候选怎么变都不影响已绑定的收件人。
+   */
+  public targetBindingsSnapshot(): Record<string, string> {
+    return { ...this.targetBindings };
+  }
+
+  /**
    * 把**生效**的订阅关系打进插件日志：`监听群 → 投递目标（启用动作）`，每条一行便于 grep。
    *
    * 只在启动完成与订阅表保存成功后调用；相册探测只刷新候选标签，关系没变，不重打。
@@ -1638,22 +1717,38 @@ export class PatchouliKnowledgeSystem {
    * 落盘位置是 `.patchouli/settings.json` 的顶层 `subscriptions` 键（原子写 + 与标量段
    * 共用串行链），**绝不写宿主 config**。`allowedTargets` 是候选唯一名 ∪ 稳定地址 ∪
    * 现有值（空集合时只做形状校验，见 `validateSubscriptionRows` / `targetIssue`）。
+   *
+   * **保存时绑定**：同一行里的可读名用 `albums`（此刻的相册候选）解析成 `群号/相册ID`，
+   * 与订阅表**同一次原子落盘**写进 `targetBindings`。已有绑定只要相册还看得见就原样保留；
+   * 解析不到 / 相册已消失的名字保留在行里但**不绑定**，进 `unresolved` 由面板提示、日志
+   * warn——投递期它会停投，绝不会改投到同名相册。
    */
   public async updateSubscriptions(
     rows: unknown,
     allowedTargets: ReadonlySet<string>,
-  ): Promise<{ ok: true; rows: SubscriptionRow[] } | { ok: false; error: string }> {
+    albums: readonly AlbumCandidate[] = [],
+  ): Promise<{ ok: true; rows: SubscriptionRow[]; unresolved: string[] } | { ok: false; error: string }> {
     const validated = validateSubscriptionRows(rows, allowedTargets);
     if (!validated.ok) return { ok: false, error: validated.error };
+    // 已有绑定是「上一次保存时的解析结论」：相册仍可见就原样保留（名字换主也不换收件人），
+    // 看不见了才掉绑并上报 → 停投 + 告警，绝不给同名相册当替身。
+    const { bindings, unresolved } = resolveTargetBindings(validated.rows, albums, this.targetBindings);
     // 落盘失败是真故障（磁盘 / 权限），直接抛出由 HTTP 层归 500，不能伪装成 400。
-    const stored = await writeSubscriptionOverride(this.wikiDir, validated.rows);
-    this.subscriptionOverride = stored;
+    const stored = await writeSubscriptionOverride(this.wikiDir, validated.rows, bindings);
+    this.subscriptionOverride = stored.rows;
+    // 绑定表整份替换：新表只认本次解析成功的名字。
+    this.targetBindings = stored.bindings;
+    if (unresolved.length > 0) {
+      this.logger?.warn(
+        `[Patchouli] 订阅目标未绑定（投递期会停投）：${unresolved.join('、')} —— 请重新选择相册`,
+      );
+    }
     // 新表可能改变监听范围：白名单群立即登记为已监测（静默群产出真实 0）。
     this.markWhitelistedChannelsMonitored();
-    // 新表可能引入新目标：立刻重注入候选，配置页的标签文案不必等下一轮相册探测。
+    // 新表可能引入新目标：立刻重注入候选与解析表，配置页的标签文案不必等下一轮相册探测。
     this.onSubscriptionsChanged?.();
     this.logSubscriptionSummary();
-    return { ok: true, rows: resolveRows(this.config, stored ?? undefined) };
+    return { ok: true, rows: resolveRows(this.config, stored.rows ?? undefined), unresolved };
   }
 
   /**
@@ -2504,8 +2599,9 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
   // 那是异步的——先不过滤，`ready` 后的首轮探测会按真实范围收窄。
   // （不做这步预过滤的话，`albums.json` 里早先探测过的退订群相册会一直挂在候选里。）
   const startupProbe = subscriptionProbeSources(system.subscriptionTable().rows, config.channels);
-  const startupTargets = refreshSubscriptionTargets(
-    readStartupTargetValues(),
+  // 解析表用实例里的绑定表（构造期已读盘）：候选只决定下拉与展示文案。
+  let currentTargets = refreshSubscriptionTargets(
+    { ...readStartupTargetValues(), bindings: system.targetBindingsSnapshot() },
     startupProbe.listenAll ? undefined : startupProbe.explicit,
   );
   // 管理面密钥：配置留空且尚未初始化时，引导用户从面板完成（不再要求先上服务器抄 token）。
@@ -2621,8 +2717,15 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
     ctx.schema?.set?.(ALBUM_SCHEMA_KEY, albumSchemaUnion(albums, config.albumDelivery.albums));
   }
 
-  // 订阅表一变（面板保存 / 覆盖层回灌完成）就用最近一次候选重新注入。
-  system.onSubscriptionsChanged = () => applyAlbumSchema(lastAlbumCandidates);
+  // 订阅表 / 绑定表一变（面板保存、覆盖层回灌、首轮迁移）就重装解析表并重注入候选：
+  // 解析只认落盘绑定，候选只决定下拉与标签文案，两者刻意分开刷新。
+  system.onSubscriptionsChanged = () => {
+    applyAlbumSchema(lastAlbumCandidates);
+    currentTargets = refreshSubscriptionTargets({
+      ...currentTargets,
+      bindings: system.targetBindingsSnapshot(),
+    });
+  };
 
   /**
    * 探测群相册 → 合并旧缓存 → 刷新控制台候选。
@@ -2645,10 +2748,13 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
     // 表外群的历史缓存直接丢弃（缓存按群累积，退订群的相册不该继续挂在候选里）；
     // scope 内的群掉线时仍走「保留旧候选」，它们本来就在 `groupIds` 里。
     // `configured` 点名的旧值例外：只留这几个具体相册，不连带它所属群的其它相册。
-    const scoped = scopeAlbumCandidates(merged, groupIds, startupTargets.configured);
+    const scoped = scopeAlbumCandidates(merged, groupIds, currentTargets.configured);
     applyAlbumSchema(scoped);
     if (scoped.length > 0) await writeAlbumCache(system.wikiDir, scoped);
-    refreshSubscriptionTargets({ albums: scoped, configured: startupTargets.configured }, groupIds);
+    currentTargets = refreshSubscriptionTargets(
+      { albums: scoped, configured: currentTargets.configured, bindings: system.targetBindingsSnapshot() },
+      groupIds,
+    );
     logger.info(`[Patchouli] 群相册候选 ${scoped.length} 个（覆盖 ${groupIds.length} 个群）`);
   }
 

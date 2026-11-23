@@ -16,16 +16,19 @@
  */
 import type { PublicWikiView } from '../wiki/public-view';
 import type { WikiEntryRecord } from '../wiki/storage';
-import { albumValueOfTarget, type SubscriptionSnapshot } from './subscriptions';
+import {
+  ALBUM_TARGET_PATTERN,
+  albumValueOfTarget,
+  CHAT_TARGET,
+  isTargetGroupHeader,
+  type SubscriptionSnapshot,
+} from './subscriptions';
 
 /** 单个来源单轮取材上限（沿用旧值：全库最近 500 条）。 */
 export const WEEKLY_TOPIC_LIMIT = 500;
 
 /** 监听全部群的 `weekly` 行（也是订阅表为空时的来源标记）。 */
 export const WEEKLY_ALL_SOURCES = '*';
-
-/** `群号/相册ID`；与 `subscriptions.ALBUM_PATTERN` 同形（后者不导出）。 */
-const ALBUM_VALUE_PATTERN = /^\d+\/[^/]+$/u;
 
 /** 卡片复用缓存上限：跨来源同主题集合几乎不存在，留几格只为兜住重复查询。 */
 const MAX_CACHED_PNGS = 4;
@@ -85,16 +88,20 @@ export function planWeeklyAlbumSources(
   fallbackAlbums: readonly string[],
 ): WeeklyAlbumSourcePlan[] {
   if (!snapshot.active) {
-    const albums = uniqueStrings(fallbackAlbums.filter((value) => ALBUM_VALUE_PATTERN.test(value)));
+    const albums = uniqueStrings(fallbackAlbums.filter((value) => ALBUM_TARGET_PATTERN.test(value)));
     return albums.length === 0 ? [] : [{ source: WEEKLY_ALL_SOURCES, albums }];
   }
   const bySource = new Map<string, string[]>();
   for (const row of snapshot.weekly) {
     const collected = bySource.get(row.source) ?? [];
     for (const target of row.targets) {
-      // `@chat` 不是相册，天然被丢弃；剩下的按「唯一可读名 → 稳定地址」解析，
-      // 解析不了的名字（改名 / 删除）也拿不到地址，不会投到别的相册。
-      const value = albumValueOfTarget(target);
+      const trimmed = target.trim();
+      // `@chat` 与分组标题不是相册：这里**显式**跳过，不依赖解析层的兜底——
+      // 哪怕某天绑定表里混进了保留值键，周报也不会把整张卡传到相册里。
+      if (trimmed === '' || trimmed === CHAT_TARGET || isTargetGroupHeader(trimmed)) continue;
+      // 剩下的按「绑定表里的名字 → 稳定地址」解析：未绑定 / 已变更的名字拿不到地址，
+      // 停投 + warn（解析层负责告警），绝不改投到同名相册。
+      const value = albumValueOfTarget(trimmed);
       if (value !== undefined && !collected.includes(value)) collected.push(value);
     }
     bySource.set(row.source, collected);

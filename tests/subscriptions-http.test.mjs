@@ -9,12 +9,16 @@ import {
   Config,
   PatchouliKnowledgeSystem,
   albumCachePath,
+  installTargetTables,
   readAlbumCache,
   readSubscriptionOverride,
+  readTargetBindings,
   registerWebUi,
   settingsPath,
   writeAlbumCache,
+  writeSubscriptionOverride,
 } from '../lib/index.js';
+import { entryTargetsFor } from '../lib/plugin/subscriptions.js';
 
 const API_TOKEN = 'subs-http-test-token';
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };
@@ -224,6 +228,7 @@ test('SUBS-HTTP-05: POST /api/subscriptions 落覆盖层、立即生效，且不
     assert.deepEqual(post.body, {
       ok: true,
       rows: [{ source: '123', targets: ['@chat', '123/A1'], entry: true, weekly: false }],
+      unresolved: [],
     });
 
     const raw = JSON.parse(await readFile(settingsPath(wikiDir), 'utf8'));
@@ -379,6 +384,84 @@ test('SUBS-HTTP-09: 保存成功后触发 onSubscriptionsChanged（控制台候�
     assert.deepEqual(system.subscriptionTable().rows[0].targets, ['@chat', '100000001/ALBUM01']);
   } finally {
     system.dispose();
+    await rm(wikiDir, { recursive: true, force: true });
+  }
+});
+
+test('BIND-04: 保存时绑定落盘、首轮迁移一次性写入且幂等', async () => {
+  const wikiDir = await makeWiki();
+  const cached = [album('100000001', 'ALBUM01', '图书室', '周报相册')];
+  const subscriptions = [{ source: '100000001', targets: ['周报相册'], entry: true, weekly: false }];
+  const install = (system, albums) =>
+    installTargetTables({ albums, configured: [], bindings: system.targetBindingsSnapshot() });
+  try {
+    await writeAlbumCache(wikiDir, cached);
+    // 订阅表走覆盖层：宿主 config 的 `targets` 是模块加载期定死的 const union，
+    // 测试进程里没有这个相册名，写进 config 会被 Schema 拒绝（与线上无关）。
+    await writeSubscriptionOverride(wikiDir, subscriptions);
+
+    // ① 首轮迁移：绑定表为空 + 订阅表里有名字 → 用当前候选**一次性**写入 settings.json。
+    const first = await boot({ wikiDir });
+    try {
+      assert.deepEqual(
+        await readTargetBindings(wikiDir),
+        { 周报相册: '100000001/ALBUM01' },
+        '名字 → 稳定地址写进顶层 targetBindings',
+      );
+      const raw = JSON.parse(await readFile(settingsPath(wikiDir), 'utf8'));
+      assert.equal(raw.version, 1);
+      assert.deepEqual(raw.targetBindings, { 周报相册: '100000001/ALBUM01' });
+      assert.deepEqual(raw.subscriptions, subscriptions, '迁移只补绑定，不动订阅表');
+      install(first.system, cached);
+      assert.deepEqual(entryTargetsFor(first.system.subscriptions(), '100000001'), [
+        { kind: 'album', channelId: 'onebot:100000001', albumId: 'ALBUM01' },
+      ]);
+    } finally {
+      first.system.dispose();
+    }
+
+    // ② 幂等：绑定表非空 → 再启动不重写文件。
+    const before = await readFile(settingsPath(wikiDir), 'utf8');
+    const second = await boot({ wikiDir });
+    try {
+      assert.equal(await readFile(settingsPath(wikiDir), 'utf8'), before, '绑定表非空 → 迁移不再落盘');
+      assert.deepEqual(second.system.targetBindingsSnapshot(), { 周报相册: '100000001/ALBUM01' });
+    } finally {
+      second.system.dispose();
+    }
+
+    // ③ 新群出现同名相册：已有绑定不被自动改写，旧订阅仍投老地址（不追新同名相册）。
+    const newcomer = [album('100000002', 'ALBUM09', '阅览室', '周报相册')];
+    await writeAlbumCache(wikiDir, newcomer);
+    const third = await boot({ wikiDir });
+    try {
+      assert.deepEqual(
+        await readTargetBindings(wikiDir),
+        { 周报相册: '100000001/ALBUM01' },
+        '已有绑定不被自动改写',
+      );
+      install(third.system, newcomer);
+      assert.deepEqual(
+        entryTargetsFor(third.system.subscriptions(), '100000001'),
+        [{ kind: 'album', channelId: 'onebot:100000001', albumId: 'ALBUM01' }],
+        '绑定过的名字继续投原地址',
+      );
+
+      // ④ 面板保存：老相册已不在候选里 → 掉绑 + unresolved（停投 + 告警），绝不给新同名相册当替身。
+      const post = koaCtx({ body: { rows: subscriptions } });
+      await third.request('POST /patchouli/api/subscriptions', post);
+      assert.equal(post.status, 200, JSON.stringify(post.body));
+      assert.deepEqual(post.body.unresolved, ['周报相册']);
+      assert.deepEqual(await readTargetBindings(wikiDir), {}, '解析不到 → 掉绑，不猜同名相册');
+      const raw = JSON.parse(await readFile(settingsPath(wikiDir), 'utf8'));
+      assert.deepEqual(raw.targetBindings, undefined, '空绑定表不写键（缺失 = 尚未绑定）');
+      assert.deepEqual(raw.subscriptions, subscriptions, '行本身原样落盘（名字保留，由面板提示重选）');
+      install(third.system, newcomer);
+      assert.deepEqual(entryTargetsFor(third.system.subscriptions(), '100000001'), [], '未绑定即停投');
+    } finally {
+      third.system.dispose();
+    }
+  } finally {
     await rm(wikiDir, { recursive: true, force: true });
   }
 });

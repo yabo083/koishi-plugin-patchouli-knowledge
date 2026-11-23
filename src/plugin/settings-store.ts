@@ -8,8 +8,10 @@
  * 1. **绝不写宿主 config**（ADR-022）：覆盖值只落盘在自己的文件里，
  *    运行时按「覆盖 > config > Schema 默认值」合并读取；
  * 2. **物理有界**：段与键白名单来自 `SETTINGS_META`，未知键丢弃、非法值拒绝，
- *    `sections` 里只有几十个标量；唯一的结构化键是顶层 `subscriptions`
- *    （订阅表：≤256 行、单行 ≤16 个目标，读盘时静默清洗），其余一律不进内存；
+ *    `sections` 里只有几十个标量；结构化键只有顶层 `subscriptions`
+ *    （订阅表：≤256 行、单行 ≤16 个目标）与 `targetBindings`
+ *    （名字 → 稳定地址：≤1024 项、名字 ≤192 字符、值必须是 `群号/相册ID`），
+ *    读盘时静默清洗，其余一律不进内存；
  * 3. **原子写 + 串行**：同一路径的读改写按进程内队列排队，temp 文件各自独立、
  *    最后一次 `rename` 一定是完整文档，断电不会留下半截 JSON；
  * 4. **单文档**：标量段与订阅表同住一个文件，写任一侧都读出整份文档再整份落盘，
@@ -21,7 +23,13 @@ import * as nodePath from 'node:path';
 import { resolveWikiLayout } from '../wiki/layout';
 import { normalizeTriggerOptions } from '../trigger/detector';
 import type { SubscriptionRow, TriggerOptions } from '../types';
-import { normalizeSubscriptionRows } from './subscriptions';
+import {
+  ALBUM_TARGET_PATTERN,
+  CHAT_TARGET,
+  MAX_SUBSCRIPTION_TARGET_CHARS,
+  TARGET_GROUP_PREFIX,
+  normalizeSubscriptionRows,
+} from './subscriptions';
 
 /** 面板可调的五个段（顺序即 GET 响应里的展示顺序）。 */
 export const SETTINGS_SECTIONS = ['trigger', 'topics', 'media', 'query', 'judge'] as const;
@@ -417,14 +425,58 @@ function sanitizeSections(raw: unknown): SettingsOverrides {
 /** 文档里除五段标量之外的独立键：订阅表（结构化数组，不进 `sections`）。 */
 const SUBSCRIPTIONS_KEY = 'subscriptions';
 
+/**
+ * 文档里订阅表的姊妹键：**名字 → 稳定地址**的绑定表。
+ *
+ * 它是投递期解析可读名的唯一真源：名字一旦在这里绑上 `群号/相册ID`，
+ * 之后相册改名 / 探测顺序变化 / 别的群出现同名相册都不会改变收件人。
+ * 绑定只在「保存订阅表 / 首轮迁移」时写入，投递期只读。
+ */
+const TARGET_BINDINGS_KEY = 'targetBindings';
+
+/** 绑定表项数上限：相册候选 ≤400，1024 足够且是硬上限。 */
+export const MAX_TARGET_BINDINGS = 1024;
+
+/** 绑定值（`群号/相册ID`）长度上限：脏文件不得把长字符串带进常驻内存。 */
+const MAX_BINDING_VALUE_CHARS = 128;
+
+/**
+ * 绑定表清洗：只留合法的「名字 → 稳定地址」。
+ *
+ * 丢弃：保留值键（`@chat` / `#group:<群号>`，否则相册名能遮蔽保留值）、超长键、
+ * 非 `群号/相册ID` 形状的值、非字符串值；超出 `MAX_TARGET_BINDINGS` 后按文件顺序截断
+ * （丢掉的是「更晚写入的绑定」，后果是停投 + 告警，不会误投）。
+ */
+export function sanitizeTargetBindings(raw: unknown): Record<string, string> {
+  if (!isPlainObject(raw)) return {};
+  const bindings: Record<string, string> = {};
+  let kept = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (kept >= MAX_TARGET_BINDINGS) break;
+    if (typeof value !== 'string') continue;
+    const name = key.trim();
+    const address = value.trim();
+    if (name === '' || name.length > MAX_SUBSCRIPTION_TARGET_CHARS) continue;
+    // `__proto__` 是对象字面量的原型槽：脏 JSON 不得因此改写绑定表的原型。
+    if (name === '__proto__') continue;
+    if (name === CHAT_TARGET || name.startsWith(TARGET_GROUP_PREFIX)) continue;
+    if (address.length > MAX_BINDING_VALUE_CHARS || !ALBUM_TARGET_PATTERN.test(address)) continue;
+    bindings[name] = address;
+    kept += 1;
+  }
+  return bindings;
+}
+
 /** 覆盖层文档的完整形状。 */
 interface StoredDocument {
   sections: SettingsOverrides;
   /** `null` = 文件里没有订阅覆盖（运行时回落到 `config.subscriptions`）。 */
   subscriptions: SubscriptionRow[] | null;
+  /** 名字 → 稳定地址；空表 = 尚未建立绑定（首轮迁移会尝试填充一次）。 */
+  bindings: Record<string, string>;
 }
 
-const EMPTY_DOCUMENT: StoredDocument = { sections: {}, subscriptions: null };
+const EMPTY_DOCUMENT: StoredDocument = { sections: {}, subscriptions: null, bindings: {} };
 
 function parseDocument(text: string): StoredDocument {
   try {
@@ -435,6 +487,7 @@ function parseDocument(text: string): StoredDocument {
     return {
       sections: sanitizeSections(doc.sections),
       subscriptions: Array.isArray(subscriptions) ? normalizeSubscriptionRows(subscriptions) : null,
+      bindings: sanitizeTargetBindings(doc[TARGET_BINDINGS_KEY]),
     };
   } catch {
     return EMPTY_DOCUMENT;
@@ -493,6 +546,19 @@ export function readSubscriptionOverrideSync(wikiDir: string): SubscriptionRow[]
   return readDocumentAtSync(settingsPath(wikiDir)).subscriptions;
 }
 
+/**
+ * 读取绑定表（名字 → `群号/相册ID`）。缺键 / 损坏 / 非法项 → 空表或已清洗的表：
+ * 「没有绑定」的后果是停投 + 告警，绝不回退到按当前候选猜。
+ */
+export async function readTargetBindings(wikiDir: string): Promise<Record<string, string>> {
+  return (await readDocumentAt(settingsPath(wikiDir))).bindings;
+}
+
+/** 读取绑定表（同步；插件构造期与模块加载期用，理由同 `readSettingsOverridesSync`）。 */
+export function readTargetBindingsSync(wikiDir: string): Record<string, string> {
+  return readDocumentAtSync(settingsPath(wikiDir)).bindings;
+}
+
 /** 同一路径的读改写串行链：两个并发 POST 不会互相覆盖（后到者一定读到前者的结果）。 */
 const writeChains = new Map<string, Promise<unknown>>();
 
@@ -520,6 +586,8 @@ async function writeDocument(target: string, document: StoredDocument): Promise<
   const payload: Record<string, unknown> = { version: 1, sections: document.sections };
   // 没有订阅覆盖时不写这个键：文件里「键缺失」与「null」必须是同一个语义（回落 config）。
   if (document.subscriptions !== null) payload[SUBSCRIPTIONS_KEY] = document.subscriptions;
+  // 绑定表同理：空表不写键（「尚未建立绑定」与「空对象」同一个语义）。
+  if (Object.keys(document.bindings).length > 0) payload[TARGET_BINDINGS_KEY] = document.bindings;
   const temp = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   await fs.mkdir(nodePath.dirname(target), { recursive: true });
   try {
@@ -597,17 +665,42 @@ export async function writeSettingsOverrides(
  *
  * 与五段覆盖值共用同一个文件与同一条串行链：两个并发写（面板改调参面 + 改订阅表）
  * 不会互相覆盖。订阅表是唯一不写进 `sections` 的键——它是结构化数组，不是标量补丁。
+ *
+ * `bindings` 给了就与订阅表**同一次原子落盘**：名字→地址的绑定绝不能落后于行本身，
+ * 否则一次断电就能留下「新行 + 旧绑定」的错配。缺省（`undefined`）= 保留文件里的绑定表。
  */
 export async function writeSubscriptionOverride(
   wikiDir: string,
   rows: readonly SubscriptionRow[] | null,
-): Promise<SubscriptionRow[] | null> {
+  bindings?: Readonly<Record<string, string>>,
+): Promise<{ rows: SubscriptionRow[] | null; bindings: Record<string, string> }> {
   const target = settingsPath(wikiDir);
   const next = await enqueueWrite(target, () =>
     performDocumentWrite(target, (current) => ({
       ...current,
       subscriptions: rows === null ? null : normalizeSubscriptionRows(rows),
+      bindings: bindings === undefined ? current.bindings : sanitizeTargetBindings(bindings),
     })),
   );
-  return next.subscriptions;
+  return { rows: next.subscriptions, bindings: next.bindings };
+}
+
+/**
+ * 只写绑定表（首轮迁移用），返回落盘后的值。
+ *
+ * 与订阅表共用一个文件 / 一条串行链，因此迁移与并发的面板保存不会互相抹掉：
+ * 迁移只替换 `bindings` 键，`subscriptions` 与 `sections` 原样保留。
+ */
+export async function writeTargetBindings(
+  wikiDir: string,
+  bindings: Readonly<Record<string, string>>,
+): Promise<Record<string, string>> {
+  const target = settingsPath(wikiDir);
+  const next = await enqueueWrite(target, () =>
+    performDocumentWrite(target, (current) => ({
+      ...current,
+      bindings: sanitizeTargetBindings(bindings),
+    })),
+  );
+  return next.bindings;
 }

@@ -2,11 +2,13 @@
 
 > **实现现状（0.8.72+）**：本文是 0.8.60 的方案稿，字段与实现有差异。现行契约见
 > `src/plugin/README.md` §3.5.2：行形状为 `{ source, targets: string[], entry, weekly }`
-> （**多值目标**，元素只有两种：`@chat` 或相册的稳定地址 `群号/相册ID`——相册名只做下拉文案，
-> 永不参与投递；升级前的可读名只在归一阶段做唯一匹配，歧义丢弃并 warn；
+> （**多值目标**，元素只有两种：`@chat` 或相册的**唯一可读名**——可读名在面板保存时按当时
+> 的候选解析成 `群号/相册ID`，写进 `settings.json` 顶层的 `targetBindings`（名字 → 地址），
+> **投递期只查这张绑定表**，查不到即停投并 warn，绝不按当前候选猜；升级前直接写在 yml 里的
+> 稳定地址 `群号/相册ID` 仍按形状兼容；
 > 下拉另带 `#group:<群号>` 的不可选分组标题，它不是目标、归一与解析都跳过；历史单值 `target`
 > 读取时归一成 `targets: [target]`）；面板写入 `<wikiDir>/.patchouli/settings.json` 顶层
-> `subscriptions`，
+> `subscriptions`（+ `targetBindings`），
 > 优先级高于宿主 `config.subscriptions`；下文出现的 `listen` / `weeklyCron` / `weeklyAlbum`
 > 等列并未实现。
 

@@ -110,7 +110,7 @@ test('SUBS-06: resolveTarget 只认 @chat、唯一可读名与旧 `群号/相册
     assert.deepEqual(resolveTarget(' 词条 '), [{ kind: 'album', channelId: 'onebot:1', albumId: 'a' }], '两端空白不影响解析');
     assert.deepEqual(resolveTarget('没人叫这个名字'), [], '解析失败即拒绝');
     assert.deepEqual(resolveTarget('没人叫这个名字'), [], '重复解析仍然拒绝');
-    assert.deepEqual(warnings, ['无法解析投递目标：没人叫这个名字（相册可能已改名或删除，请重新选择）']);
+    assert.deepEqual(warnings, ['目标未绑定或相册已变更：没人叫这个名字，请在面板重新选择']);
   } finally {
     installSubscriptionTargetLabels();
     installSubscriptionTargetWarnings();
@@ -145,8 +145,8 @@ test('SUBS-06a: 归一原样保留名字；投递期按唯一表解析，未命�
       '唯一命中的名字解析成相册；歧义/未知名丢弃',
     );
     assert.deepEqual(warnings, [
-      '无法解析投递目标：周报（相册可能已改名或删除，请重新选择）',
-      '无法解析投递目标：没人叫这个名字（相册可能已改名或删除，请重新选择）',
+      '目标未绑定或相册已变更：周报，请在面板重新选择',
+      '目标未绑定或相册已变更：没人叫这个名字，请在面板重新选择',
     ]);
     assert.equal(albumValueOfTarget('群1 · 词条'), '1/a', '周报上传 / 日志用同一张表拿地址');
     assert.equal(albumValueOfTarget('2/b'), '2/b', '旧稳定地址按形状直接认');
@@ -419,8 +419,8 @@ test('SUBS-19: 名字解析——歧义不登记、@chat 恒为保留值、`#gro
       { kind: 'channel', channelId: 'onebot:100' },
     ], '歧义 / 未登记的名字丢弃，@chat 照常投到来源群');
     assert.deepEqual(warnings, [
-      '无法解析投递目标：周报（相册可能已改名或删除，请重新选择）',
-      '无法解析投递目标：早上好（相册可能已改名或删除，请重新选择）',
+      '目标未绑定或相册已变更：周报，请在面板重新选择',
+      '目标未绑定或相册已变更：早上好，请在面板重新选择',
     ]);
 
     // 保留值优先：`@chat` 永远只按该行来源群解析，不会被同名相册截走。
@@ -536,8 +536,8 @@ test('SUBS-22: 旧后缀形态与唯一名表——只登记唯一匹配，歧�
       { kind: 'album', channelId: 'onebot:2', albumId: 'b' },
     ], '唯一匹配的旧名解析成相册；歧义与无匹配丢弃');
     assert.deepEqual(warnings, [
-      '无法解析投递目标：重名（3）（相册可能已改名或删除，请重新选择）',
-      '无法解析投递目标：词条（示例群二）（相册可能已改名或删除，请重新选择）',
+      '目标未绑定或相册已变更：重名（3），请在面板重新选择',
+      '目标未绑定或相册已变更：词条（示例群二），请在面板重新选择',
     ]);
   } finally {
     installSubscriptionTargetLabels();

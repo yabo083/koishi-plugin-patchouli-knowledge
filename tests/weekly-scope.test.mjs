@@ -2,11 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  albumSchemaUnion,
   planWeeklyAlbumSources,
   runWeeklyAlbumDelivery,
   WEEKLY_TOPIC_LIMIT,
 } from '../lib/index.js';
-import { compileSubscriptions } from '../lib/plugin/subscriptions.js';
+import {
+  albumValueOfTarget,
+  compileSubscriptions,
+  installSubscriptionTargetLabels,
+} from '../lib/plugin/subscriptions.js';
 
 const WEEK_MS = 7 * 86_400_000;
 const NOW = Date.UTC(2026, 10, 24, 4, 30);
@@ -202,6 +207,43 @@ test('WEEKLY-SCOPE-07: 周报行没有相册目标时不算配置成功', async 
 
   assert.deepEqual(result, { ok: false, reason: 'album-not-configured', uploaded: 0 });
   assert.equal(renders.length, 0);
+});
+
+test('WEEKLY-SCOPE-07a: 相册取名 @chat——候选里改名，周报行只勾 @chat 时上传数为 0', async () => {
+  // 候选里有一个相册就叫 `@chat`：它必须被改名成「群名 · @chat」，不占用保留值。
+  const albums = [
+    { groupId: GROUP_A.channelId, groupName: '图书室', albumId: 'ALBUM01', albumName: '@chat' },
+  ];
+  const values = albumSchemaUnion(albums, [], { targets: true }).list.map((item) => item.value);
+  assert.equal(values[0], '@chat', '保留值仍在首位');
+  assert.equal(values.includes('图书室 · @chat'), true, '相册被改名成「群名 · @chat」');
+  assert.equal(values.filter((value) => value === '@chat').length, 1, '相册不占用保留值（@chat 只有一项）');
+
+  // 即便绑定表被塞进 `@chat` 键（落盘清洗会丢，这里模拟更坏的运行态），解析层也把
+  // 保留值挡在相册之外：周报行只勾了本群聊天时，绝不能变成「上传到某个相册」。
+  installSubscriptionTargetLabels({
+    nameToValue: new Map([
+      ['@chat', `${GROUP_A.channelId}/ALBUM01`],
+      [`#group:${GROUP_A.channelId}`, `${GROUP_A.channelId}/ALBUM01`],
+    ]),
+  });
+  try {
+    assert.equal(albumValueOfTarget('@chat'), undefined, '`@chat` 永远拿不到相册地址');
+    assert.equal(albumValueOfTarget(`#group:${GROUP_A.channelId}`), undefined, '分组标题也不是相册');
+    const snapshot = compileSubscriptions(config({ subscriptions: [row(GROUP_A.channelId, '@chat')] }));
+    assert.deepEqual(planWeeklyAlbumSources(snapshot, []), [], '周报没有相册目标');
+    const { deps, renders } = harness({
+      snapshot,
+      records: [topic('topic-a', GROUP_A.channelId, 'A 群的主题')],
+    });
+
+    const result = await runWeeklyAlbumDelivery(deps);
+
+    assert.deepEqual(result, { ok: false, reason: 'album-not-configured', uploaded: 0 });
+    assert.equal(renders.length, 0, '没有相册目标就不渲染卡片');
+  } finally {
+    installSubscriptionTargetLabels();
+  }
 });
 
 test('WEEKLY-SCOPE-08: 过期主题不参与取材，全部过期时报 no-topics', async () => {
