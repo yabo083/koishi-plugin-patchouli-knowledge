@@ -256,3 +256,12 @@
 - **契约**：新增 `CONFIG-READONLY-01`（启动回灌与运行期热更新后宿主 `config` 逐字节不变，同时运行时值与调度器解析即刻生效）；`API-PROMPT-*` 断言改测运行时覆盖，并显式断言宿主 `config.dispatcher.customSystemPrompt` 保持 `undefined`。
 - **不变量**：① 对 `ctx` / 宿主 `config` 的写入只允许发生在插件自有字段；② `dispose()` 逐项容错、绝不抛（0.8.53）；③ apply 期异步任务的每个 `await` 之后必须检查 `disposed`。
 - **补充（0.8.55）**：「已在运行且不可重用」这条横幅另有独立成因——`@koishijs/plugin-config` 的渲染条件是 `runtime.id && !runtime.forkable && current.disabled`，`forkable` 即插件的 `export const reusable`。未导出时默认 `false`，于是**任何停用态**都会挂这条警告，与是否真的残留实例无关。插件状态全在 `apply()` 闭包与 `PatchouliKnowledgeSystem` 内、`dispose()` 逐项还原，因此导出 `reusable = true` 是安全且必需的；新增 `PLUGIN-REUSABLE-01` 固化。
+
+## ADR-023: 包入口不得有 default 导出——loader 的 unwrapExports 会吃掉全部插件元数据（2026-11-23）
+
+- **现象**：控制台「停止」后 yml 写成 `~id`，但左栏状态点不变灰、详情页黄条「此插件已在运行且不可重用」常驻；对照同实例另外 10 个 `~` 停用插件一切正常，只有本插件异常。`export const reusable = true` 加了也不生效。
+- **根因**：`@koishijs/loader` 的 `unwrapExports(module) = module?.default || module`。包入口 `src/index.ts` 写了 `export default apply`，于是 loader 拿到的插件对象是**裸 `apply` 函数**，`reusable` / `Config` / `inject` / `name` 全部丢失。`MainScope.setup()` 读 `this.plugin['reusable']` 得 `undefined` → `isReusable=false` → `isForkable=false`。
+- **连带后果**：① 黄条条件 `runtime.id && !runtime.forkable && current.disabled` 恒成立（0.8.55/0.8.56 的 `reusable` 导出被 default 短路，所以“加了也没用”）；② 状态点读 `forks[key].status`，非 forkable 插件启停作用在**共享的 MainScope runtime** 上，`runtime.id` 要等 `children` 清空才消失，客户端拿不到"已停"的快照，表现为点了不变灰；③ `inject` 声明失效，插件不再按服务依赖排序启动；④ 官方插件（esbuild 命名空间产物，无 default）全部正常，故“只有我们异常”。
+- **修法**：删除 `export default apply`，入口只做命名空间导出（`apply` / `name` / `Config` / `schema` / `inject` / `reusable`）。实测诊断 `[diag] forkable=true`（修复前 `forkable=n/a`，修复后 `true`），0.8.59 起启动单次 `apply`、零回弹。
+- **契约**：`PLUGIN-ENTRY-02`——用 `createRequire` 读 `lib/index.js`，断言 `default === undefined` 且 `apply`/`reusable`/`inject`/`Config` 都挂在模块对象上。
+- **判据（可复用）**：Koishi 插件只要出现「启停 UI 不跟随 + 横幅常驻 + 其他插件正常」，先查包入口是否存在 `default` 导出（含 `module.exports = apply` 且把元数据挂在函数上的写法），再看 `reusable/config/inject` 是否真的被 loader 读到。
