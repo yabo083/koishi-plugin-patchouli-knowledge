@@ -1,6 +1,7 @@
 # 开发状态记录 (STATE.md)
 
 - **0.8.60 删除 default 导出，loader 元数据恢复（2026-11-23）**：控制台「状态点不跟随 + 黄条常驻」的决定性根因是包入口 `export default apply`——`@koishijs/loader` 的 `unwrapExports(module) = module?.default || module` 让 loader 拿到裸 apply 函数，`reusable`/`Config`/`inject`/`name` 全丢 → `isForkable=false`（黄条条件 `runtime.id && !runtime.forkable && current.disabled` 恒成立；启停作用在共享 MainScope runtime 上，`runtime.id` 不消失，客户端拿不到「已停」快照）。修法＝入口只做命名空间导出；新增 `PLUGIN-ENTRY-02`；线上实测 `[diag] forkable=n/a → true`。详见 ADR-023。
+  - **遗留技术债（不阻塞，已审计未修）**：① `registerWebUi` 直接挂在宿主 `ctx.server` 的 koa-router 上，不随 scope 撤销，每次 reload 追加一份旧 `system` 闭包；② `void runWeeklyAlbumUpload(...)` 无 `.catch`，rejection 会冒成进程级 unhandledRejection；③ `initialize()` 未被 await，与 `dispose()` 竞态时 `idleSweepTimer` 可能在 dispose 之后才建立而永久存活；④ `restoreScribeSessions().then(registerMessageListener)` 末环无 catch，卸载期注册的监听器不会被回收。
 
 - **0.8.55 声明插件 reusable（2026-11-23）**：控制台「插件已停用。」下方仍挂「此插件已在运行且不可重用」的成因不是残留实例，而是 `@koishijs/plugin-config` 的渲染条件 `runtime.id && !runtime.forkable && current.disabled`——`forkable` 即 `export const reusable`，缺省 `false` 时任何停用态都显示。插件状态全在 `apply()` 闭包与 `PatchouliKnowledgeSystem` 内、`dispose()` 逐项还原，故导出 `reusable = true`；新增 `PLUGIN-REUSABLE-01`。
 
