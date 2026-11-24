@@ -6719,12 +6719,31 @@ function createTagPolicyMenu(options) {
     if (!tag || typeof tag.closest !== 'function') return null;
     const row = tag.closest('tr') || tag.closest('[role="row"]');
     if (!row) return null;
-    /* 第一列 = 监听群号。表头 / 展开列也是 td 的情况少见，取第一个单元格就是真实契约。 */
-    const cell = row.querySelector('td') || row.querySelector('th');
-    if (!cell) return null;
-    const source = String(cell.textContent == null ? '' : cell.textContent).replace(/\s+/g, ' ').trim();
+    /* 监听群号**不假设列序**：宿主表格可能带索引列 / 展开列，第一个单元格未必是有内容的。
+       先逐格找「纯数字 6–12 位」，找不到再退到整行文本里抓第一个群号形状。 */
+    let source = '';
+    const cells = row.querySelectorAll ? row.querySelectorAll('td, th') : [];
+    for (const cell of cells) {
+      const text = String(cell.textContent == null ? '' : cell.textContent).replace(/\s+/g, ' ').trim();
+      if (text === '*' || /^\d{6,12}$/.test(text)) {
+        source = text;
+        break;
+      }
+    }
+    if (!source) {
+      const rowText = String(row.textContent == null ? '' : row.textContent);
+      const m = /\b(\d{6,12})\b/.exec(rowText);
+      if (m) source = m[1];
+      else if (/(^|\s)\*(\s|$)/.test(rowText)) source = '*';
+    }
     const labelNode = tag.querySelector ? tag.querySelector('.el-tag__content') : null;
-    const target = String((labelNode && labelNode.textContent) || '').trim();
+    let target = String((labelNode && labelNode.textContent) || '').trim();
+    if (!target) {
+      /* 老版本 Element Plus 没有 `.el-tag__content`：去掉关闭按钮的文字后取剩余。 */
+      const closeBtn = tag.querySelector ? tag.querySelector('.el-tag__close') : null;
+      const raw = String(tag.textContent == null ? '' : tag.textContent);
+      target = (closeBtn && closeBtn.textContent ? raw.split(closeBtn.textContent).join('') : raw).trim();
+    }
     if (!source || !target) return null;
     return { row, source, target, key: tagPolicyKey(source, target) };
   }
