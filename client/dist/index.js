@@ -7929,6 +7929,1020 @@ function createTagPolicyMenu(options) {
 // END TAG POLICY MENU
 
 /* ------------------------------------------------------------------ *
+ * 12.6 订阅表 · 自定义 role 组件（`ptx-subscriptions`）
+ * ------------------------------------------------------------------ *
+ * 服务端的 `subscriptions` 不再声明 `role('table')`，改成 `role('ptx-subscriptions')`；
+ * 宿主 Console 的 setting 服务把 `ctx.schema` 混入每个插件上下文（`extendSchema`），
+ * schemastery-vue 渲染期按 `type + meta.role` 择优，于是这张表由本段接管。
+ *
+ * 与 `role('table')` 的差别只在「投递群」这一列：原生表格单元格放不下「每行一策略」，
+ * 所以 chip 本体是可点的策略入口，点了在**本行下方**就地铺开面板（不做浮层坐标定位：
+ * 浮层要跟滚动 / 宿主重渲染对账，内联面板没有这条账）。
+ *
+ * 硬约束：
+ *   1. 纯函数式：任何编辑都 `emit('update:modelValue', next)`，绝不就地改 `modelValue`
+ *      的数组或行对象 —— 宿主按引用判断「已改动」，就地改它看不见；
+ *   2. 本段自成一体（只依赖注入的 vue / read / write），测试按标记载入；
+ *   3. 策略只发**改动字段**（`POST /api/policies` 是逐项局部更新，全量发会覆盖并发写的那几项）。
+ *
+ * 为什么不在产物顶层写 `import { h } from 'vue'`：
+ *   - 宿主**生产模式**才把裸模块名重写成 `../vue.js`（plugin-console 的 `transformImport`），
+ *     `devMode` 下原样下发文件，裸名解析不了 → 整份产物连带浮窗一起挂掉；
+ *   - 本仓库的产物测试把整份文件当**函数体**载入（顶层 import 就是语法错误）。
+ * 入口固定在 `<uiPath>/@plugin-<id>/index.js`，因此 `../vue.js` 恰好是宿主自己那份运行时，
+ * 两种模式都命中；动态 import 解析成功后才注册 role，失败就退回宿主的数组卡片（不静默爆炸）。
+ */
+// BEGIN SUBSCRIPTIONS ROLE
+const SUBSCRIPTIONS_ROLE = 'ptx-subscriptions';
+const SUBSCRIPTIONS_STYLE_ID = 'patchouli-subscriptions-role-style';
+const SUBSCRIPTIONS_STYLE_MARK = 'subscriptions-role';
+/* 策略四字段：两条 cron 的空串 = 立即投（服务端口径），两个计数 0 = 不限。 */
+const SUBSCRIPTIONS_POLICY_FIELDS = ['entryCron', 'weeklyCron', 'perDay', 'perWeek'];
+/* 定时预设只把 cron 填进**本面板**的输入框，保存仍要用户点「保存」（不发请求）。 */
+const SUBSCRIPTIONS_ENTRY_CRON_PRESETS = [
+  { label: '每天 22:00', cron: '0 22 * * *' },
+  { label: '每天 09:00', cron: '0 9 * * *' },
+];
+const SUBSCRIPTIONS_WEEKLY_CRON_PRESETS = [
+  { label: '每周一 09:00', cron: '0 9 * * 1' },
+  { label: '每周五 20:00', cron: '0 20 * * 5' },
+];
+/* 值域与服务端同口径：词条/日上限即 `MAX_PERIOD_QUOTA`（999），周报更窄，面板先挡一道。 */
+const SUBSCRIPTIONS_PER_DAY_MAX = 999;
+const SUBSCRIPTIONS_PER_WEEK_MAX = 100;
+const SUBSCRIPTIONS_WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+
+/* ---------------- 策略数据（与右键菜单段各自独立：那一段要能被单独删掉） ---------------- */
+
+/* 来源去平台前缀：`onebot:444444` 与 `444444` 是同一个监听群（服务端也这么归一）。 */
+function subscriptionsPolicySource(source) {
+  const raw = String(source == null ? '' : source).trim();
+  const prefixed = /^[a-zA-Z][\w-]*:(\d+)$/.exec(raw);
+  return prefixed ? prefixed[1] : raw;
+}
+
+/* 策略键：同一个投递群在不同监听群下各有一份独立策略（`\u0000` 不会出现在群号 / 群名里）。 */
+function subscriptionsPolicyKey(source, target) {
+  return subscriptionsPolicySource(source) + '\u0000' + String(target == null ? '' : target).trim();
+}
+
+/* 单条策略归一化：两条 cron 存原文（语法权威在服务端），两个计数取非负整数。 */
+function subscriptionsNormalizePolicy(raw) {
+  const record = raw && typeof raw === 'object' ? raw : {};
+  const perDay = Math.max(0, Math.trunc(Number(record.perDay) || 0));
+  const perWeek = Math.max(0, Math.trunc(Number(record.perWeek) || 0));
+  return {
+    entryCron: String(record.entryCron == null ? '' : record.entryCron).trim(),
+    weeklyCron: String(record.weeklyCron == null ? '' : record.weeklyCron).trim(),
+    perDay,
+    perWeek,
+  };
+}
+
+/* `/api/policies` 载荷归一：GET / POST 回执都是 `{ policies: [...] }`，异常时可能是裸数组。
+   `source` 与 `target` 都非空的项才留（键不全的项对不上任何 chip）。 */
+function subscriptionsNormalizePolicies(payload) {
+  const list = payload && Array.isArray(payload.policies)
+    ? payload.policies
+    : (Array.isArray(payload) ? payload : []);
+  const out = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const source = subscriptionsPolicySource(raw.source);
+    const target = String(raw.target == null ? '' : raw.target).trim();
+    if (!source || !target) continue;
+    out.push(Object.assign({ source, target }, subscriptionsNormalizePolicy(raw)));
+  }
+  return out;
+}
+
+/* 行 → 目标列表：`targets` 是权威形态，历史单值 / 字符串数组 `target` 也要能读。 */
+function subscriptionsRowTargets(row) {
+  if (!row || typeof row !== 'object') return [];
+  const out = [];
+  const push = (value) => {
+    const name = typeof value === 'string' ? value.trim() : '';
+    if (name && out.indexOf(name) < 0) out.push(name);
+  };
+  if (Array.isArray(row.targets)) {
+    for (const value of row.targets) push(value);
+  }
+  if (typeof row.target === 'string') push(row.target);
+  else if (Array.isArray(row.target)) for (const value of row.target) push(value);
+  return out;
+}
+
+/* cron → 人读摘要：只认「分 时 每天 / 每周某天」这两种常见形状
+   （`0 22 * * *` → `22:00`；`0 9 * * 1` → `周一 09:00`），其余**原样回显 cron**，
+   绝不猜范围值——面板里的输入框才是权威。 */
+function subscriptionsCronLabel(cron) {
+  const text = String(cron == null ? '' : cron).trim();
+  if (!text) return '';
+  const parts = text.split(/\s+/);
+  if (parts.length !== 5) return text;
+  const [minute, hour, day, month, weekday] = parts;
+  if (!/^\d{1,2}$/.test(minute) || !/^\d{1,2}$/.test(hour)) return text;
+  const time = String(Number(hour)).padStart(2, '0') + ':' + String(Number(minute)).padStart(2, '0');
+  if (day !== '*' || month !== '*') return text;
+  if (weekday === '*') return time;
+  if (!/^\d$/.test(weekday)) return text;
+  return '周' + SUBSCRIPTIONS_WEEKDAYS[Number(weekday) % 7] + ' ' + time;
+}
+
+/* chip 上的策略摘要：`22:00·周一 09:00·3/1`，任一段为空就省略，全空 → 空串（不显示）。 */
+function subscriptionsPolicySummary(policy) {
+  if (!policy) return '';
+  const normalized = subscriptionsNormalizePolicy(policy);
+  const parts = [];
+  if (normalized.entryCron) parts.push(subscriptionsCronLabel(normalized.entryCron));
+  if (normalized.weeklyCron) parts.push(subscriptionsCronLabel(normalized.weeklyCron));
+  if (normalized.perDay || normalized.perWeek) parts.push(normalized.perDay + '/' + normalized.perWeek);
+  return parts.join('·');
+}
+
+/* 面板层的粗校验：只挡「明显不是 5 字段」的输入；日期是否真实存在由服务端裁决
+   （400 的 body.error 会原样显示在面板底部）。空 = 立即投，合法。 */
+function subscriptionsCronError(cron) {
+  const text = String(cron == null ? '' : cron).trim();
+  if (!text) return '';
+  return text.split(/\s+/).length === 5
+    ? ''
+    : '投递时间要写 5 字段 cron（如 0 22 * * *），留空 = 立即投';
+}
+
+/* 计数输入框 → 非负整数，超上限按上限（服务端也会拒，这里少一趟 400）。 */
+function subscriptionsQuota(value, max) {
+  const number = Math.trunc(Number(value));
+  if (!Number.isFinite(number) || number < 0) return 0;
+  return Math.min(number, max);
+}
+
+/* ---------------- 材质：与 `.k-schema-table` 同排，颜色一律取宿主变量 ---------------- */
+
+const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5rem 0 .25rem; }
+.ptx-subrole .ptx-subrole-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ptx-subrole .ptx-subrole-table th {
+  padding: 4px 6px; text-align: left; font-size: 12px; font-weight: 500; white-space: nowrap; opacity: .68;
+  border-bottom: 1px solid var(--el-border-color-light, rgba(128, 128, 128, .24));
+}
+.ptx-subrole .ptx-subrole-table td { padding: 4px 6px; vertical-align: top; }
+.ptx-subrole .ptx-subrole-table tbody tr + tr > td { border-top: 1px solid var(--el-border-color-lighter, rgba(128, 128, 128, .16)); }
+.ptx-subrole .ptx-subrole-empty { padding: 8px 6px; opacity: .65; }
+.ptx-subrole .ptx-subrole-foot { display: flex; gap: 6px; margin-top: 6px; }
+.ptx-subrole .ptx-subrole-input {
+  width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; font: inherit; font-size: 12px;
+  color: var(--k-text-dark, var(--el-text-color-primary, inherit));
+  background: var(--bg1, transparent);
+  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border-radius: var(--el-border-radius-base, 4px); outline: none;
+}
+.ptx-subrole .ptx-subrole-input:focus { border-color: var(--el-color-primary, #409eff); }
+.ptx-subrole .ptx-subrole-input:disabled { opacity: .6; cursor: not-allowed; }
+.ptx-subrole .ptx-subrole-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ptx-subrole .ptx-subrole-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; box-sizing: border-box;
+  padding: 0 2px 0 8px; font-size: 12px; line-height: 22px; color: inherit; cursor: pointer; user-select: none;
+  background: var(--bg1, transparent);
+  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border-radius: var(--el-border-radius-base, 4px);
+}
+.ptx-subrole .ptx-subrole-chip:hover,
+.ptx-subrole .ptx-subrole-chip.is-open { border-color: #0ea44f; color: #0b7f3e; }
+.ptx-subrole .ptx-subrole-chip-policy { font-size: 11px; opacity: .72; font-variant-numeric: tabular-nums; }
+.ptx-subrole .ptx-subrole-chip-x {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
+  color: inherit; background: transparent; border: 0; border-radius: 2px; opacity: .55; cursor: pointer;
+}
+.ptx-subrole .ptx-subrole-chip-x:hover { opacity: 1; background: rgba(127, 127, 127, .18); }
+.ptx-subrole .ptx-subrole-add-target,
+.ptx-subrole .ptx-subrole-btn,
+.ptx-subrole .ptx-subrole-preset {
+  height: 24px; padding: 0 8px; font: inherit; font-size: 12px; color: inherit; cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border-radius: var(--el-border-radius-base, 4px);
+}
+.ptx-subrole .ptx-subrole-add-target { border-style: dashed; opacity: .8; }
+.ptx-subrole .ptx-subrole-add-target:hover,
+.ptx-subrole .ptx-subrole-btn:hover,
+.ptx-subrole .ptx-subrole-preset:hover { border-color: #0ea44f; color: #0b7f3e; opacity: 1; }
+.ptx-subrole .ptx-subrole-btn.is-primary { background: #0ea44f; border-color: #0ea44f; color: #fff; }
+.ptx-subrole .ptx-subrole-btn.is-primary:hover { background: #0b8f45; color: #fff; }
+.ptx-subrole .ptx-subrole-preset { height: 22px; font-size: 11px; opacity: .85; }
+.ptx-subrole .ptx-subrole-btn:disabled,
+.ptx-subrole .ptx-subrole-preset:disabled,
+.ptx-subrole .ptx-subrole-add-target:disabled,
+.ptx-subrole .ptx-subrole-chip-x:disabled { opacity: .5; cursor: not-allowed; }
+.ptx-subrole .ptx-subrole-new-target { display: inline-flex; gap: 4px; align-items: center; }
+.ptx-subrole .ptx-subrole-new-input { width: 10rem; }
+.ptx-subrole .ptx-subrole-ops { display: flex; gap: 2px; justify-content: flex-end; }
+.ptx-subrole .ptx-subrole-ops .ptx-subrole-btn { width: 24px; padding: 0; justify-content: center; }
+.ptx-subrole .ptx-subrole-flag { display: inline-flex; align-items: center; }
+.ptx-subrole .ptx-subrole-check { width: 14px; height: 14px; margin: 0; accent-color: #0ea44f; cursor: pointer; }
+.ptx-subrole .ptx-subrole-status { margin-top: 6px; font-size: 12px; opacity: .72; }
+.ptx-subrole .ptx-subrole-status.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
+.ptx-subrole .ptx-subrole-panel {
+  margin: 2px 0 8px; padding: 10px 12px 8px;
+  background: var(--bg1, transparent);
+  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .28)));
+  border-radius: 8px;
+}
+.ptx-subrole .ptx-subrole-panel-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.ptx-subrole .ptx-subrole-panel-title { font-size: 12px; font-weight: 600; }
+.ptx-subrole .ptx-subrole-panel-who,
+.ptx-subrole .ptx-subrole-panel-now { font-size: 12px; opacity: .72; font-variant-numeric: tabular-nums; }
+.ptx-subrole .ptx-subrole-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; }
+.ptx-subrole .ptx-subrole-sec + .ptx-subrole-sec { border-top: 1px dashed var(--el-border-color-lighter, rgba(128, 128, 128, .16)); }
+.ptx-subrole .ptx-subrole-sec-title { min-width: 7rem; font-size: 12px; opacity: .8; }
+.ptx-subrole .ptx-subrole-cron-input { width: 11rem; }
+.ptx-subrole .ptx-subrole-count { width: 4.5rem; }
+.ptx-subrole .ptx-subrole-quota { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.ptx-subrole .ptx-subrole-panel-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.ptx-subrole .ptx-subrole-panel-msg { flex: 1; font-size: 11px; opacity: .6; }
+.ptx-subrole .ptx-subrole-panel-msg.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
+`;
+
+/* 幂等：同一页面无论注册多少次，只落一个 <style>（与 `ensureSchemaTagTheme` 同一写法）。 */
+function ensureSubscriptionsRoleStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (typeof document.getElementById === 'function' && document.getElementById(SUBSCRIPTIONS_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = SUBSCRIPTIONS_STYLE_ID;
+  style.setAttribute('data-patchouli', SUBSCRIPTIONS_STYLE_MARK);
+  style.textContent = SUBSCRIPTIONS_ROLE_STYLES;
+  document.head.appendChild(style);
+}
+
+/* ---------------- 组件 ---------------- */
+
+/* 内联 SVG（产物红线：零 Emoji、100% 内联 SVG）。stroke 走 currentColor，跟着宿主主题变。 */
+function subscriptionsIcon(h, paths, size) {
+  return h('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 12 12',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.6,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  }, paths.map((d) => h('path', { d })));
+}
+
+const SUBSCRIPTIONS_ICON_UP = ['M6 10V2', 'M2.5 5.5L6 2l3.5 3.5'];
+const SUBSCRIPTIONS_ICON_DOWN = ['M6 2v8', 'M2.5 6.5L6 10l3.5-3.5'];
+const SUBSCRIPTIONS_ICON_REMOVE = ['M2 2l8 8', 'M10 2l-8 8'];
+
+/**
+ * 订阅表 role 组件工厂。
+ *
+ * 注入 `vue`（只用到 `h` / `reactive` / `onMounted`）与 `read` / `write`
+ * （`GET` / `POST /api/policies`）。返回 `{ component, createModel, ... }`：
+ * `component` 交给 `ctx.schema`，`createModel` 让测试不经 Vue 也能拿到同一棵 vnode 树
+ * 与同一批动作（动作挂在 vnode 的 `onClick` / `onInput` 上，走真实事件路径）。
+ */
+function createSubscriptionsRole(vue, deps) {
+  const runtime = vue && typeof vue === 'object' ? vue : {};
+  if (typeof runtime.h !== 'function') throw new Error('createSubscriptionsRole 需要 vue.h');
+  const h = runtime.h;
+  /* 测试桩不做响应式：动作后由测试自己再取一次树，语义与 Vue 里一致。 */
+  const reactive = typeof runtime.reactive === 'function' ? runtime.reactive : (value) => value;
+  const onMounted = typeof runtime.onMounted === 'function' ? runtime.onMounted : null;
+  const opts = deps && typeof deps === 'object' ? deps : {};
+  const readPolicies = typeof opts.read === 'function' ? opts.read : null;
+  const writePolicy = typeof opts.write === 'function' ? opts.write : null;
+
+  function createModel(props, emit, slotMap) {
+    /* 直接用 `props`（Vue 的 shallowReactive 代理），**不要**展开成普通对象：
+       快照会切断依赖收集，宿主改了 `modelValue` 组件也不重画。 */
+    const view = props && typeof props === 'object' ? props : {};
+    const slots = slotMap && typeof slotMap === 'object' ? slotMap : {};
+
+    const state = reactive({
+      /* 策略表：进入组件时读一次，保存回执直接替换，不再补 GET。 */
+      policies: [],
+      policiesLoaded: false,
+      policiesLoading: false,
+      policiesRequested: false,
+      policiesError: '',
+      /* 展开中的 chip：`{ row, target }`；面板草稿是**字符串**形态（输入框才是真值）。
+         `draftStale` = 草稿是「策略还没读回来时按默认值铺的」，读回后自动换成真值
+         （用户只要动过草稿就不再覆盖）。 */
+      open: null,
+      draft: null,
+      draftStale: false,
+      draftError: '',
+      saving: false,
+      /* 「＋ 添加目标」的临时输入：`{ row, value }`。 */
+      newTarget: null,
+    });
+
+    const disabled = () => view.disabled === true;
+    const rows = () => (Array.isArray(view.modelValue) ? view.modelValue : []);
+    const readValue = (event) => (event && event.target && event.target.value != null ? String(event.target.value) : '');
+
+    /* 候选来自 schema 自己（`targets` = `array(const union)`，与宿主表格列同源）。
+       宿主的保存校验是严格 union：手填一个候选外的名字会让整份配置过不了校验，
+       所以**有候选时只给下拉选**；读不到候选（历史宿主 / schema 变形）才退回手填。 */
+    function targetCandidates() {
+      const schema = view.schema;
+      const dict = schema && schema.inner && schema.inner.dict ? schema.inner.dict : null;
+      const field = dict && dict.targets ? dict.targets : null;
+      const inner = field && field.inner ? field.inner : null;
+      const list = inner && Array.isArray(inner.list) ? inner.list : [];
+      const out = [];
+      for (const item of list) {
+        if (!item || typeof item.value !== 'string') continue;
+        /* `Schema.disabled()` 的分组标题（`#group:<群号>`）不可选。 */
+        if (item.meta && item.meta.disabled === true) continue;
+        const name = item.value.trim();
+        if (name && out.indexOf(name) < 0) out.push(name);
+      }
+      return out;
+    }
+
+    /* ---------------- 行编辑：一律换新数组 / 新行对象 ---------------- */
+
+    function emitRows(next) {
+      if (typeof emit === 'function') emit('update:modelValue', next);
+    }
+
+    /* `patch` 覆盖字段，`drop` 删掉历史键（写回只留 `targets`，旧 `target` 不再复活）。 */
+    function patchRow(index, patch, drop) {
+      const list = rows();
+      if (index < 0 || index >= list.length) return;
+      const current = list[index];
+      const base = current && typeof current === 'object' ? current : {};
+      const nextRow = Object.assign({}, base, patch || {});
+      if (drop) for (const key of drop) delete nextRow[key];
+      const next = list.slice();
+      next[index] = nextRow;
+      emitRows(next);
+    }
+
+    function setSource(index, event) {
+      if (disabled()) return;
+      patchRow(index, { source: readValue(event).trim() });
+    }
+
+    function toggleField(index, field) {
+      if (disabled()) return;
+      const list = rows();
+      const row = list[index] && typeof list[index] === 'object' ? list[index] : {};
+      const next = field === 'weekly' ? row.weekly !== true : row.entry === false;
+      patchRow(index, { [field]: next });
+    }
+
+    function addRow() {
+      if (disabled()) return;
+      emitRows(rows().concat([{ source: '', targets: [], entry: true, weekly: false }]));
+    }
+
+    function removeRow(index) {
+      if (disabled()) return;
+      const list = rows();
+      if (index < 0 || index >= list.length) return;
+      closePanel();
+      const next = list.slice();
+      next.splice(index, 1);
+      emitRows(next);
+    }
+
+    function moveRow(index, delta) {
+      if (disabled()) return;
+      const list = rows();
+      const to = index + delta;
+      if (index < 0 || index >= list.length || to < 0 || to >= list.length) return;
+      closePanel();
+      const next = list.slice();
+      const moved = next[index];
+      next[index] = next[to];
+      next[to] = moved;
+      emitRows(next);
+    }
+
+    /* ---------------- 投递目标（chip） ---------------- */
+
+    function startNewTarget(index) {
+      if (disabled()) return;
+      state.newTarget = { row: index, value: '' };
+    }
+
+    function cancelNewTarget() {
+      state.newTarget = null;
+    }
+
+    function setNewTarget(event) {
+      if (disabled() || !state.newTarget) return;
+      state.newTarget.value = readValue(event);
+    }
+
+    function commitNewTarget(index) {
+      if (disabled()) return;
+      const draft = state.newTarget;
+      state.newTarget = null;
+      if (!draft || draft.row !== index) return;
+      addTarget(index, draft.value);
+    }
+
+    function addTarget(index, value) {
+      if (disabled()) return;
+      const name = String(value == null ? '' : value).trim();
+      if (!name) return;
+      const list = rows();
+      if (index < 0 || index >= list.length) return;
+      const targets = subscriptionsRowTargets(list[index]);
+      if (targets.indexOf(name) >= 0) return;
+      patchRow(index, { targets: targets.concat([name]) }, ['target']);
+    }
+
+    function removeTarget(index, target) {
+      if (disabled()) return;
+      const list = rows();
+      if (index < 0 || index >= list.length) return;
+      const name = String(target == null ? '' : target).trim();
+      const targets = subscriptionsRowTargets(list[index]).filter((entry) => entry !== name);
+      if (state.open && state.open.row === index && state.open.target === name) closePanel();
+      patchRow(index, { targets }, ['target']);
+    }
+
+    /* ---------------- 策略：读一次 / 存改动字段 ---------------- */
+
+    function currentPolicy(source, target) {
+      const key = subscriptionsPolicyKey(source, target);
+      for (const item of state.policies) {
+        if (subscriptionsPolicyKey(item.source, item.target) === key) return subscriptionsNormalizePolicy(item);
+      }
+      return subscriptionsNormalizePolicy(null);
+    }
+
+    /* 进入组件读一次；失败置回未请求（下次开面板再试一次），已读回的列表不动。
+       并发的第二次调用直接被 `policiesRequested` 挡掉，一条链只有一个请求。 */
+    function loadPolicies() {
+      if (disabled() || state.policiesRequested) return;
+      if (!readPolicies) {
+        state.policiesError = '策略接口不可用';
+        return;
+      }
+      state.policiesRequested = true;
+      state.policiesLoading = true;
+      state.policiesError = '';
+      Promise.resolve()
+        .then(() => readPolicies())
+        .then((payload) => {
+          state.policies = subscriptionsNormalizePolicies(payload);
+          state.policiesLoaded = true;
+          state.policiesLoading = false;
+          /* 面板是在策略读回来之前打开的：草稿是默认值，用户还没动过就换成真值
+             ——否则保存会把服务端已有的 cron / 限量当成「用户改成了空」。 */
+          if (state.open && state.draft && state.draftStale) {
+            const list = rows();
+            const row = list[state.open.row];
+            state.draft = draftFromPolicy(currentPolicy(row && row.source, state.open.target));
+            state.draftStale = false;
+          }
+        }, (err) => {
+          state.policiesRequested = false;
+          state.policiesLoading = false;
+          state.policiesError = err && err.message ? String(err.message) : '策略读取失败';
+        });
+    }
+
+    /* 草稿是输入框的**字符串**形态：数字项不在这里转，保存时才归一（否则输入过程中
+       `''` → 0 会把光标和值一起吃掉）。 */
+    function draftFromPolicy(policy) {
+      return {
+        entryCron: policy.entryCron,
+        weeklyCron: policy.weeklyCron,
+        perDay: String(policy.perDay),
+        perWeek: String(policy.perWeek),
+      };
+    }
+
+    function openPanel(index, target) {
+      /* 保存中不换面板：回执可能迟到，换掉就等于让它在别人身上收尾。 */
+      if (disabled() || state.saving) return;
+      const name = String(target == null ? '' : target).trim();
+      if (!name) return;
+      const list = rows();
+      if (index < 0 || index >= list.length) return;
+      /* 点同一个 chip = 收起（面板就在本行下方，再点一次是「关掉」而不是「重填」）。 */
+      if (state.open && state.open.row === index && state.open.target === name) {
+        closePanel();
+        return;
+      }
+      const policy = currentPolicy(list[index] && list[index].source, name);
+      state.open = { row: index, target: name };
+      state.draft = draftFromPolicy(policy);
+      /* 策略还没读回来：草稿是默认值，读回后（用户没动过就）自动换成真值。 */
+      state.draftStale = !state.policiesLoaded;
+      state.draftError = '';
+      state.saving = false;
+      state.newTarget = null;
+      if (!state.policiesLoaded) loadPolicies();
+    }
+
+    function closePanel() {
+      state.open = null;
+      state.draft = null;
+      state.draftStale = false;
+      state.draftError = '';
+      state.saving = false;
+    }
+
+    function setDraft(field, value) {
+      if (disabled() || !state.draft) return;
+      if (SUBSCRIPTIONS_POLICY_FIELDS.indexOf(field) < 0) return;
+      state.draft[field] = String(value == null ? '' : value);
+      state.draftStale = false;
+    }
+
+    function savePanel() {
+      if (disabled() || state.saving) return;
+      const open = state.open;
+      const draft = state.draft;
+      if (!open || !draft) return;
+      const list = rows();
+      const row = list[open.row];
+      if (!row) {
+        closePanel();
+        return;
+      }
+      /* 策略挂在「监听群 + 投递群」上：行里还没填群号时服务端必然 400，先在面板里说清楚。 */
+      const source = subscriptionsPolicySource(row.source);
+      if (!source) {
+        state.draftError = '先填这一行的监听群号，策略要挂在「监听群 + 投递群」上';
+        return;
+      }
+      /* 策略还没读回来就保存 = 把未知的现有值当成默认值发出去（可能清掉别人的 cron）：
+         先补读一次，读到之前拦在这里。 */
+      if (!state.policiesLoaded) {
+        state.draftError = '策略还没读回来，正在重试…';
+        loadPolicies();
+        return;
+      }
+      const entryCron = String(draft.entryCron == null ? '' : draft.entryCron).trim();
+      const weeklyCron = String(draft.weeklyCron == null ? '' : draft.weeklyCron).trim();
+      const invalid = subscriptionsCronError(entryCron) || subscriptionsCronError(weeklyCron);
+      if (invalid) {
+        state.draftError = invalid;
+        return;
+      }
+      const next = {
+        entryCron,
+        weeklyCron,
+        perDay: subscriptionsQuota(draft.perDay, SUBSCRIPTIONS_PER_DAY_MAX),
+        perWeek: subscriptionsQuota(draft.perWeek, SUBSCRIPTIONS_PER_WEEK_MAX),
+      };
+      const base = currentPolicy(source, open.target);
+      const patch = {};
+      for (const field of SUBSCRIPTIONS_POLICY_FIELDS) {
+        if (next[field] !== base[field]) patch[field] = next[field];
+      }
+      /* 没有任何改动就不发请求：一次点击最多一次 POST，空 POST 只是白跑一趟。 */
+      if (!Object.keys(patch).length) {
+        closePanel();
+        return;
+      }
+      if (!writePolicy) {
+        state.draftError = '策略接口不可用';
+        return;
+      }
+      state.saving = true;
+      state.draftError = '';
+      const payload = Object.assign({ source, target: open.target }, patch);
+      Promise.resolve()
+        .then(() => writePolicy(payload))
+        .then((result) => {
+          state.saving = false;
+          /* 回执自带整张策略表：直接替换本地列表，不再补一次 GET。 */
+          if (result && (Array.isArray(result.policies) || Array.isArray(result))) {
+            state.policies = subscriptionsNormalizePolicies(result);
+          }
+          closePanel();
+        }, (err) => {
+          state.saving = false;
+          /* 草稿留着：用户改完就能再点保存，不必重新填一遍。 */
+          state.draftError = err && err.message ? String(err.message) : '保存失败';
+        });
+    }
+
+    /* ---------------- 视图 ---------------- */
+
+    function renderInput(attrs) {
+      return h('input', Object.assign({ class: 'ptx-subrole-input', type: 'text' }, attrs));
+    }
+
+    function renderChip(row, index, target) {
+      const open = state.open && state.open.row === index && state.open.target === target;
+      const summary = subscriptionsPolicySummary(currentPolicy(row && row.source, target));
+      return h('span', {
+        class: 'ptx-subrole-chip' + (open ? ' is-open' : ''),
+        'data-ptx-chip': target,
+        role: 'button',
+        tabindex: disabled() ? -1 : 0,
+        'aria-pressed': open ? 'true' : 'false',
+        title: summary ? '投递策略：' + summary + '（点击编辑）' : '点击设置投递策略',
+        onClick: () => openPanel(index, target),
+        onKeydown: (event) => {
+          if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          openPanel(index, target);
+        },
+      }, [
+        h('span', { class: 'ptx-subrole-chip-name' }, target),
+        summary ? h('span', { class: 'ptx-subrole-chip-policy' }, summary) : null,
+        h('button', {
+          type: 'button',
+          class: 'ptx-subrole-chip-x',
+          'data-ptx-act': 'remove-target',
+          'data-ptx-target': target,
+          title: '删除目标',
+          disabled: disabled(),
+          onClick: (event) => {
+            if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+            removeTarget(index, target);
+          },
+        }, [subscriptionsIcon(h, SUBSCRIPTIONS_ICON_REMOVE, 10)]),
+      ]);
+    }
+
+    function renderNewTarget(index) {
+      const draft = state.newTarget || { row: index, value: '' };
+      const candidates = targetCandidates();
+      const picker = candidates.length
+        ? h('select', {
+          class: 'ptx-subrole-input ptx-subrole-new-input',
+          value: draft.value,
+          disabled: disabled(),
+          'data-ptx-act': 'new-target',
+          onChange: (event) => setNewTarget(event),
+        }, [h('option', { value: '' }, '选择投递目标')].concat(candidates.map((name) => h('option', { value: name }, name))))
+        : renderInput({
+          class: 'ptx-subrole-input ptx-subrole-new-input',
+          value: draft.value,
+          placeholder: '相册名 / @chat',
+          disabled: disabled(),
+          'data-ptx-act': 'new-target',
+          onInput: (event) => setNewTarget(event),
+          onKeydown: (event) => {
+            if (!event) return;
+            if (event.key === 'Enter') {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              commitNewTarget(index);
+            } else if (event.key === 'Escape') {
+              cancelNewTarget();
+            }
+          },
+        });
+      return h('span', { class: 'ptx-subrole-new-target' }, [
+        picker,
+        h('button', {
+          type: 'button',
+          class: 'ptx-subrole-btn',
+          'data-ptx-act': 'new-target-ok',
+          disabled: disabled(),
+          onClick: () => commitNewTarget(index),
+        }, '确定'),
+        h('button', {
+          type: 'button',
+          class: 'ptx-subrole-btn',
+          'data-ptx-act': 'new-target-cancel',
+          disabled: disabled(),
+          onClick: () => cancelNewTarget(),
+        }, '取消'),
+      ]);
+    }
+
+    function renderOps(index, total) {
+      const op = (act, title, paths, onPick, locked) => h('button', {
+        type: 'button',
+        class: 'ptx-subrole-btn',
+        'data-ptx-act': act,
+        title,
+        disabled: locked === true,
+        onClick: () => onPick(),
+      }, [subscriptionsIcon(h, paths, 12)]);
+      return h('div', { class: 'ptx-subrole-ops' }, [
+        op('up', '上移', SUBSCRIPTIONS_ICON_UP, () => moveRow(index, -1), disabled() || index === 0),
+        op('down', '下移', SUBSCRIPTIONS_ICON_DOWN, () => moveRow(index, 1), disabled() || index >= total - 1),
+        op('remove', '删除这一行', SUBSCRIPTIONS_ICON_REMOVE, () => removeRow(index), disabled()),
+      ]);
+    }
+
+    function renderRow(row, index, total) {
+      const targets = subscriptionsRowTargets(row);
+      const chips = targets.map((target) => renderChip(row, index, target));
+      if (state.newTarget && state.newTarget.row === index) chips.push(renderNewTarget(index));
+      else {
+        chips.push(h('button', {
+          type: 'button',
+          class: 'ptx-subrole-add-target',
+          'data-ptx-act': 'add-target',
+          disabled: disabled(),
+          onClick: () => startNewTarget(index),
+        }, '＋ 添加目标'));
+      }
+      return h('tr', { class: 'ptx-subrole-row', 'data-ptx-row': String(index) }, [
+        h('td', { class: 'ptx-subrole-cell-source' }, [
+          renderInput({
+            value: row && row.source != null ? String(row.source) : '',
+            placeholder: '群号',
+            disabled: disabled(),
+            'data-ptx-act': 'source',
+            onInput: (event) => setSource(index, event),
+          }),
+        ]),
+        h('td', { class: 'ptx-subrole-cell-targets' }, [
+          h('div', { class: 'ptx-subrole-chips' }, chips),
+        ]),
+        h('td', { class: 'ptx-subrole-cell-flag' }, [
+          h('label', { class: 'ptx-subrole-flag', title: '词条' }, [
+            h('input', {
+              type: 'checkbox',
+              class: 'ptx-subrole-check',
+              'data-ptx-act': 'entry',
+              checked: !(row && row.entry === false),
+              disabled: disabled(),
+              onChange: () => toggleField(index, 'entry'),
+            }),
+          ]),
+        ]),
+        h('td', { class: 'ptx-subrole-cell-flag' }, [
+          h('label', { class: 'ptx-subrole-flag', title: '周报' }, [
+            h('input', {
+              type: 'checkbox',
+              class: 'ptx-subrole-check',
+              'data-ptx-act': 'weekly',
+              checked: !!(row && row.weekly === true),
+              disabled: disabled(),
+              onChange: () => toggleField(index, 'weekly'),
+            }),
+          ]),
+        ]),
+        h('td', { class: 'ptx-subrole-cell-ops' }, [renderOps(index, total)]),
+      ]);
+    }
+
+    function renderCronSection(title, field, presets, locked) {
+      const nodes = [
+        h('div', { class: 'ptx-subrole-sec-title' }, title),
+        renderInput({
+          class: 'ptx-subrole-input ptx-subrole-cron-input',
+          value: state.draft && state.draft[field] != null ? String(state.draft[field]) : '',
+          placeholder: '5 字段 cron，留空 = 立即投',
+          disabled: locked,
+          'data-ptx-cron': field,
+          onInput: (event) => setDraft(field, readValue(event)),
+        }),
+      ];
+      for (const preset of presets) {
+        nodes.push(h('button', {
+          type: 'button',
+          class: 'ptx-subrole-preset',
+          'data-ptx-preset': preset.cron,
+          disabled: locked,
+          onClick: () => setDraft(field, preset.cron),
+        }, preset.label));
+      }
+      nodes.push(h('button', {
+        type: 'button',
+        class: 'ptx-subrole-preset',
+        'data-ptx-act': 'now',
+        'data-ptx-field': field,
+        title: '清空这一项 = 立即投',
+        disabled: locked,
+        onClick: () => setDraft(field, ''),
+      }, '立即投'));
+      return h('div', { class: 'ptx-subrole-sec', 'data-ptx-sec': field }, nodes);
+    }
+
+    function renderQuotaSection(locked) {
+      const field = (key, label) => h('label', { class: 'ptx-subrole-quota' }, [
+        h('span', null, label),
+        h('input', {
+          class: 'ptx-subrole-input ptx-subrole-count',
+          type: 'number',
+          min: 0,
+          value: state.draft && state.draft[key] != null ? String(state.draft[key]) : '0',
+          disabled: locked,
+          'data-ptx-count': key,
+          onInput: (event) => setDraft(key, readValue(event)),
+        }),
+      ]);
+      return h('div', { class: 'ptx-subrole-sec', 'data-ptx-sec': 'quota' }, [
+        h('div', { class: 'ptx-subrole-sec-title' }, '限量'),
+        field('perDay', '词条 / 日'),
+        field('perWeek', '周报 / 周'),
+      ]);
+    }
+
+    function renderPanelRow(index) {
+      const open = state.open;
+      const list = rows();
+      const row = list[index];
+      const source = subscriptionsPolicySource(row && row.source);
+      const current = subscriptionsPolicySummary(currentPolicy(row && row.source, open.target));
+      const locked = disabled() || state.saving === true;
+      const message = state.draftError
+        ? h('span', { class: 'ptx-subrole-panel-msg is-error', 'data-ptx-panel-error': '1' }, state.draftError)
+        : h('span', { class: 'ptx-subrole-panel-msg' }, '留空 = 立即投 · 0 = 不限');
+      return h('tr', { class: 'ptx-subrole-panel-row', 'data-ptx-panel-for': String(index) }, [
+        h('td', { colspan: 5 }, [
+          h('div', { class: 'ptx-subrole-panel', 'data-ptx-panel': '1' }, [
+            h('div', { class: 'ptx-subrole-panel-head' }, [
+              h('span', { class: 'ptx-subrole-panel-title' }, '投递策略'),
+              h('span', { class: 'ptx-subrole-panel-who' }, (source || '未填监听群') + ' → ' + open.target),
+              current ? h('span', { class: 'ptx-subrole-panel-now' }, '当前 ' + current) : null,
+            ]),
+            renderCronSection('日词条投递时间', 'entryCron', SUBSCRIPTIONS_ENTRY_CRON_PRESETS, locked),
+            renderCronSection('周主题投递时间', 'weeklyCron', SUBSCRIPTIONS_WEEKLY_CRON_PRESETS, locked),
+            renderQuotaSection(locked),
+            h('div', { class: 'ptx-subrole-panel-foot' }, [
+              message,
+              h('button', {
+                type: 'button',
+                class: 'ptx-subrole-btn',
+                'data-ptx-act': 'cancel',
+                disabled: state.saving === true,
+                onClick: () => closePanel(),
+              }, '取消'),
+              h('button', {
+                type: 'button',
+                class: 'ptx-subrole-btn is-primary',
+                'data-ptx-act': 'save',
+                disabled: locked,
+                onClick: () => savePanel(),
+              }, state.saving === true ? '保存中…' : '保存'),
+            ]),
+          ]),
+        ]),
+      ]);
+    }
+
+    function renderStatus() {
+      if (state.policiesError) {
+        return h('div', { class: 'ptx-subrole-status is-error', 'data-ptx-status': 'error' },
+          '策略读取失败：' + state.policiesError + '（点任意投递群重试）');
+      }
+      if (state.policiesLoading) {
+        return h('div', { class: 'ptx-subrole-status', 'data-ptx-status': 'loading' }, '正在读取投递策略…');
+      }
+      return null;
+    }
+
+    function render() {
+      const list = rows();
+      const body = [];
+      if (!list.length) {
+        body.push(h('tr', { class: 'ptx-subrole-empty-row' }, [
+          h('td', { colspan: 5, class: 'ptx-subrole-empty' }, '还没有订阅行：点下方「添加行」新建一行'),
+        ]));
+      }
+      for (let index = 0; index < list.length; index += 1) {
+        body.push(renderRow(list[index], index, list.length));
+        if (state.open && state.open.row === index) body.push(renderPanelRow(index));
+      }
+      return h('div', { class: 'k-schema-item ptx-subrole' }, [
+        h('div', { class: 'actions', 'aria-hidden': 'true' }),
+        h('div', { class: 'k-schema-main' }, [
+          h('div', { class: 'k-schema-left' }, [
+            h('h3', null, typeof slots.title === 'function' ? slots.title() : null),
+            typeof slots.desc === 'function' ? slots.desc() : null,
+          ]),
+        ]),
+        h('div', { class: 'bottom ptx-subrole-body' }, [
+          h('table', { class: 'k-schema-table ptx-subrole-table' }, [
+            h('thead', null, [
+              h('tr', null, [
+                h('th', null, '监听群'),
+                h('th', null, '投递群'),
+                h('th', null, '词条'),
+                h('th', null, '周报'),
+                h('th', null, '操作'),
+              ]),
+            ]),
+            h('tbody', null, body),
+          ]),
+          h('div', { class: 'ptx-subrole-foot' }, [
+            h('button', {
+              type: 'button',
+              class: 'ptx-subrole-btn',
+              'data-ptx-act': 'add-row',
+              disabled: disabled(),
+              onClick: () => addRow(),
+            }, '添加行'),
+          ]),
+          renderStatus(),
+        ]),
+      ]);
+    }
+
+    return {
+      state,
+      render,
+      loadPolicies,
+      openPanel,
+      closePanel,
+      savePanel,
+      setSource,
+      toggleField,
+      addRow,
+      removeRow,
+      moveRow,
+      addTarget,
+      removeTarget,
+      startNewTarget,
+      commitNewTarget,
+      cancelNewTarget,
+      setNewTarget,
+      setDraft,
+    };
+  }
+
+  const component = {
+    name: 'PtxSubscriptionsRows',
+    props: {
+      modelValue: { type: Array, default: () => [] },
+      schema: { type: Object, default: null },
+      initial: { type: Array, default: null },
+      disabled: Boolean,
+      prefix: { type: String, default: '' },
+      extra: { type: Object, default: null },
+    },
+    emits: ['update:modelValue'],
+    setup(props, context) {
+      const ctxObj = context && typeof context === 'object' ? context : {};
+      const emit = typeof ctxObj.emit === 'function' ? ctxObj.emit : () => {};
+      const slots = ctxObj.slots && typeof ctxObj.slots === 'object' ? ctxObj.slots : {};
+      const model = createModel(props, emit, slots);
+      /* 进入组件时读一次策略（禁用态不读：那一页连面板都打不开，请求纯浪费）。
+         没有 onMounted（测试桩）时由调用方自己决定何时读。 */
+      if (onMounted) onMounted(() => { model.loadPolicies(); });
+      return model.render;
+    },
+  };
+
+  return { component, createModel };
+}
+
+/* ---------------- 注册（role → 组件） ---------------- */
+
+let subscriptionsRoleRuntime = null;
+
+/* 宿主 Vue 运行时：入口固定在 `<uiPath>/@plugin-<id>/index.js`，`../vue.js` 就是宿主
+   自己那份。多试一级只为兼容入口被放进子目录的情形；两次都失败按「取不到」处理。 */
+function loadSubscriptionsRoleRuntime() {
+  if (subscriptionsRoleRuntime) return subscriptionsRoleRuntime;
+  subscriptionsRoleRuntime = import('../vue.js').catch(() => import('../../vue.js'));
+  return subscriptionsRoleRuntime;
+}
+
+/**
+ * 把 `ptx-subscriptions` 注册进 Console 的 schema 扩展表。
+ *
+ * `ctx.schema` 是 setting 服务（`$setting`）的 `extendSchema` 混入 —— 客户端入口与内置服务
+ * 在同一次 `start()` 里应用，顺序不保证：还没混入时等 `$setting` 上线再注册（否则整张表
+ * 静默退回数组卡片）。
+ *
+ * role 只写 `meta`，不影响反序列化：宿主根本不提供 schema 扩展时，这张表退回宿主的
+ * 数组卡片编辑器（能用，只是不好用），插件配置照常保存。
+ */
+function installSubscriptionsRole(ctx) {
+  if (!ctx) return null;
+  if (typeof ctx.schema !== 'function') {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['$setting'], (fork) => { installSubscriptionsRole(fork); });
+    }
+    return null;
+  }
+  ensureSubscriptionsRoleStyles();
+  return loadSubscriptionsRoleRuntime()
+    .then((mod) => {
+      const runtime = mod && typeof mod.h === 'function' ? mod : (mod && mod.default);
+      const role = createSubscriptionsRole(runtime, {
+        /* 读写都走同一对闸口：非本插件页连 fetch 都不发（`guardedFetch`），
+           400 的 body.error 由 `writeJson` 抬成异常文案，直接显示在面板底部。 */
+        read: () => requestJson(`${API_BASE}/api/policies`),
+        write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
+      });
+      ctx.schema({ type: 'array', role: SUBSCRIPTIONS_ROLE, component: role.component });
+      return role;
+    })
+    .catch((err) => {
+      if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+        console.warn(
+          '[Patchouli] 订阅表 role 组件未能装载（取不到宿主 Vue 运行时），退回数组卡片：',
+          err && err.message ? err.message : err,
+        );
+      }
+      return null;
+    });
+}
+// END SUBSCRIPTIONS ROLE
+
+/* ------------------------------------------------------------------ *
  * 13. 挂载 / 路由感应 / 生命周期
  * ------------------------------------------------------------------ */
 
@@ -8638,7 +9652,13 @@ export default function applyPatchouliWikiReader(ctx) {
   const boot = () => {
     /* 配置卡的标签主题与浮窗无关：脚本一启动就铺好，不依赖用户是否打开面板。 */
     ensureSchemaTagTheme();
-    if (tagPolicyMenu) tagPolicyMenu.attach();
+    /* 订阅表的自定义 role（`ptx-subscriptions`）：注册一次即可，取不到宿主 Vue 运行时
+       时只记一条警告并退回数组卡片，不影响其余功能。 */
+    installSubscriptionsRole(ctx);
+    /* 标签右键菜单（注入方案）**保留但默认关闭**：订阅表已由 role 组件接管，
+       两套 UI 盯着同一批标签节点只会互相踩。rollout 期间用
+       `window.__ptxTagMenuInjection = true` 显式打开对照，验证完这一整段删除。 */
+    if (tagPolicyMenu && window.__ptxTagMenuInjection === true) tagPolicyMenu.attach();
     checkRoute();
     state.routeTimer = setInterval(checkRoute, 700);
   };
