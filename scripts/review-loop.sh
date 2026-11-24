@@ -39,18 +39,19 @@ collect() {
 
 # 等下一轮审查跑完：出现比当前时间更新的 codex 评论，或超时
 wait_review() {
-  local deadline=$(( $(date +%s) + 600 ))
-  local since
-  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local deadline=$(( $(date +%s) + 1800 ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if gh api "repos/$REPO/pulls/$PR/comments" --paginate \
-      --jq "[.[] | select(.user.login | startswith(\"chatgpt-codex-connector\")) | select(.created_at > \"$since\")] | length" 2>/dev/null | grep -qv '^0$'; then
-      sleep 20   # 让同批意见全部落地
+    local last newest
+    last="$(cat "$STATE" 2>/dev/null || echo 0)"
+    newest="$(gh api "repos/$REPO/pulls/$PR/comments" --paginate \
+      --jq '[.[] | select(.user.login | startswith("chatgpt-codex-connector")) | .id] | max // 0' 2>/dev/null || echo 0)"
+    if [ "${newest:-0}" -gt "${last:-0}" ]; then
+      sleep 25   # 同批意见可能分几次落地
       return 0
     fi
-    sleep 20
+    sleep 30
   done
-  log "等待审查超时（10 分钟）"
+  log "等待审查超时（30 分钟）"
   return 1
 }
 
@@ -73,7 +74,9 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     IDLE=$((IDLE + 1))
     log "第 $ROUND 轮：无新意见（连续 $IDLE 轮）"
     [ "$IDLE" -ge 2 ] && { log "连续两轮无意见，收工"; break; }
-    wait_review && continue || break
+    if wait_review; then continue; fi
+    log "本轮等待超时，下一轮继续拉取（不退出）"
+    continue
   fi
   IDLE=0
   log "第 $ROUND 轮：$N 条新意见"
