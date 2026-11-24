@@ -385,12 +385,16 @@ if (session.partial !== true && peak !== undefined && margin > 0 &&
 同一次原子写）：键 = `<来源群>\u0000<目标键>`，目标键是 `@chat:<来源群>` 或 `群号/相册ID`。
 同一个投递群挂在两个监听群下各有一份**独立**策略；未配置的目标 = 立即投、不限量（与旧版一致）。
 
-- **写入口 = `POST /api/policies`**（订阅表里投递群标签的右键菜单）：逐项 upsert，
-  三项全缺省（空 cron / 0 / 0）= 删除该项。`GET /api/policies` 把键拆成
-  `{ source, target, cron, perDay, perWeek }`；`target` 优先回显订阅表里的写法
-  （相册名 / `@chat`），拿不到名字时回退稳定地址。`POST /api/settings` 的
-  `section: 'policies'` 一律 400——策略只有一个写入口。
-- **cron 是唯一的定时表达**：5 字段（分 时 日 月 周）、`Asia/Shanghai`，支持 `*` / 数字 /
+- **写入口 = `POST /api/policies`**（订阅表里投递群标签的右键菜单）：逐项 upsert + **局部更新**
+  （没给的字段沿用该项现有值），四字段全缺省（两条 cron 都空 / 0 / 0）= 删除该项。
+  `GET /api/policies` 把键拆成 `{ source, target, entryCron, weeklyCron, perDay, perWeek }`；
+  `target` 优先回显订阅表里的写法（相册名 / `@chat`），拿不到名字时回退稳定地址。
+  `POST /api/settings` 的 `section: 'policies'` 一律 400——策略只有一个写入口。
+  旧的单一字段 `cron` 已拆成 `entryCron` / `weeklyCron`：`POST` 里出现 `cron` 直接 400，
+  读盘时旧键按 `entryCron` 读、`weeklyCron` 置空（写盘只写新字段）。
+- **定时按投递类型分开**（`cronForKind`）：日词条用 `entryCron`（每天都有新词条），
+  周主题用 `weeklyCron`（每周一次周报）——两条各管一类事件，互不影响。
+  `cron` 是 5 字段（分 时 日 月 周）、`Asia/Shanghai`，支持 `*` / 数字 /
   `a-b` / 步进（`a/n`、`a-b/n`）/ 逗号列表；空串 = 立即投。`nextCronAt` 取**严格大于**
   入队时刻的下一次触发，`dueAt` 入队时算定并落库，重启不重算。
 - **入队而非直发**：`handleQuiescence` 结算 → `setEntryCardSink` → `DeliveryGate.offer({kind:'entry'})`；
@@ -491,6 +495,7 @@ if (!filename2.startsWith(this.root) && !filename2.includes('node_modules')) ret
 
 | 日期 | 变更 |
 | :--- | :--- |
+| 2026-11-24 | **投递时间按投递类型拆分（`entryCron` / `weeklyCron`）**：①`TargetPolicy` 改为 `{ entryCron, weeklyCron, perDay, perWeek }`——日词条与周主题各一条 cron；②读盘时旧的单一 `cron` 视为 `entryCron`、`weeklyCron` 置空（写盘只写新字段），`isDefaultPolicy` 改为四字段全默认；③`policy-resolve` 新增 `cronForKind(policy, kind)`，闸门 `planDueAt` 按 `kind` 取对应 cron 再 `nextCronAt`（额度 / 随机间隔 / 批量不变）；④`POST /api/policies` 改**局部更新**（没给的字段沿用该项现值，出现旧字段 `cron` 直接 400），`GET` 返回两条 cron；⑤订阅表标签右键菜单拆成「日词条投递时间」「周主题投递时间」两块（各带「立即投」与每日 / 每周预设 chips），标签后缀为 `entryCron·周weeklyCron·限量`。 |
 | 2026-11-24 | **投递策略改为 cron + （监听群 × 目标）键，入口移到订阅表标签右键菜单**：①`TargetPolicy` 收敛为 `{ cron, perDay, perWeek }`（窗口 / `entryPerDay` / `weeklyPerWeek` / `jitterMinutes` 删除；抖动与同目标 1–3 分钟随机间隔内化为投递逻辑常量）；②策略键 = `<来源群>\u0000<目标键>`，同一个投递群在不同监听群下各有一份独立策略与额度；③`policy-resolve` 用 `parseCron`（5 字段，`*` / 数字 / `a-b` / 步进 / 逗号列表，非法即 `null`）与 `nextCronAt`（上海时区，**严格大于**入队时刻）替换窗口语法；④闸门 `offer` 排定 `dueAt`（cron + 同目标随机间隔，落库不重算），额度改在 `drain` **到点**判定（cron 推后的那一段不占额，重试不重复判额），队列项字段 `deliverAt` → `dueAt`（旧状态文件读回兼容）；⑤删除插件页 `deliveryPolicies` 表格、`normalizeDeliveryPolicyRows` / `syncDeliveryPolicies` 与 `albums.ts` 的候选依赖，`apply()` 只读 `settings.json.policies`；⑥新增 `GET/POST /api/policies`（GET 把键拆成 `{source,target,cron,perDay,perWeek}` 且 `target` 回显订阅表写法；POST 逐项 upsert、三项全缺省 = 删项、400 不改文件，`upsertTargetPolicy` 在同一条串行链上读改写）、`/api/settings.policies` 改数组形状；⑦`planWeeklyAlbumSources` 的 `allowTarget(album, source)` 带上来源群。测试新增 CRON-01..06 / SCHED-18 / POLICY-10..13 / POLICY-API-01。 |
 | 2026-11-24 | **定时投递 / 限量 / 抖动落地（`delivery-gate.ts` / `delivery-state.ts`）**：新增闸门 `DeliveryGate`（`offer` / `drain` / `nextWakeAt` / `dispose`，单定时器）与状态文件 `.patchouli/delivery-state.json`（`0600`、原子写、同路径串行；队列 ≤1024 条且序列化 ≤1 MiB，满则拒收并 warn、不淘汰旧项；计数 `Record<'<kind>\u0000<目标键>',{periodKey,used}>` 惰性清零；坏文件当空状态 + warn、写路径拒绝覆盖）；`handleQuiescence` 的词条投递改为按（行 × 目标）`offer`，`runWeeklyAlbumUpload` 的产物同样入队，周报 `planWeeklyAlbumSources` 按本周剩余额度预筛；`dispose()` 停闸。批量外发仍是**一次** `broadcast`，按 `outcomes` 逐（产物 × 目标）结算（成功出队、失败退避、目标失效出队、渲染失败 3 次出队）。 |
 | 2026-11-24 | **审查修复：挂载零请求 + 启动期候选按实例目录兜底**：①`client/dist/index.js` 的 `mount()` 只建壳与绑定事件，**不发任何 `/api` 请求**——首次取数与两条轮询链移入新的 `startDataFlow()`，由 `syncAuthGate()` 在「本插件页」变真时启动、变假时 `stopDataFlow()` 断链；`state.own` 是唯一真源（`gateShown` 撤掉），`requestJson` 在入口按它拦下全部请求；②`src/web/auth-bootstrap.ts` 记住本页标记（`window.__ptxAuth.setOwnPage`），`gate()` 与 401 兜底只在本插件页动作，别的插件页上的 401 只清票据、不盖全屏遮罩；③`readStartupTargetValues()` 之上新增惰性的 `startupTargetValues(baseDir, { reload })`（按目录缓存，上界 8）与 `installStartupTargets({ baseDir })`：`cwd` 不是实例目录时，实例里已配置的目标也能进静态 const union，不再拒载整份配置；`apply()` 走 `ctx.baseDir` + `reload` 重读。 |

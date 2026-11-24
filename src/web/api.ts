@@ -913,7 +913,10 @@ export interface PolicyEntry {
   source: string;
   /** 投递目标：订阅表里的写法（相册名 / `@chat`），拿不到名字时退回稳定地址。 */
   target: string;
-  cron: string;
+  /** 日词条投递时间（5 字段 cron，空串 = 立即投）。 */
+  entryCron: string;
+  /** 周主题投递时间（5 字段 cron，空串 = 立即投）。 */
+  weeklyCron: string;
   perDay: number;
   perWeek: number;
 }
@@ -934,7 +937,8 @@ function policyEntries(system: PatchouliKnowledgeSystem, policies: TargetPolicie
     entries.push({
       source: parts.source,
       target: policyTargetToken(rows, bindings, parts.source, parts.target),
-      cron: policy.cron,
+      entryCron: policy.entryCron,
+      weeklyCron: policy.weeklyCron,
       perDay: policy.perDay,
       perWeek: policy.perWeek,
     });
@@ -1314,10 +1318,11 @@ export function registerWebUi(
   // 2h2. API: 投递策略（订阅表「投递群」标签右键菜单的读写口）
   //
   // 键 = `<来源群>\u0000<目标键>`：同一个投递群在不同监听群里各有一份独立策略。
-  // GET 把键拆成 `{ source, target, cron, perDay, perWeek }`；`target` 回显订阅表里的写法
-  // （相册名 / `@chat`），前端按标签文案匹配后缀。
-  // POST 是**逐项 upsert**：只改给出来的那一项，其余项原样保留（并发保存因此不会互相覆盖）；
-  // 三项都等于缺省（空 cron / 0 / 0）= 删除该项。非法输入 400 且文件一个字节都不动。
+  // GET 把键拆成 `{ source, target, entryCron, weeklyCron, perDay, perWeek }`；`target` 回显
+  // 订阅表里的写法（相册名 / `@chat`），前端按标签文案匹配后缀。
+  // POST 是**逐项 upsert + 局部更新**：没给的字段沿用该项现有值，其余项原样保留
+  // （并发保存因此不会互相覆盖）；四字段全等于缺省（空 cron / 0 / 0）= 删除该项。
+  // 非法输入 400 且文件一个字节都不动。
   router.get(`${cleanBase}/api/policies`, async (kCtx: KoishiKoaContext) => {
     kCtx.type = 'application/json';
     const wikiDir = typeof system.wikiDir === 'string' ? system.wikiDir.trim() : '';
@@ -1326,11 +1331,28 @@ export function registerWebUi(
 
   router.post(`${cleanBase}/api/policies`, async (kCtx: KoishiKoaContext) => {
     const body = kCtx.request.body as
-      | { source?: unknown; target?: unknown; cron?: unknown; perDay?: unknown; perWeek?: unknown }
+      | {
+          source?: unknown;
+          target?: unknown;
+          entryCron?: unknown;
+          weeklyCron?: unknown;
+          perDay?: unknown;
+          perWeek?: unknown;
+          cron?: unknown;
+        }
       | undefined;
     if (typeof body !== 'object' || body === null) {
       kCtx.status = 400;
-      kCtx.body = { ok: false, error: 'Invalid payload：需要 { source, target, cron?, perDay?, perWeek? }' };
+      kCtx.body = {
+        ok: false,
+        error: 'Invalid payload：需要 { source, target, entryCron?, weeklyCron?, perDay?, perWeek? }',
+      };
+      return;
+    }
+    /* 旧单一定时字段已经拆开：静默忽略会让面板的旧缓存把投递时间清成「立即投」。 */
+    if (body.cron !== undefined) {
+      kCtx.status = 400;
+      kCtx.body = { ok: false, error: 'cron 已拆成 entryCron（日词条）/ weeklyCron（周主题），请分别提交' };
       return;
     }
     const source = typeof body.source === 'string' ? bareChannelId(body.source) : '';
@@ -1343,15 +1365,6 @@ export function registerWebUi(
     if (targetText === '') {
       kCtx.status = 400;
       kCtx.body = { ok: false, error: 'target 不能为空' };
-      return;
-    }
-    const policy = normalizePolicy({ cron: body.cron, perDay: body.perDay, perWeek: body.perWeek });
-    if (policy === null) {
-      kCtx.status = 400;
-      kCtx.body = {
-        ok: false,
-        error: `策略字段非法：cron 需为 5 字段表达式（分 时 日 月 周），perDay / perWeek 需为 0–${MAX_PERIOD_QUOTA} 的整数`,
-      };
       return;
     }
     const target = resolvePolicyTarget(system, source, targetText);
@@ -1370,6 +1383,25 @@ export function registerWebUi(
       return;
     }
     try {
+      /* 局部更新：**没给**的字段沿用该项现有值（面板只发改动的那几项），
+         没这一项时按缺省补（立即投 / 不限量）。整条四字段全默认 = 删除该项。 */
+      const existing = (await readTargetPolicies(system.wikiDir))[key];
+      const policy = normalizePolicy({
+        entryCron: body.entryCron === undefined ? existing?.entryCron : body.entryCron,
+        weeklyCron: body.weeklyCron === undefined ? existing?.weeklyCron : body.weeklyCron,
+        perDay: body.perDay === undefined ? existing?.perDay : body.perDay,
+        perWeek: body.perWeek === undefined ? existing?.perWeek : body.perWeek,
+      });
+      if (policy === null) {
+        kCtx.status = 400;
+        kCtx.body = {
+          ok: false,
+          error:
+            `策略字段非法：entryCron / weeklyCron 需为 5 字段表达式（分 时 日 月 周），` +
+            `perDay / perWeek 需为 0–${MAX_PERIOD_QUOTA} 的整数`,
+        };
+        return;
+      }
       const stored = await upsertTargetPolicy(system.wikiDir, key, isDefaultPolicy(policy) ? null : policy);
       kCtx.type = 'application/json';
       kCtx.body = { ok: true, policies: policyEntries(system, stored) };

@@ -6,8 +6,8 @@ import fs from 'node:fs';
  * 订阅表投递群标签（`el-tag.is-closable`）的右键策略菜单契约。
  *
  * 策略真源在 `settings.json`，编辑入口是 Console 插件页订阅表里投递群标签的右键菜单：
- *   - 后缀：`cron·perDay/perWeek`，挂成 `data-ptx-policy` 属性（CSS 伪元素渲染，避免与 Vue patch 冲突）；
- *   - 菜单：指针定位、两项折叠（投递时间 / 限量）、保存走 POST /api/policies；
+ *   - 后缀：`entryCron·周weeklyCron·perDay/perWeek`，挂成 `data-ptx-policy` 属性（CSS 伪元素渲染，避免与 Vue patch 冲突）；
+ *   - 菜单：指针定位、三块（日词条投递时间 / 周主题投递时间 / 限量）、保存走 POST /api/policies；
  *   - 非本插件页：不接管右键、零请求。
  * 客户端产物里这一段用 `BEGIN/END TAG POLICY MENU` 标记，独立载入即可（只依赖注入的
  * document / window），因此这里给一个最小 DOM 桩，不用真的跑宿主 Vue。
@@ -373,11 +373,11 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /* ---------------- 用例 ---------------- */
 
-test('TAG-01: 策略回显只落在有策略的标签上，文案为 cron·perDay/perWeek', async () => {
+test('TAG-01: 策略回显只落在有策略的标签上，文案为 entryCron·周weeklyCron·perDay/perWeek', async () => {
   const client = setup({
     policies: [
-      { source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 },
-      { source: '222222', target: '乙群', cron: '', perDay: 0, perWeek: 2 },
+      { source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 },
+      { source: '222222', target: '乙群', entryCron: '', weeklyCron: '0 9 * * 1', perDay: 0, perWeek: 2 },
     ],
   });
   const rows = buildSubscriptionTable(client.document, [
@@ -391,8 +391,8 @@ test('TAG-01: 策略回显只落在有策略的标签上，文案为 cron·perDa
 
   const suffixes = rows.map((row) => row.tag.getAttribute('data-ptx-policy'));
   assert.equal(suffixes.filter(Boolean).length, 2, '只有两条策略对应标签带后缀');
-  assert.equal(suffixes[0], '0 22 * * *·3/1');
-  assert.equal(suffixes[1], '0/2', 'cron 为空时省略该段，只留限量');
+  assert.equal(suffixes[0], '0 22 * * *·3/1', '只有词条定时时就是 cron + 限量');
+  assert.equal(suffixes[1], '周0 9 * * 1·0/2', '周主题那条带「周」前缀，词条段为空即省略');
   assert.equal(suffixes[2], null, '没有策略的标签不得挂后缀');
 
   for (const row of rows) {
@@ -406,7 +406,9 @@ test('TAG-01: 策略回显只落在有策略的标签上，文案为 cron·perDa
 
 test('TAG-02: 右键在指针坐标弹菜单，菜单项正确，换标签时菜单跟随', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [
+      { source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1', perDay: 3, perWeek: 1 },
+    ],
   });
   const rows = buildSubscriptionTable(client.document, [
     { source: '111111', target: '甲群' },
@@ -422,16 +424,31 @@ test('TAG-02: 右键在指针坐标弹菜单，菜单项正确，换标签时菜
   assert.equal(menus[0].style.top, '210px');
 
   const titles = menus[0].querySelectorAll('.ptx-policy-sec-title').map((node) => node.textContent);
-  assert.deepEqual(titles, ['投递时间', '限量'], '两个区块始终展开，各有一个小标题');
+  assert.deepEqual(titles, ['日词条投递时间', '周主题投递时间', '限量'], '定时拆成两块，限量另起一块');
   assert.equal(menus[0].querySelectorAll('.ptx-policy-toggle').length, 0, '不再有折叠头');
   assert.equal(menus[0].querySelector('.ptx-policy-eyebrow').textContent, '投递策略', '第一行是弱色小字标签');
-  assert.ok(menus[0].querySelector('.ptx-policy-cron'), '投递时间下要有 cron 输入框');
-  assert.equal(menus[0].querySelector('.ptx-policy-cron').getAttribute('placeholder'), '0 22 * * *');
-  assert.equal(menus[0].querySelector('.ptx-policy-clear').textContent, '立即投', '定时区右侧是清空入口');
+
+  const entrySec = menus[0].querySelector('.ptx-policy-sec-entry');
+  const weeklySec = menus[0].querySelector('.ptx-policy-sec-weekly');
+  assert.ok(entrySec && weeklySec, '两块定时区各有自己的容器');
+  const entryInput = entrySec.querySelector('.ptx-policy-cron');
+  const weeklyInput = weeklySec.querySelector('.ptx-policy-cron');
+  assert.ok(entryInput && weeklyInput, '两块各有自己的 cron 输入框');
+  assert.equal(entryInput.getAttribute('placeholder'), '0 22 * * *');
+  assert.equal(weeklyInput.getAttribute('placeholder'), '0 9 * * 1');
+  assert.equal(entryInput.value, '0 22 * * *', '词条那块回显 entryCron');
+  assert.equal(weeklyInput.value, '0 9 * * 1', '周报那块回显 weeklyCron');
+  assert.equal(entrySec.querySelector('.ptx-policy-clear').textContent, '立即投', '每块右侧各一个清空入口');
+  assert.equal(weeklySec.querySelector('.ptx-policy-clear').textContent, '立即投');
   assert.deepEqual(
-    menus[0].querySelectorAll('.ptx-policy-chip').map((node) => node.textContent),
-    ['每天 22:00', '每周一 09:00', '每 6 小时'],
-    '三行说明换成预设 chips',
+    entrySec.querySelectorAll('.ptx-policy-chip').map((node) => node.textContent),
+    ['每天 22:00', '每天 09:00'],
+    '日词条只给每天的预设',
+  );
+  assert.deepEqual(
+    weeklySec.querySelectorAll('.ptx-policy-chip').map((node) => node.textContent),
+    ['每周一 09:00', '每周五 20:00'],
+    '周主题只给每周的预设',
   );
   assert.ok(menus[0].querySelector('.ptx-policy-perday'), '限量下要有词条 / 日');
   assert.ok(menus[0].querySelector('.ptx-policy-perweek'), '限量下要有周报 / 周');
@@ -464,12 +481,23 @@ test('TAG-02: 右键在指针坐标弹菜单，菜单项正确，换标签时菜
   assert.equal(menus[0].style.left, '410px');
   assert.equal(menus[0].style.top, '300px');
   assert.match(menus[0].querySelector('.ptx-policy-who').textContent, /222222 → 乙群/);
-  assert.equal(menus[0].querySelector('.ptx-policy-cron').value, '', '无策略的标签回显为空');
+  assert.equal(
+    menus[0].querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value,
+    '',
+    '无策略的词条块回显为空',
+  );
+  assert.equal(
+    menus[0].querySelector('.ptx-policy-sec-weekly').querySelector('.ptx-policy-cron').value,
+    '',
+    '无策略的周报块回显为空',
+  );
 });
 
-test('TAG-03: 保存只发一次 POST，body 带 source/target/新值，成功后后缀更新', async () => {
+test('TAG-03: 保存只发一次 POST，body 带 source/target/两条 cron/新值，成功后后缀更新', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [
+      { source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1', perDay: 3, perWeek: 1 },
+    ],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
   client.menu.attach();
@@ -477,7 +505,12 @@ test('TAG-03: 保存只发一次 POST，body 带 source/target/新值，成功�
 
   row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
   const menu = client.document.querySelector('.ptx-policy-menu');
-  menu.querySelector('.ptx-policy-cron').value = '0 9 * * 1';
+  const entryInput = menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron');
+  const weeklyInput = menu.querySelector('.ptx-policy-sec-weekly').querySelector('.ptx-policy-cron');
+  entryInput.value = '0 7 * * *';
+  weeklyInput.value = '0 20 * * 5';
+  assert.equal(entryInput.value, '0 7 * * *', '改词条那块不得动周主题');
+  assert.equal(weeklyInput.value, '0 20 * * 5', '改周主题那块不得动词条');
   menu.querySelector('.ptx-policy-perday').value = '5';
   menu.querySelector('.ptx-policy-perweek').value = '2';
 
@@ -490,20 +523,23 @@ test('TAG-03: 保存只发一次 POST，body 带 source/target/新值，成功�
   assert.deepEqual(client.calls.writes[0], {
     source: '111111',
     target: '甲群',
-    cron: '0 9 * * 1',
+    entryCron: '0 7 * * *',
+    weeklyCron: '0 20 * * 5',
     perDay: 5,
     perWeek: 2,
   });
-  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 9 * * 1·5/2');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 7 * * *·周0 20 * * 5·5/2');
   assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, '保存成功后收起菜单');
 });
 
 test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [
+      { source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 },
+    ],
     write: (payload) => {
       client.calls.writes.push(payload);
-      return Promise.reject(new Error('cron 非法：字段数必须是 5'));
+      return Promise.reject(new Error('entryCron 非法：字段数必须是 5'));
     },
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
@@ -512,7 +548,7 @@ test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async (
 
   row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
   const menu = client.document.querySelector('.ptx-policy-menu');
-  menu.querySelector('.ptx-policy-cron').value = '0 22 *';
+  menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value = '0 22 *';
   menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
   await flush();
 
@@ -520,7 +556,7 @@ test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async (
   assert.ok(menuAfter, '400 时菜单必须保持打开，用户才能改');
   const error = menuAfter.querySelector('.ptx-policy-error');
   assert.ok(error.classList.contains('is-visible'));
-  assert.match(error.textContent, /cron 非法：字段数必须是 5/);
+  assert.match(error.textContent, /entryCron 非法：字段数必须是 5/);
   assert.ok(menuAfter.querySelector('.ptx-policy-footnote').classList.contains('is-hidden'), '错误顶替底部说明');
   assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 22 * * *·3/1', '失败不得改写后缀');
   assert.equal(client.calls.writes.length, 1);
@@ -529,7 +565,7 @@ test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async (
 test('TAG-05: 非本插件页不接管右键，零请求', async () => {
   const client = setup({
     own: false,
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 }],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
   client.menu.attach();
@@ -555,7 +591,7 @@ test('TAG-07: 后挂载的订阅表由 MutationObserver 补绑，不用刷新页
 
   const client = setup({
     MutationObserver: FakeObserver,
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 }],
   });
   client.menu.attach();
   client.menu.syncOwn(true);
@@ -579,7 +615,7 @@ test('TAG-07: 后挂载的订阅表由 MutationObserver 补绑，不用刷新页
 
 test('TAG-08: 策略还没读回来时保存先补读，不拿默认值覆盖服务端', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 }],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
   /* 只挂菜单，不做 refresh：模拟策略读取失败 / 迟到。 */
@@ -587,7 +623,7 @@ test('TAG-08: 策略还没读回来时保存先补读，不拿默认值覆盖服
   row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
 
   const menu = client.document.querySelector('.ptx-policy-menu');
-  menu.querySelector('.ptx-policy-cron').value = '0 9 * * 1';
+  menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value = '0 9 * * 1';
   menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
   await flush();
 
@@ -599,7 +635,7 @@ test('TAG-08: 策略还没读回来时保存先补读，不拿默认值覆盖服
 
 test('TAG-09: 通配来源行（*）只提示不可配置，没有保存入口', async () => {
   const client = setup({
-    policies: [{ source: '*', target: '甲群', cron: '0 22 * * *', perDay: 3, perWeek: 1 }],
+    policies: [{ source: '*', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 }],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '*', target: '甲群' }]);
   client.menu.attach();
@@ -610,7 +646,8 @@ test('TAG-09: 通配来源行（*）只提示不可配置，没有保存入口',
   assert.ok(menu, '通配行也要给反馈，不能静默');
   assert.match(menu.querySelector('.ptx-policy-blocked').textContent, /通配来源（\*）/);
   assert.equal(menu.querySelector('.ptx-policy-save'), null, '通配行不给保存入口');
-  assert.equal(menu.querySelector('.ptx-policy-cron'), null, '通配行也不给编辑框');
+  assert.equal(menu.querySelector('.ptx-policy-cron'), null, '通配行也不给编辑框（两块都没有）');
+  assert.equal(menu.querySelector('.ptx-policy-sec-entry'), null, '通配行连定时区都不建');
 
   menu.querySelector('.ptx-policy-cancel').dispatchEvent(makeEvent('click'));
   assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0);
@@ -619,13 +656,13 @@ test('TAG-09: 通配来源行（*）只提示不可配置，没有保存入口',
 
 test('TAG-10: 表里带平台前缀时与后端去前缀的键等价', async () => {
   const client = setup({
-    policies: [{ source: '444444', target: '甲群', cron: '0 9 * * 1', perDay: 0, perWeek: 0 }],
+    policies: [{ source: '444444', target: '甲群', entryCron: '0 9 * * *', weeklyCron: '', perDay: 0, perWeek: 0 }],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: 'onebot:444444', target: '甲群' }]);
   client.menu.attach();
   await client.menu.refresh();
 
-  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 9 * * 1');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 9 * * *');
 });
 
 test('TAG-06: 入口装上菜单，路由归属变化时同步（本页才读策略）', () => {
@@ -643,7 +680,7 @@ test('TAG-06: 入口装上菜单，路由归属变化时同步（本页才读策
 
 test('TAG-11: `+ N` 折叠标签被识别并绑定，右键列出该行全部目标', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 0, perWeek: 0 }],
+    policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 }],
     subscriptions: { rows: [{ source: '111111', targets: ['甲群', '乙群', '丙群'] }] },
   });
   const [row] = buildCollapsedTable(client.document, [{ source: '111111', visible: '甲群', collapsed: 2 }]);
@@ -700,9 +737,10 @@ test('TAG-12: 点列表项 → 策略菜单，标题是所选目标，POST body 
   const menu = client.document.querySelector('.ptx-policy-menu');
   assert.ok(menu, '选中目标后要打开策略菜单');
   assert.match(menu.querySelector('.ptx-policy-who').textContent, /111111 → 乙群/, '标题里的目标名是所选值');
-  assert.equal(menu.querySelector('.ptx-policy-cron').value, '', '无策略的目标回显为空');
+  assert.equal(menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value, '', '无策略的目标回显为空');
 
-  menu.querySelector('.ptx-policy-cron').value = '0 9 * * 1';
+  menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value = '0 9 * * *';
+  menu.querySelector('.ptx-policy-sec-weekly').querySelector('.ptx-policy-cron').value = '0 9 * * 1';
   menu.querySelector('.ptx-policy-perweek').value = '2';
   menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
   await flush();
@@ -710,7 +748,8 @@ test('TAG-12: 点列表项 → 策略菜单，标题是所选目标，POST body 
   assert.deepEqual(client.calls.writes[0], {
     source: '111111',
     target: '乙群',
-    cron: '0 9 * * 1',
+    entryCron: '0 9 * * *',
+    weeklyCron: '0 9 * * 1',
     perDay: 0,
     perWeek: 2,
   });
@@ -756,7 +795,7 @@ test('TAG-13: 订阅表读不到 / 该行没有目标 → 只提示草稿，不�
 
 test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更新缓存', async () => {
   const client = setup({
-    policies: [{ source: '222222', target: '乙群', cron: '0 22 * * *', perDay: 0, perWeek: 0 }],
+    policies: [{ source: '222222', target: '乙群', entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 }],
   });
   const [row] = buildCollapsedTable(client.document, [{ source: '111111', visible: '甲群', collapsed: 1 }]);
   client.menu.attach();
@@ -767,9 +806,10 @@ test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更�
   const menu = client.document.querySelector('.ptx-policy-menu');
   assert.ok(menu, 'tag 为 null 也要能开菜单');
   assert.match(menu.querySelector('.ptx-policy-who').textContent, /111111 → 乙群/);
-  assert.equal(menu.querySelector('.ptx-policy-cron').value, '', '无策略回显为空');
+  assert.equal(menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value, '', '无策略回显为空');
 
-  menu.querySelector('.ptx-policy-cron').value = '0 7 * * *';
+  menu.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value = '0 7 * * *';
+  menu.querySelector('.ptx-policy-sec-weekly').querySelector('.ptx-policy-cron').value = '0 7 * * 1';
   menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
   await flush();
 
@@ -777,7 +817,8 @@ test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更�
   assert.deepEqual(client.calls.writes[0], {
     source: '111111',
     target: '乙群',
-    cron: '0 7 * * *',
+    entryCron: '0 7 * * *',
+    weeklyCron: '0 7 * * 1',
     perDay: 0,
     perWeek: 0,
   });
@@ -788,12 +829,14 @@ test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更�
 
   /* 再点开同一条策略，回显新值（缓存已更新）。 */
   client.menu.openMenu(null, { source: '111111', target: '乙群', key: '111111\u0000乙群' }, 300, 200);
-  assert.equal(client.document.querySelector('.ptx-policy-cron').value, '0 7 * * *');
+  const reopened = client.document.querySelector('.ptx-policy-menu');
+  assert.equal(reopened.querySelector('.ptx-policy-sec-entry').querySelector('.ptx-policy-cron').value, '0 7 * * *');
+  assert.equal(reopened.querySelector('.ptx-policy-sec-weekly').querySelector('.ptx-policy-cron').value, '0 7 * * 1');
 });
 
-test('TAG-15: 预设 chip 只把 cron 填进输入框，不发请求', async () => {
+test('TAG-15: 两块的预设 chip 各填各的 cron，「立即投」只清本块，都不发请求', async () => {
   const client = setup({
-    policies: [{ source: '111111', target: '甲群', cron: '', perDay: 0, perWeek: 0 }],
+    policies: [{ source: '111111', target: '甲群', entryCron: '', weeklyCron: '', perDay: 0, perWeek: 0 }],
   });
   const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
   client.menu.attach();
@@ -801,26 +844,42 @@ test('TAG-15: 预设 chip 只把 cron 填进输入框，不发请求', async () 
 
   row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
   const menu = client.document.querySelector('.ptx-policy-menu');
-  const cron = menu.querySelector('.ptx-policy-cron');
-  const chips = menu.querySelectorAll('.ptx-policy-chip');
-  assert.equal(chips.length, 3);
+  const entrySec = menu.querySelector('.ptx-policy-sec-entry');
+  const weeklySec = menu.querySelector('.ptx-policy-sec-weekly');
+  const entryCron = entrySec.querySelector('.ptx-policy-cron');
+  const weeklyCron = weeklySec.querySelector('.ptx-policy-cron');
+  const entryChips = entrySec.querySelectorAll('.ptx-policy-chip');
+  const weeklyChips = weeklySec.querySelectorAll('.ptx-policy-chip');
+  assert.equal(entryChips.length, 2, '日词条两个预设');
+  assert.equal(weeklyChips.length, 2, '周主题两个预设');
 
   const presets = [
-    ['每天 22:00', '0 22 * * *'],
-    ['每周一 09:00', '0 9 * * 1'],
-    ['每 6 小时', '0 */6 * * *'],
+    [entryChips, entryCron, [['每天 22:00', '0 22 * * *'], ['每天 09:00', '0 9 * * *']]],
+    [weeklyChips, weeklyCron, [['每周一 09:00', '0 9 * * 1'], ['每周五 20:00', '0 20 * * 5']]],
   ];
-  for (let i = 0; i < presets.length; i += 1) {
-    assert.equal(chips[i].textContent, presets[i][0]);
-    cron.value = '0 1 * * *';
-    chips[i].dispatchEvent(makeEvent('click'));
-    assert.equal(cron.value, presets[i][1], `点「${presets[i][0]}」要填入对应 cron`);
-    assert.equal(chips[i].getAttribute('data-ptx-cron'), presets[i][1]);
+  for (const [chips, input, list] of presets) {
+    for (let i = 0; i < list.length; i += 1) {
+      assert.equal(chips[i].textContent, list[i][0]);
+      assert.equal(chips[i].getAttribute('data-ptx-cron'), list[i][1]);
+      /* 另一块先填个哨兵值：点本块 chip 绝不能抹掉它。 */
+      const other = input === entryCron ? weeklyCron : entryCron;
+      other.value = '0 1 * * *';
+      input.value = '0 3 * * *';
+      chips[i].dispatchEvent(makeEvent('click'));
+      assert.equal(input.value, list[i][1], `点「${list[i][0]}」要填入本块的 cron`);
+      assert.equal(other.value, '0 1 * * *', `点「${list[i][0]}」不得改另一块`);
+    }
   }
 
-  /* 「立即投」清空 cron，同样不落盘。 */
-  menu.querySelector('.ptx-policy-clear').dispatchEvent(makeEvent('click'));
-  assert.equal(cron.value, '', '立即投 = 清空 cron');
+  /* 「立即投」只清本块，另一块原样；同样不落盘。 */
+  entryCron.value = '0 22 * * *';
+  weeklyCron.value = '0 9 * * 1';
+  entrySec.querySelector('.ptx-policy-clear').dispatchEvent(makeEvent('click'));
+  assert.equal(entryCron.value, '', '词条的「立即投」清掉 entryCron');
+  assert.equal(weeklyCron.value, '0 9 * * 1', '清词条不得清掉周主题');
+  weeklySec.querySelector('.ptx-policy-clear').dispatchEvent(makeEvent('click'));
+  assert.equal(weeklyCron.value, '', '周主题的「立即投」清掉 weeklyCron');
+  assert.equal(entryCron.value, '', '两块都已清空');
 
   assert.equal(client.calls.writes.length, 0, '填值 / 清空都不许直接 POST');
   assert.equal(client.calls.reads, 1, '预设也不触发额外的策略读取');
@@ -880,7 +939,8 @@ test('TAG-16: 数字控件在 0 与上限处钳制，0 显示「不限」，点�
   assert.deepEqual(client.calls.writes[0], {
     source: '111111',
     target: '甲群',
-    cron: '',
+    entryCron: '',
+    weeklyCron: '',
     perDay: 1000,
     perWeek: 99,
   });

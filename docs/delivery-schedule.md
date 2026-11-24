@@ -1,6 +1,11 @@
 # 定时投递、限量投递（cron）
 
-> 状态：定稿 v3（cron + 「来源群 × 目标」键），已实施。
+> 状态：定稿 v4（cron 按投递类型拆分），已实施。
+> v3→v4 变更：① 单一 `cron` 拆成 `entryCron`（日词条）与 `weeklyCron`（周主题）——
+> 两类事件节律不同，混在一个输入框里改一个必然改到另一个；② 旧 `settings.json` 里的
+> `cron` 读成 `entryCron`、`weeklyCron` 置空（写盘只写新字段）；③ `POST /api/policies`
+> 改为**局部更新**（没给的字段沿用该项现值），出现旧字段 `cron` 直接 400；
+> ④ 右键菜单拆成「日词条投递时间」「周主题投递时间」两块。
 > v2→v3 变更：① 窗口语法换成标准 5 字段 cron；② 策略键从「目标稳定地址」改为
 > `<来源群>\u0000<目标键>`（同一个投递群在不同监听群下各有一份策略）；
 > ③ 抖动 / 随机间隔不再暴露给用户，内化为投递逻辑常量；④ 配置入口从插件页表格
@@ -8,9 +13,11 @@
 
 ## 1. 需求
 
-1. **定时投递**：某个（监听群 × 投递目标）只在指定 cron 触发点投递。
+1. **定时投递**：某个（监听群 × 投递目标）只在指定 cron 触发点投递；**日词条与周主题各配一条**
+   （`entryCron` / `weeklyCron`）。
 2. **限量投递**：该目标每自然日 / 每自然周最多投 N 条。
-3. **双重独立**：同一订阅行里的不同目标互不影响；同一个投递群挂在两个监听群下也互不影响。
+3. **双重独立**：同一订阅行里的不同目标互不影响；同一个投递群挂在两个监听群下也互不影响；
+   两条 cron 也互相独立（改周主题不动词条时间）。
 4. **随机间隔**：同一目标相邻两条错开 1–3 分钟（内部常量），降低平台风控特征。
 5. **底层批量**：一批到期条目合并成一次 `broadcast`，不逐条调用。
 6. 不破坏订阅表四列语义；不配置时行为与现网完全一致（立即投、不限量）。
@@ -22,14 +29,22 @@
 export type TargetPolicies = Record<string, TargetPolicy>;   // ≤256 项
 
 export interface TargetPolicy {
-  /** 5 字段 cron（分 时 日 月 周，Asia/Shanghai）；空串 = 立即投。 */
-  cron: string;
+  /** 日词条投递时间：5 字段 cron（分 时 日 月 周，Asia/Shanghai）；空串 = 立即投。 */
+  entryCron: string;
+  /** 周主题（周报）投递时间：5 字段 cron；空串 = 立即投。 */
+  weeklyCron: string;
   /** 每自然日上限；0 = 不限。 */
   perDay: number;
   /** 每自然周上限（ISO 周，周一起）；0 = 不限。 */
   perWeek: number;
 }
 ```
+
+排期时按事件类型取对应那条：`cronForKind(policy, kind)` → `entryCron`（`kind: 'entry'`）
+或 `weeklyCron`（`kind: 'weekly'`），再交给 `nextCronAt`。
+
+旧数据的单一 `cron` 由 `normalizePolicy` 兼容读：没有 `entryCron` 时把 `cron` 当
+`entryCron`、`weeklyCron` 置空；写盘只写两个新字段。四字段全默认 = 没有策略（面板删项）。
 
 键 = `<来源群>\u0000<目标键>`：
 
@@ -55,10 +70,11 @@ export interface TargetPolicy {
 | 问题 | 决策 |
 | --- | --- |
 | 带 cron 的事件 | **排队**到下一次触发（不丢弃，不让讨论结束时刻决定词条可见性） |
+| 两条 cron 各管一类 | `kind: 'entry'` 只读 `entryCron`、`kind: 'weekly'` 只读 `weeklyCron`（`cronForKind`）；某条为空即该类事件立即投 |
 | 「下一次」 | `nextCronAt` 取**严格大于**入队时刻的触发点；正好在触发点上时排到下一轮 |
 | 时区 | `Asia/Shanghai`，本地年月日时分只从 `Intl.DateTimeFormat` 取，偏移由同一份本地时间反推 |
 | 日与周同时设限 | 标准 cron 并集语义（任一命中即触发） |
-| 周报与 cron | 周报仍由全局 cron 取材，产物进队列按目标 cron 到点发；`fireKey` 保持取材时刻 |
+| 周报与 cron | 周报仍由全局 `albumDelivery.cron` 取材，产物进队列按目标 `weeklyCron` 到点发；`fireKey` 保持取材时刻 |
 | 限量口径 | 按**事件 × （来源群 × 目标）**计数：词条 `entryId`、周报 `fireKey`；同一事件投多个目标时每个目标各判一次 |
 | 周期 | 词条按自然日（上海 00:00 切），周报按周一起算的自然周；惰性比较 `periodKey` 清零 |
 | 占额时机 | **到点判定**并占额：cron 把事件推到未来的那一段不占额；重试中的条目不重复判额 |
@@ -121,16 +137,23 @@ interface QueuedDelivery {
 
 ```
 监听群 200 的「周报相册」标签 → 右键：
-  投递时间  0 22 * * *      （留空 = 立即投）
-  限量      词条/日 3   周报/周 1   （0 = 不限）
+  日词条投递时间  0 22 * * *   ［立即投］       （留空 = 立即投）
+                  每天 22:00 / 每天 09:00        （预设 chips）
+  周主题投递时间  0 9 * * 1    ［立即投］
+                  每周一 09:00 / 每周五 20:00
+  限量            词条/日 3   周报/周 1          （0 = 不限）
 ```
 
-- `GET /api/policies` → `{ policies: [{ source, target, cron, perDay, perWeek }] }`。
+两块之间与「限量」区同为 12px 分隔线（`.ptx-policy-sec + .ptx-policy-sec`）。
+
+- `GET /api/policies` → `{ policies: [{ source, target, entryCron, weeklyCron, perDay, perWeek }] }`。
   键拆成 `source` + `target`；`target` 优先回显订阅表里的写法（相册名 / `@chat`），
-  拿不到名字时回退稳定地址，前端按标签文案匹配后缀。
-- `POST /api/policies` body `{ source, target, cron?, perDay?, perWeek? }`：**逐项 upsert**，
-  只改这一项；三项全缺省（空 cron / 0 / 0）= 删除该项。相册名按绑定表解析成 `群号/相册ID`，
-  解析不到 400（存一个永远匹配不上的键等于静默不生效）。
+  拿不到名字时回退稳定地址，前端按标签文案匹配后缀（`entryCron·周weeklyCron·限量`）。
+- `POST /api/policies` body `{ source, target, entryCron?, weeklyCron?, perDay?, perWeek? }`：
+  **逐项 upsert + 局部更新**——没给的字段沿用该项现有值，只改给出来的；四字段全缺省
+  （两条 cron 都空 / 0 / 0）= 删除该项。相册名按绑定表解析成 `群号/相册ID`，
+  解析不到 400（存一个永远匹配不上的键等于静默不生效）。旧字段 `cron` 直接 400
+  （静默忽略会让旧面板缓存把投递时间清成「立即投」）。
 - 非法输入（cron 语法 / 额度越界 / 空 source / 空 target）一律 400 且**文件字节不变**。
 - 并发保存串行化在同一条读改写链上（`upsertTargetPolicy`），不会互相覆盖。
 - `GET /api/settings` 的 `policies` 与 `GET /api/policies` 同形（只读展示）；
@@ -140,15 +163,15 @@ interface QueuedDelivery {
 
 | 文件 | 改动 |
 | --- | --- |
-| `src/types.ts` | `TargetPolicy` = `{ cron, perDay, perWeek }`；`TargetPolicies` 键为 `<来源群>\u0000<目标键>`；删除 `DeliveryPolicyRow` |
-| `src/plugin/policy-resolve.ts` | `parseCron` / `nextCronAt` / `policyKey` / `splitPolicyKey` / `isPolicyKey` / `periodKeyFor` / `parsePolicies` / `validatePolicies`；窗口语法整体删除 |
-| `src/plugin/delivery-gate.ts` | `offer` 排定 `dueAt`（cron + 同目标随机间隔）；`drain` 到点判额度；单定时器指向最早 `dueAt` |
+| `src/types.ts` | `TargetPolicy` = `{ entryCron, weeklyCron, perDay, perWeek }`；`TargetPolicies` 键为 `<来源群>\u0000<目标键>`；删除 `DeliveryPolicyRow` |
+| `src/plugin/policy-resolve.ts` | `parseCron` / `nextCronAt` / `cronForKind` / `policyKey` / `splitPolicyKey` / `isPolicyKey` / `periodKeyFor` / `parsePolicies` / `validatePolicies`；旧 `cron` 按 `entryCron` 别名读；窗口语法整体删除 |
+| `src/plugin/delivery-gate.ts` | `offer` 按 `kind` 取 `entryCron` / `weeklyCron` 排定 `dueAt`（再退同目标随机间隔）；`drain` 到点判额度；单定时器指向最早 `dueAt` |
 | `src/plugin/delivery-state.ts` | 队列项 `dueAt`（兼容旧 `deliverAt`）；计数键含来源群 |
 | `src/plugin/settings-store.ts` | `upsertTargetPolicy`（单条 upsert，同一条串行链） |
 | `src/plugin/index.ts` | 删除插件页 `deliveryPolicies` 表格与 `syncDeliveryPolicies`；闸门只读 `settings.json.policies` |
 | `src/plugin/weekly-album.ts` | `allowTarget(album, source)` 预筛（最终以 drain 到点判定为准） |
-| `src/web/api.ts` | `GET/POST /api/policies`；`/api/settings` 的 `policies` 改数组形状 |
-| `client/dist/index.js` | 订阅表投递群标签的右键菜单 + 标签后缀 |
+| `src/web/api.ts` | `GET/POST /api/policies`（POST 局部更新、旧 `cron` 400）；`/api/settings` 的 `policies` 改数组形状 |
+| `client/dist/index.js` | 订阅表投递群标签的右键菜单（两块投递时间）+ 标签后缀 `entryCron·周weeklyCron·限量` |
 | `docs/`、`src/plugin/README.md`、`tests/test-suite.md` | 同步 |
 
 不动：`registerWeeklyCron`、`TopicScheduler`、`applySettingsOverrides`、触发器状态机、`delivery.ts`（批量入口复用现有 `deliverCardToTargets`）。
@@ -181,8 +204,10 @@ interface QueuedDelivery {
 | `SCHED-16` dispose | 定时器停止、不再发送 |
 | `SCHED-17` 目标失效 | 该目标出队并 warn，同批其他目标照常投 |
 | `SCHED-18` 跨来源独立 | 同一投递群在两个监听群下额度 / 间隔互不影响 |
-| `POLICY-10..13` | 键形状、归一、整表清洗与严格校验、周期键 |
-| `POLICY-API-01` | GET 拆键、POST upsert、缺省删项、400 不改文件、并发串行 |
+| `POLICY-CRON-SPLIT-01` 两条 cron 分流 | 同一目标 `entryCron='0 22 * * *'` / `weeklyCron='0 9 * * 1'`：词条 `dueAt` = 当天 22:00，周报 = 下周一 09:00，两批各自到点才发 |
+| `POLICY-CRON-SPLIT-02` 旧数据迁移 | 只有 `cron` 的旧项读成 `entryCron`、`weeklyCron` 为空；新旧同时出现以 `entryCron` 为准 |
+| `POLICY-10..13` | 键形状、归一（含 `cronForKind`）、整表清洗与严格校验、周期键 |
+| `POLICY-API-01` | GET 拆键（两条 cron）、POST 局部更新 upsert、四字段缺省删项、旧 `cron` 400、400 不改文件、并发串行 |
 
 ## 9. 三个坑
 

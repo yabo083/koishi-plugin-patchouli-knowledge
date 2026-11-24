@@ -5,6 +5,7 @@ import {
   DEFAULT_POLICY,
   MAX_PERIOD_QUOTA,
   MAX_TARGET_POLICIES,
+  cronForKind,
   isDefaultPolicy,
   isPolicyKey,
   nextCronAt,
@@ -146,22 +147,35 @@ test('POLICY-10: 策略键形状（<来源群> NUL <目标键>）', () => {
   }
 });
 
-test('POLICY-11: 策略归一（缺省 = 立即投 / 不限量）', () => {
-  assert.deepEqual(DEFAULT_POLICY, { cron: '', perDay: 0, perWeek: 0 });
+test('POLICY-11: 策略归一（缺省 = 两类事件都立即投 / 不限量）', () => {
+  assert.deepEqual(DEFAULT_POLICY, { entryCron: '', weeklyCron: '', perDay: 0, perWeek: 0 });
   assert.deepEqual(normalizePolicy({}), DEFAULT_POLICY);
-  assert.deepEqual(normalizePolicy({ cron: ' 0 22 * * * ', perDay: 3, perWeek: 1 }), {
-    cron: '0 22 * * *',
+  assert.deepEqual(normalizePolicy({ entryCron: ' 0 22 * * * ', weeklyCron: ' 0 9 * * 1 ', perDay: 3, perWeek: 1 }), {
+    entryCron: '0 22 * * *',
+    weeklyCron: '0 9 * * 1',
     perDay: 3,
     perWeek: 1,
   });
   assert.equal(isDefaultPolicy(DEFAULT_POLICY), true);
-  assert.equal(isDefaultPolicy({ cron: '', perDay: 1, perWeek: 0 }), false);
+  assert.equal(isDefaultPolicy({ entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 }), false);
+  assert.equal(isDefaultPolicy({ entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 }), false);
+  assert.equal(isDefaultPolicy({ entryCron: '', weeklyCron: '0 9 * * 1', perDay: 0, perWeek: 0 }), false);
+
+  // 两类事件各读各的定时：词条只认 entryCron，周报只认 weeklyCron。
+  const split = normalizePolicy({ entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1' });
+  assert.equal(cronForKind(split, 'entry'), '0 22 * * *');
+  assert.equal(cronForKind(split, 'weekly'), '0 9 * * 1');
+  assert.equal(cronForKind(DEFAULT_POLICY, 'entry'), '');
+  assert.equal(cronForKind(DEFAULT_POLICY, 'weekly'), '');
 
   for (const bad of [
     null,
     [],
     'x',
     1,
+    { entryCron: 'not-a-cron' },
+    { weeklyCron: 'not-a-cron' },
+    { entryCron: 5 },
     { cron: 'not-a-cron' },
     { cron: 5 },
     { perDay: -1 },
@@ -173,14 +187,42 @@ test('POLICY-11: 策略归一（缺省 = 立即投 / 不限量）', () => {
   }
 });
 
+test('POLICY-CRON-SPLIT-02: 旧数据只有一个 cron → 读成 entryCron，weeklyCron 为空', () => {
+  const key = '200\u0000100/A1';
+  const legacy = { [key]: { cron: ' 0 22 * * * ', perDay: 3, perWeek: 1 } };
+
+  // 读路径（settings.json 里的旧形状）：旧键按 entryCron 读，周主题回落「立即投」。
+  assert.deepEqual(parsePolicies(legacy), {
+    [key]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 1 },
+  });
+  assert.deepEqual(normalizePolicy({ cron: '0 22 * * *' }), {
+    entryCron: '0 22 * * *',
+    weeklyCron: '',
+    perDay: 0,
+    perWeek: 0,
+  });
+  assert.equal(isDefaultPolicy(normalizePolicy({ cron: '' })), true, '旧空 cron 仍是缺省');
+
+  // 新旧同时出现时以新键为准（旧键只是兼容读法，不得覆盖显式给出的 entryCron）。
+  assert.deepEqual(normalizePolicy({ cron: '0 9 * * 1', entryCron: '0 22 * * *' }), {
+    entryCron: '0 22 * * *',
+    weeklyCron: '',
+    perDay: 0,
+    perWeek: 0,
+  });
+});
+
 test('POLICY-12: 策略表清洗（读路径）与严格校验（写路径）', () => {
   const album = '100/A1';
-  const ok = { [`200\u0000${album}`]: { cron: '0 22 * * *', perDay: 3, perWeek: 1 } };
+  const ok = {
+    [`200\u0000${album}`]: { entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1', perDay: 3, perWeek: 1 },
+  };
   const bad = {
-    '*\u0000100/A2': { cron: '', perDay: 1, perWeek: 0 },
-    '100/A3': { cron: '', perDay: 1, perWeek: 0 },
-    [`200\u0000100/A4`]: { cron: '25:00-26:00', perDay: 1, perWeek: 0 },
-    [`200\u0000100/A5`]: null,
+    '*\u0000100/A2': { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 },
+    '100/A3': { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 },
+    [`200\u0000100/A4`]: { entryCron: '25:00-26:00', weeklyCron: '', perDay: 1, perWeek: 0 },
+    [`200\u0000100/A5`]: { entryCron: '', weeklyCron: '0 9 * * 9', perDay: 1, perWeek: 0 },
+    [`200\u0000100/A6`]: null,
   };
 
   // 读路径：坏项静默丢弃（一份脏文件不得让策略意外全开或整份失效）。
@@ -191,7 +233,7 @@ test('POLICY-12: 策略表清洗（读路径）与严格校验（写路径）', 
   // 条数上限：超出按文件顺序截断。
   const many = {};
   for (let index = 0; index < MAX_TARGET_POLICIES + 10; index += 1) {
-    many[`200\u0000100/A${index}`] = { cron: '', perDay: 0, perWeek: 0 };
+    many[`200\u0000100/A${index}`] = { entryCron: '', weeklyCron: '', perDay: 0, perWeek: 0 };
   }
   assert.equal(Object.keys(parsePolicies(many)).length, MAX_TARGET_POLICIES);
 
@@ -203,6 +245,8 @@ test('POLICY-12: 策略表清洗（读路径）与严格校验（写路径）', 
     'x',
     { '*\u0000100/A2': ok[`200\u0000${album}`] },
     { '100/A3': ok[`200\u0000${album}`] },
+    { [`200\u0000100/A4`]: { entryCron: 'nope' } },
+    { [`200\u0000100/A4`]: { weeklyCron: 'nope' } },
     { [`200\u0000100/A4`]: { cron: 'nope' } },
     { [`200\u0000100/A4`]: { ...ok[`200\u0000${album}`], surprise: 1 } },
     { ...bad, ...ok },
@@ -215,10 +259,10 @@ test('POLICY-12: 策略表清洗（读路径）与严格校验（写路径）', 
   assert.equal(tooMany.ok, false);
   assert.match(tooMany.error, new RegExp(String(MAX_TARGET_POLICIES), 'u'));
 
-  // 缺省字段按 0 补齐（整张表由面板给出，缺字段 = 无限制）。
+  // 缺省字段按 0 / 空串补齐（整张表由面板给出，缺字段 = 立即投 + 无限制）。
   assert.deepEqual(validatePolicies({ [`200\u0000100/A1`]: {} }), {
     ok: true,
-    value: { [`200\u0000100/A1`]: { cron: '', perDay: 0, perWeek: 0 } },
+    value: { [`200\u0000100/A1`]: { entryCron: '', weeklyCron: '', perDay: 0, perWeek: 0 } },
   });
 });
 

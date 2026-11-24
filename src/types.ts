@@ -619,10 +619,17 @@ export interface SubscriptionRow {
  */
 export interface TargetPolicy {
   /**
-   * 5 字段 cron（`分 时 日 月 周`，`Asia/Shanghai`）；空串 = 立即投。
+   * 日词条投递时间：5 字段 cron（`分 时 日 月 周`，`Asia/Shanghai`）；空串 = 立即投。
    * 语法见 `plugin/policy-resolve.ts` 的 `parseCron`：`*` / 数字 / `a-b` / 步进（`a/n`）/ 逗号列表。
    */
-  cron: string;
+  entryCron: string;
+  /**
+   * 周主题（周报）投递时间：5 字段 cron，空串 = 立即投。
+   *
+   * 与 `entryCron` 分开是因为两类事件节律不同：词条每天都有，周报每周一次；
+   * 旧版本只有一个 `cron`，迁移时读成 `entryCron`、`weeklyCron` 置空（见 `normalizePolicy`）。
+   */
+  weeklyCron: string;
   /** 每自然日最多几条（上海日切）；0 = 不限。 */
   perDay: number;
   /** 每自然周最多几条（ISO 周，周一起）；0 = 不限。 */

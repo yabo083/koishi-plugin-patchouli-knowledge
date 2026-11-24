@@ -143,7 +143,7 @@ test('SCHED-01: 无策略时直通——入队即可投，一次广播一条，�
 test('SCHED-02: 空 cron = 立即投，不排队', async () => {
   const harness = await makeHarness({
     now: sh('2026-11-24T22:30:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '', perDay: 3, perWeek: 1 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 3, perWeek: 1 } },
   });
   try {
     const at = harness.now();
@@ -163,7 +163,7 @@ test('SCHED-02: 空 cron = 立即投，不排队', async () => {
 test('SCHED-03: cron 到点才投——入队排到下一次触发', async () => {
   const harness = await makeHarness({
     now: sh('2026-11-24T09:00:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '0 22 * * *', perDay: 0, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 } },
   });
   try {
     const offer = await offerEvent(harness, { eventKey: 'entry-1', targets: [albumPlan(ALBUM_A)] });
@@ -189,7 +189,7 @@ test('SCHED-03: cron 到点才投——入队排到下一次触发', async () =>
 test('SCHED-04: 当天触发点已过 → 排到次日（nextCronAt 严格大于 at）', async () => {
   const harness = await makeHarness({
     now: sh('2026-11-24T22:30:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '0 22 * * *', perDay: 0, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 } },
   });
   try {
     const offer = await offerEvent(harness, { eventKey: 'entry-1', targets: [albumPlan(ALBUM_A)] });
@@ -205,9 +205,55 @@ test('SCHED-04: 当天触发点已过 → 排到次日（nextCronAt 严格大于
   }
 });
 
+test('POLICY-CRON-SPLIT-01: 同一目标两条 cron 各管一类——词条走 entryCron，周报走 weeklyCron', async () => {
+  /* 2026-11-24 是周二：次日没有周一，周报必须排到 11-30（周一）09:00。 */
+  const harness = await makeHarness({
+    now: sh('2026-11-24T07:00:00'),
+    policies: {
+      [albumPolicyKey(ALBUM_A)]: {
+        entryCron: '0 22 * * *',
+        weeklyCron: '0 9 * * 1',
+        perDay: 0,
+        perWeek: 0,
+      },
+    },
+    random: () => 0,
+  });
+  try {
+    const entry = await offerEvent(harness, { eventKey: 'entry-1', targets: [albumPlan(ALBUM_A)] });
+    const weekly = await harness.gate.offer({
+      kind: 'weekly',
+      source: '100000001',
+      eventKey: 'fire-1',
+      targets: [albumPlan(ALBUM_A)],
+    });
+    assert.equal(entry.deferred, 1, '词条被 entryCron 推到当天 22:00');
+    assert.equal(weekly.deferred, 1, '周报被 weeklyCron 推到下周一 09:00');
+
+    const queue = harness.gate.snapshot().queue;
+    const entryItem = queue.find((item) => item.kind === 'entry');
+    const weeklyItem = queue.find((item) => item.kind === 'weekly');
+    assert.ok(entryItem && weeklyItem, '两类事件各占一条队列项');
+    assert.equal(entryItem.dueAt, sh('2026-11-24T22:00:00'), '词条按 entryCron 排期');
+    assert.equal(weeklyItem.dueAt, sh('2026-11-30T09:00:00'), '周报按 weeklyCron 排期');
+
+    const evening = await harness.gate.drain(sh('2026-11-24T22:00:00'));
+    assert.equal(evening.deliveries, 1, '22:00 只发词条');
+    assert.equal(harness.calls[0][0].item.kind, 'entry');
+    assert.equal(harness.gate.snapshot().queue.length, 1, '周报仍在队列里等周一');
+
+    const monday = await harness.gate.drain(sh('2026-11-30T09:00:00'));
+    assert.equal(monday.deliveries, 1, '周一 09:00 才发周报');
+    assert.equal(harness.calls[1][0].item.kind, 'weekly');
+    assert.equal(harness.gate.snapshot().queue.length, 0);
+  } finally {
+    await harness.disposeDir();
+  }
+});
+
 test('SCHED-05: 额度到点判定——同目标第二条超额丢弃，别的目标照常投', async () => {
   const harness = await makeHarness({
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '', perDay: 1, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 } },
     random: () => 0,
   });
   try {
@@ -236,7 +282,7 @@ test('SCHED-05: 额度到点判定——同目标第二条超额丢弃，别的�
 
 test('SCHED-06: 每目标每日限量——第 3 条到点丢弃并告警', async () => {
   const harness = await makeHarness({
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '', perDay: 2, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 2, perWeek: 0 } },
     random: () => 0,
   });
   try {
@@ -272,9 +318,9 @@ test('SCHED-06: 每目标每日限量——第 3 条到点丢弃并告警', asyn
 test('SCHED-07: 同一事件投 3 个目标，各扣各自额度一次（不倍增）', async () => {
   const harness = await makeHarness({
     policies: {
-      [albumPolicyKey(ALBUM_A)]: { cron: '', perDay: 5, perWeek: 0 },
-      [albumPolicyKey(ALBUM_B)]: { cron: '', perDay: 5, perWeek: 0 },
-      [albumPolicyKey(ALBUM_C)]: { cron: '', perDay: 5, perWeek: 0 },
+      [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 5, perWeek: 0 },
+      [albumPolicyKey(ALBUM_B)]: { entryCron: '', weeklyCron: '', perDay: 5, perWeek: 0 },
+      [albumPolicyKey(ALBUM_C)]: { entryCron: '', weeklyCron: '', perDay: 5, perWeek: 0 },
     },
   });
   try {
@@ -303,8 +349,8 @@ test('SCHED-08: 周期滚动——跨自然日 / 自然周惰性清零', async (
   const harness = await makeHarness({
     now: week1,
     policies: {
-      [albumPolicyKey(ALBUM_A)]: { cron: '', perDay: 1, perWeek: 1 },
-      [albumPolicyKey(ALBUM_B)]: { cron: '', perDay: 0, perWeek: 1 },
+      [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 1 },
+      [albumPolicyKey(ALBUM_B)]: { entryCron: '', weeklyCron: '', perDay: 0, perWeek: 1 },
     },
   });
   const offerEntry = (eventKey, targetKey) => offerEvent(harness, { eventKey, targets: [albumPlan(targetKey)] });
@@ -346,7 +392,7 @@ test('SCHED-08: 周期滚动——跨自然日 / 自然周惰性清零', async (
 test('SCHED-09: 跨重启——队列与计数持久化，同事件键不重复入队', async () => {
   const first = await makeHarness({
     now: sh('2026-11-24T09:00:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '0 22 * * *', perDay: 3, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 3, perWeek: 0 } },
   });
   const dir = first.dir;
   let dueAt;
@@ -390,7 +436,7 @@ test('SCHED-09: 跨重启——队列与计数持久化，同事件键不重复�
 test('SCHED-10: 同目标随机间隔 1–3 分钟：错开到点、落库、重启不重算', async () => {
   const harness = await makeHarness({
     now: sh('2026-11-24T09:00:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '0 22 * * *', perDay: 0, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 } },
     random: () => 0.25,
   });
   const dir = harness.dir;
@@ -558,7 +604,7 @@ test('SCHED-15: 并发 offer 同事件键只入队一次', async () => {
 test('SCHED-16: dispose——定时器停止、不再发送', async () => {
   const harness = await makeHarness({
     now: sh('2026-11-24T09:00:00'),
-    policies: { [albumPolicyKey(ALBUM_A)]: { cron: '0 22 * * *', perDay: 0, perWeek: 0 } },
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 0, perWeek: 0 } },
   });
   try {
     await offerEvent(harness, { eventKey: 'entry-1', targets: [albumPlan(ALBUM_A)] });
@@ -606,7 +652,7 @@ test('SCHED-17: 目标失效——该目标出队告警，同批其他目标照�
 
 test('SCHED-18: 同一个投递群在不同监听群下策略互相独立', async () => {
   const harness = await makeHarness({
-    policies: { [policyKeyOf('200', ALBUM_A)]: { cron: '', perDay: 1, perWeek: 0 } },
+    policies: { [policyKeyOf('200', ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 } },
   });
   try {
     const at = harness.now();
@@ -722,7 +768,7 @@ test('DELIVERY-GATE-SCOPE: 词条 / 周报各带各的 scope 与去重键', asyn
 
 test('DELIVERY-GATE-CHAT: @chat 目标的策略键带来源群，投递到记录的频道', async () => {
   const harness = await makeHarness({
-    policies: { [chatPolicyKey('100000001')]: { cron: '', perDay: 1, perWeek: 0 } },
+    policies: { [chatPolicyKey('100000001')]: { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 } },
   });
   try {
     const at = harness.now();

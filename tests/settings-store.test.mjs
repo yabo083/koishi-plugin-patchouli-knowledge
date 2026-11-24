@@ -945,7 +945,7 @@ test('SETTINGS-STORE-15: 保存 media.dir 后素材池立即换扫描根', async
 test('SETTINGS-STORE-16: 策略与绑定表同一次原子写；坏文档读空、写拒绝', async () => {
   const wikiDir = await makeWiki();
   const key = '200\u0000100/A1';
-  const policy = { cron: '0 22 * * *', perDay: 3, perWeek: 1 };
+  const policy = { entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1', perDay: 3, perWeek: 1 };
   try {
     // ① 并发写：策略与绑定表共用同一个文件、同一条串行链，两个键必须同时存在。
     const [policies, bindings] = await Promise.all([
@@ -970,26 +970,30 @@ test('SETTINGS-STORE-16: 策略与绑定表同一次原子写；坏文档读空�
 
     // ③ 清洗：坏 cron / 非法键 / 旧形状一律丢弃，合法的留下；全空 = 删除键（没有策略）。
     const chatKey = '300\u0000@chat:300';
+    const chatPolicy = { entryCron: '0 9 * * 1', weeklyCron: '0 20 * * 5', perDay: 5, perWeek: 0 };
     const cleaned = await writeTargetPolicies(wikiDir, {
-      [key]: { ...policy, cron: '25:00-26:00' },
+      [key]: { ...policy, entryCron: '25:00-26:00' },
       '*\u0000100/A1': policy,
       '100/A1': policy,
       200: policy,
-      [chatKey]: { cron: '0 9 * * 1', perDay: 5, perWeek: 0 },
+      [chatKey]: chatPolicy,
     });
-    assert.deepEqual(cleaned, { [chatKey]: { cron: '0 9 * * 1', perDay: 5, perWeek: 0 } }, '非法项一律丢弃');
+    assert.deepEqual(cleaned, { [chatKey]: chatPolicy }, '非法项一律丢弃');
 
-    assert.deepEqual(await writeTargetPolicies(wikiDir, { [key]: { ...policy, cron: 'nope' } }), {});
+    assert.deepEqual(await writeTargetPolicies(wikiDir, { [key]: { ...policy, weeklyCron: 'nope' } }), {});
     assert.equal(
       JSON.parse(await readFile(settingsPath(wikiDir), 'utf8')).policies,
       undefined,
       '空表与键缺失同一语义：不写键',
     );
 
-    // ④ cron 归一到同一份文本（去空白）；缺省字段补齐为 0。
-    assert.deepEqual(await writeTargetPolicies(wikiDir, { [chatKey]: { cron: ' 0 22 * * * ', perDay: 2 } }), {
-      [chatKey]: { cron: '0 22 * * *', perDay: 2, perWeek: 0 },
-    });
+    // ④ cron 归一到同一份文本（去空白）；缺省字段补齐为 '' / 0。
+    assert.deepEqual(
+      await writeTargetPolicies(wikiDir, { [chatKey]: { entryCron: ' 0 22 * * * ', perDay: 2 } }),
+      {
+        [chatKey]: { entryCron: '0 22 * * *', weeklyCron: '', perDay: 2, perWeek: 0 },
+      },
+    );
 
     // ⑤ 坏文档：读路径空表（绝不带病运行），写路径拒绝且文件字节不变。
     const file = settingsPath(wikiDir);
@@ -1010,7 +1014,7 @@ test('SETTINGS-STORE-16: 策略与绑定表同一次原子写；坏文档读空�
 test('SETTINGS-STORE-17: /api/settings 只读展示 policies（数组形状）；整表写入收口成 400', async () => {
   const wikiDir = await makeWiki();
   const key = '200\u0000100/A1';
-  const policy = { cron: '0 22 * * *', perDay: 3, perWeek: 1 };
+  const policy = { entryCron: '0 22 * * *', weeklyCron: '0 9 * * 1', perDay: 3, perWeek: 1 };
   try {
     // 绑定表先落盘：面板的目标清单取**稳定地址**，不是可读名。
     await writeTargetBindings(wikiDir, { 周报相册: '100/A1' });
@@ -1048,7 +1052,14 @@ test('SETTINGS-STORE-17: /api/settings 只读展示 policies（数组形状）�
       const after = guardKoaCtx();
       await request('GET /patchouli/api/settings', after);
       assert.deepEqual(after.body.policies, [
-        { source: '200', target: '100/A1', cron: '0 22 * * *', perDay: 3, perWeek: 1 },
+        {
+          source: '200',
+          target: '100/A1',
+          entryCron: '0 22 * * *',
+          weeklyCron: '0 9 * * 1',
+          perDay: 3,
+          perWeek: 1,
+        },
       ]);
       assert.deepEqual(after.body.targets, ['100/A1', '@chat:200']);
 

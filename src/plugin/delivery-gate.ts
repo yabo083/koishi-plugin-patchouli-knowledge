@@ -32,7 +32,7 @@ import {
   type DeliveryStateDoc,
   type QueuedDelivery,
 } from './delivery-state';
-import { DEFAULT_POLICY, nextCronAt, parseCron, periodKeyFor, policyKey } from './policy-resolve';
+import { DEFAULT_POLICY, cronForKind, nextCronAt, parseCron, periodKeyFor, policyKey } from './policy-resolve';
 import { bareChannelId } from './subscriptions';
 
 /** 单批条目上限（事件数）。 */
@@ -283,7 +283,7 @@ export class DeliveryGate {
           continue;
         }
         const policy = this.policyOf(source, targetKey);
-        const dueAt = this.planDueAt(policy, source, targetKey, at);
+        const dueAt = this.planDueAt(policy, event.kind, source, targetKey, at);
         const item: QueuedDelivery = {
           seq: this.nextSeq,
           source,
@@ -510,12 +510,20 @@ export class DeliveryGate {
   /**
    * 该条目的到期时刻（epoch ms）。
    *
+   * - 定时取**本类型**的那一条 cron（词条 `entryCron` / 周报 `weeklyCron`）；
    * - 空 cron（或解析不出来）：`at`，立即投；
    * - 非空 cron：`nextCronAt`（严格大于 `at` 的下一次触发，上海时区）；
    * - 同（来源群 × 目标）在队列里已有条目时再退一个随机间隔：相邻两条不挤在同一毫秒。
    */
-  private planDueAt(policy: TargetPolicy, source: string, targetKey: string, at: number): number {
-    const spec = policy.cron === '' ? null : parseCron(policy.cron);
+  private planDueAt(
+    policy: TargetPolicy,
+    kind: DeliveryKind,
+    source: string,
+    targetKey: string,
+    at: number,
+  ): number {
+    const cron = cronForKind(policy, kind);
+    const spec = cron === '' ? null : parseCron(cron);
     const candidate = spec === null ? at : nextCronAt(spec, at);
     let previous: number | undefined;
     for (const item of this.state.queue) {

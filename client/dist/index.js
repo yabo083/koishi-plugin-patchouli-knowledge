@@ -6509,11 +6509,15 @@ const TAG_POLICY_TARGET_CLASS = 'ptx-policy-target';
 /* 一行最多 16 个目标，但同一监听群可以有多行；菜单按钮的 DOM 数量必须有上限。 */
 const TAG_POLICY_PICKER_LIMIT = 32;
 
-/* 定时预设：点 chip 只把 cron 填进输入框，保存仍然要用户点「保存」（不发请求）。 */
-const TAG_POLICY_CRON_PRESETS = [
+/* 定时预设：点 chip 只把 cron 填进**本块**的输入框，保存仍然要用户点「保存」（不发请求）。
+   日词条每天都有、周主题每周一次，两块各给各的预设，改一块绝不碰另一块。 */
+const TAG_POLICY_ENTRY_CRON_PRESETS = [
   { label: '每天 22:00', cron: '0 22 * * *' },
+  { label: '每天 09:00', cron: '0 9 * * *' },
+];
+const TAG_POLICY_WEEKLY_CRON_PRESETS = [
   { label: '每周一 09:00', cron: '0 9 * * 1' },
-  { label: '每 6 小时', cron: '0 */6 * * *' },
+  { label: '每周五 20:00', cron: '0 20 * * 5' },
 ];
 
 /* 后缀 + 菜单的全部材质：莫兰迪灰绿（sage / stone / clay），与浮窗 `.ptx-*` 同一套
@@ -6856,22 +6860,28 @@ function tagPolicyKey(source, target) {
   return normalizePolicySource(source) + '\u0000' + String(target).trim();
 }
 
-/* 单条策略归一化：cron 存原文（服务端才是语法权威），两个计数取非负整数。 */
+/* 单条策略归一化：两条 cron 存原文（服务端才是语法权威），两个计数取非负整数。
+   旧版载荷只有一个 `cron`（两类事件共用）：没有 `entryCron` 时按它读，`weeklyCron` 留空。 */
 function normalizeTagPolicy(raw) {
-  const cron = raw && raw.cron != null ? String(raw.cron).trim() : '';
+  const legacyCron = raw && raw.cron != null ? String(raw.cron).trim() : '';
+  const entryCron = raw && raw.entryCron != null ? String(raw.entryCron).trim() : legacyCron;
+  const weeklyCron = raw && raw.weeklyCron != null ? String(raw.weeklyCron).trim() : '';
   const perDay = Math.max(0, Math.trunc(Number(raw && raw.perDay) || 0));
   const perWeek = Math.max(0, Math.trunc(Number(raw && raw.perWeek) || 0));
-  return { cron, perDay, perWeek };
+  return { entryCron, weeklyCron, perDay, perWeek };
 }
 
-/* 后缀文案：`cron·perDay/perWeek`，任一段为空就省略；两段皆空 → 空串（不挂后缀）。 */
+/* 后缀文案：`entryCron·周weeklyCron·perDay/perWeek`，任一段为空就省略；全空 → 空串（不挂后缀）。
+   周报那条带「周」前缀：两条表达式并排时不至于分不清哪条管哪类事件。 */
 function formatTagPolicy(policy) {
   if (!policy) return '';
-  const cron = String(policy.cron || '').trim();
+  const entryCron = String(policy.entryCron || '').trim();
+  const weeklyCron = String(policy.weeklyCron || '').trim();
   const perDay = Math.max(0, Math.trunc(Number(policy.perDay) || 0));
   const perWeek = Math.max(0, Math.trunc(Number(policy.perWeek) || 0));
   const parts = [];
-  if (cron) parts.push(cron);
+  if (entryCron) parts.push(entryCron);
+  if (weeklyCron) parts.push('周' + weeklyCron);
   if (perDay || perWeek) parts.push(perDay + '/' + perWeek);
   return parts.join('·');
 }
@@ -7319,7 +7329,7 @@ function createTagPolicyMenu(options) {
     ensureTagPolicyStyles(doc);
     closeMenu();
     if (!doc.body || typeof doc.body.appendChild !== 'function') return;
-    const policy = cache.get(info.key) || { cron: '', perDay: 0, perWeek: 0 };
+    const policy = cache.get(info.key) || { entryCron: '', weeklyCron: '', perDay: 0, perWeek: 0 };
 
     const root = doc.createElement('div');
     root.className = TAG_POLICY_MENU_CLASS + menuThemeClass();
@@ -7363,53 +7373,74 @@ function createTagPolicyMenu(options) {
       return;
     }
 
-    const cronInput = doc.createElement('input');
-    cronInput.setAttribute('type', 'text');
-    cronInput.setAttribute('spellcheck', 'false');
-    cronInput.setAttribute('autocomplete', 'off');
-    cronInput.setAttribute('aria-label', '投递时间（cron 表达式）');
-    cronInput.className = 'ptx-policy-input ptx-policy-cron';
-    cronInput.setAttribute('placeholder', '0 22 * * *');
-    cronInput.value = policy.cron;
+    /* 一块定时区：标题 + 右侧「立即投」（只清空本块的输入框）+ 输入框 + 预设 chips。
+       日词条与周主题各一块：两者节律不同（每天 / 每周），合成一个输入框必然改一个动另一个。 */
+    function timeSection(base, titleText, placeholder, presets, cron) {
+      const section = doc.createElement('div');
+      section.className = 'ptx-policy-sec ptx-policy-sec-' + base;
 
-    const timeSec = doc.createElement('div');
-    timeSec.className = 'ptx-policy-sec ptx-policy-sec-time';
-    const timeHead = doc.createElement('div');
-    timeHead.className = 'ptx-policy-sec-head';
-    const timeTitle = doc.createElement('span');
-    timeTitle.className = 'ptx-policy-sec-title';
-    timeTitle.textContent = '投递时间';
-    const clearBtn = doc.createElement('button');
-    clearBtn.setAttribute('type', 'button');
-    clearBtn.className = 'ptx-policy-clear';
-    clearBtn.textContent = '立即投';
-    clearBtn.addEventListener('click', (event) => {
-      if (event && typeof event.preventDefault === 'function') event.preventDefault();
-      /* 清空即「立即投」：只改输入框，是否落盘仍由用户点「保存」决定。 */
-      cronInput.value = '';
-    });
-    timeHead.appendChild(timeTitle);
-    timeHead.appendChild(clearBtn);
+      const head = doc.createElement('div');
+      head.className = 'ptx-policy-sec-head';
+      const title = doc.createElement('span');
+      title.className = 'ptx-policy-sec-title';
+      title.textContent = titleText;
+      const clearBtn = doc.createElement('button');
+      clearBtn.setAttribute('type', 'button');
+      clearBtn.className = 'ptx-policy-clear ptx-policy-' + base + '-clear';
+      clearBtn.textContent = '立即投';
+      head.appendChild(title);
+      head.appendChild(clearBtn);
 
-    const chips = doc.createElement('div');
-    chips.className = 'ptx-policy-chips';
-    for (const preset of TAG_POLICY_CRON_PRESETS) {
-      const chip = doc.createElement('button');
-      chip.setAttribute('type', 'button');
-      chip.className = 'ptx-policy-chip';
-      chip.setAttribute('data-ptx-cron', preset.cron);
-      chip.textContent = preset.label;
-      chip.addEventListener('click', (event) => {
+      const input = doc.createElement('input');
+      input.setAttribute('type', 'text');
+      input.setAttribute('spellcheck', 'false');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('aria-label', titleText + '（cron 表达式）');
+      input.className = 'ptx-policy-input ptx-policy-cron ptx-policy-' + base + '-cron';
+      input.setAttribute('placeholder', placeholder);
+      input.value = cron;
+      clearBtn.addEventListener('click', (event) => {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
-        /* 预设只填值（保存前的预览），不发请求、不收起菜单。 */
-        cronInput.value = preset.cron;
+        /* 清空即「立即投」：只改本块输入框，是否落盘仍由用户点「保存」决定。 */
+        input.value = '';
       });
-      chips.appendChild(chip);
+
+      const chips = doc.createElement('div');
+      chips.className = 'ptx-policy-chips';
+      for (const preset of presets) {
+        const chip = doc.createElement('button');
+        chip.setAttribute('type', 'button');
+        chip.className = 'ptx-policy-chip';
+        chip.setAttribute('data-ptx-cron', preset.cron);
+        chip.textContent = preset.label;
+        chip.addEventListener('click', (event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          /* 预设只填本块的值（保存前的预览），不发请求、不收起菜单。 */
+          input.value = preset.cron;
+        });
+        chips.appendChild(chip);
+      }
+
+      section.appendChild(head);
+      section.appendChild(input);
+      section.appendChild(chips);
+      return { section, input };
     }
 
-    timeSec.appendChild(timeHead);
-    timeSec.appendChild(cronInput);
-    timeSec.appendChild(chips);
+    const entryTime = timeSection(
+      'entry',
+      '日词条投递时间',
+      '0 22 * * *',
+      TAG_POLICY_ENTRY_CRON_PRESETS,
+      policy.entryCron,
+    );
+    const weeklyTime = timeSection(
+      'weekly',
+      '周主题投递时间',
+      '0 9 * * 1',
+      TAG_POLICY_WEEKLY_CRON_PRESETS,
+      policy.weeklyCron,
+    );
 
     /* 数字控件：`− [ n ] +` 三段。0 展示为「不限」，聚焦 / 点击时换回可编辑的 `0`；
        `+` / `−` 在 0 与上限处钳制（值域由调用方给）。 */
@@ -7502,7 +7533,8 @@ function createTagPolicyMenu(options) {
     limitSec.appendChild(perDayField.field);
     limitSec.appendChild(perWeekField.field);
 
-    root.appendChild(timeSec);
+    root.appendChild(entryTime.section);
+    root.appendChild(weeklyTime.section);
     root.appendChild(limitSec);
 
     const errorNode = doc.createElement('div');
@@ -7559,7 +7591,8 @@ function createTagPolicyMenu(options) {
       const next = {
         source: info.source,
         target: info.target,
-        cron: String(cronInput.value == null ? '' : cronInput.value).trim(),
+        entryCron: String(entryTime.input.value == null ? '' : entryTime.input.value).trim(),
+        weeklyCron: String(weeklyTime.input.value == null ? '' : weeklyTime.input.value).trim(),
         perDay: perDayField.read(),
         perWeek: perWeekField.read(),
       };

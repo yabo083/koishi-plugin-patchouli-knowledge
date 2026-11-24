@@ -53,13 +53,26 @@ const MAX_CRON_LOOKAHEAD_DAYS = 366 * 8;
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
-const POLICY_FIELDS: Readonly<Record<string, true>> = { cron: true, perDay: true, perWeek: true };
+/* `cron` 是旧版单一定时字段：归一阶段按 `entryCron` 的别名读（见 `normalizePolicy`），
+   写盘只写 `entryCron` / `weeklyCron`。 */
+const POLICY_FIELDS: Readonly<Record<string, true>> = {
+  entryCron: true,
+  weeklyCron: true,
+  perDay: true,
+  perWeek: true,
+  cron: true,
+};
 
 /** 策略键分隔符：来源群与目标键之间（两者都不会含 NUL）。 */
 const POLICY_KEY_SEPARATOR = '\u0000';
 
 /** 无策略：立即投、不限量。读路径缺键时的唯一缺省值。 */
-export const DEFAULT_POLICY: TargetPolicy = Object.freeze({ cron: '', perDay: 0, perWeek: 0 });
+export const DEFAULT_POLICY: TargetPolicy = Object.freeze({
+  entryCron: '',
+  weeklyCron: '',
+  perDay: 0,
+  perWeek: 0,
+});
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -350,29 +363,48 @@ export function isPolicyKey(key: string): boolean {
 }
 
 /**
+ * 单个 cron 字段归一：去首尾空白，空串 = 立即投，非法表达式 → `null`（整条策略非法）。
+ *
+ * `undefined` / `null` 按缺省（空串）处理：策略字段可局部给出，缺省即「立即投」。
+ */
+function normalizeCronField(value: unknown): string | null {
+  const raw = value ?? '';
+  if (typeof raw !== 'string') return null;
+  const cron = raw.trim();
+  if (cron !== '' && parseCron(cron) === null) return null;
+  return cron;
+}
+
+/**
  * 单条策略归一；非法返回 `null`（不抛）。
  *
- * 字段收敛为 `{ cron, perDay, perWeek }`：`cron` 空串 = 立即投，额度 0 = 不限量。
+ * 字段收敛为 `{ entryCron, weeklyCron, perDay, perWeek }`：两个 cron 空串 = 该类事件立即投，
+ * 额度 0 = 不限量。旧版只有一个 `cron`（两类事件共用一个时间）——没有 `entryCron` 时
+ * 把它读成 `entryCron`、`weeklyCron` 置空，写盘只写新字段。
  * 抖动与随机间隔是投递逻辑的内部常量，不由用户配置——策略表里没有它们的字段。
  */
 export function normalizePolicy(input: unknown): TargetPolicy | null {
   if (!isPlainObject(input)) return null;
 
-  const rawCron = input.cron ?? '';
-  if (typeof rawCron !== 'string') return null;
-  const cron = rawCron.trim();
-  if (cron !== '' && parseCron(cron) === null) return null;
+  const entryCron = normalizeCronField(input.entryCron === undefined ? input.cron : input.entryCron);
+  const weeklyCron = normalizeCronField(input.weeklyCron);
+  if (entryCron === null || weeklyCron === null) return null;
 
   const perDay = boundedInt(input.perDay ?? 0, MAX_PERIOD_QUOTA);
   const perWeek = boundedInt(input.perWeek ?? 0, MAX_PERIOD_QUOTA);
   if (perDay === null || perWeek === null) return null;
 
-  return { cron, perDay, perWeek };
+  return { entryCron, weeklyCron, perDay, perWeek };
 }
 
-/** 策略是否等于缺省（立即投 / 不限量）：面板据此把这一项从表里删掉。 */
+/** 该投递类型用哪一条定时：词条用 `entryCron`，周报用 `weeklyCron`（空串 = 立即投）。 */
+export function cronForKind(policy: TargetPolicy, kind: 'entry' | 'weekly'): string {
+  return kind === 'entry' ? policy.entryCron : policy.weeklyCron;
+}
+
+/** 策略是否等于缺省（两个 cron 都立即投 / 不限量）：面板据此把这一项从表里删掉。 */
 export function isDefaultPolicy(policy: TargetPolicy): boolean {
-  return policy.cron === '' && policy.perDay === 0 && policy.perWeek === 0;
+  return policy.entryCron === '' && policy.weeklyCron === '' && policy.perDay === 0 && policy.perWeek === 0;
 }
 
 /**
@@ -428,7 +460,7 @@ export function validatePolicies(input: unknown): PolicyPatchResult {
     if (policy === null) {
       return {
         ok: false,
-        error: `policies[${key}] 字段非法（cron 需为 5 字段表达式 / perDay ≤ ${MAX_PERIOD_QUOTA} / perWeek ≤ ${MAX_PERIOD_QUOTA}）`,
+        error: `policies[${key}] 字段非法（entryCron / weeklyCron 需为 5 字段表达式 / perDay ≤ ${MAX_PERIOD_QUOTA} / perWeek ≤ ${MAX_PERIOD_QUOTA}）`,
       };
     }
     value[key] = policy;
