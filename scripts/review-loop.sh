@@ -84,13 +84,13 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   } > "$WORK/prompt-$ROUND.md"
 
   log "调用 omp 修复（prompt-$ROUND.md）"
-  omp -p "$(cat "$WORK/prompt-$ROUND.md")" --mode text > "$WORK/omp-$ROUND.log" 2>&1
+  omp -p "$(cat "$WORK/prompt-$ROUND.md")" --auto-approve --mode text > "$WORK/omp-$ROUND.log" 2>&1
   OMP_STATUS=$?
   tail -5 "$WORK/omp-$ROUND.log"
 
   if ! VERIFY; then
     log "验证未通过，让 omp 再修一次"
-    omp -p "上一轮改动未通过验证（tsc / build / test 之一失败）。请读取 tmp/review-loop/omp-$ROUND.log 的结尾与本轮 diff，修复直到 npx tsc --noEmit、pnpm build、pnpm test 全绿。不要新增无关改动。" \
+    omp -p --auto-approve "上一轮改动未通过验证（tsc / build / test 之一失败）。请读取 tmp/review-loop/omp-$ROUND.log 的结尾与本轮 diff，修复直到 npx tsc --noEmit、pnpm build、pnpm test 全绿。不要新增无关改动。" \
       > "$WORK/omp-$ROUND-retry.log" 2>&1
     if ! VERIFY; then
       log "重试后仍不通过，保留现场并退出（未提交）"
