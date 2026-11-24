@@ -8101,8 +8101,19 @@ async function subscriptionsApiFetch(path, init) {
     /* 先取文本再解析：body 中途被 reset 时抛的是连接层错误，只有真拿到响应体却解析不出
        JSON 才算「没有这套接口」——读 `res.json()` 会把两种失败混成一种。 */
     const text = typeof res.text === 'function' ? await res.text() : '';
+    const header = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
+    const type = String(header == null ? '' : header).toLowerCase();
+    const raw = text ? String(text).trim() : '';
     let body = null;
-    try { body = text ? JSON.parse(text) : null; } catch (err) { body = null; }
+    let parsed = !raw;
+    if (raw) {
+      try { body = JSON.parse(raw); parsed = true; } catch (err) { parsed = false; }
+    }
+    /* 200 + HTML（路径写错 / 反代兜底页）绝不能当成「没有策略」：那会铺一张空表，保存时把
+       服务端已有的 cron / 额度当成用户改成的空值提交。非 JSON 一律当错误，面板据此禁保存。 */
+    if (!parsed || (type && type.indexOf('json') < 0)) {
+      throw new Error('策略接口返回非 JSON（HTTP ' + res.status + '）');
+    }
     if (!res.ok || (body && body.ok === false)) {
       throw new Error((body && body.error) || 'HTTP ' + res.status);
     }
@@ -8115,31 +8126,67 @@ async function subscriptionsApiFetch(path, init) {
 /* ---------------- 材质：与 `.k-schema-table` 同排，颜色一律取宿主变量 ---------------- */
 
 const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5rem 0 .25rem; }
-.ptx-subrole .ptx-subrole-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+/* 固定表格布局 + 百分比列宽：目标名再长也只在自己的格里折行，不会把整表挤变形。 */
+.ptx-subrole .ptx-subrole-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.ptx-subrole .ptx-subrole-table th:nth-child(1) { width: 24%; }
+.ptx-subrole .ptx-subrole-table th:nth-child(2) { width: 46%; }
+.ptx-subrole .ptx-subrole-table th:nth-child(3),
+.ptx-subrole .ptx-subrole-table th:nth-child(4) { width: 10%; }
+.ptx-subrole .ptx-subrole-table th:nth-child(5) { width: 10%; }
 .ptx-subrole .ptx-subrole-table th {
-  padding: 4px 6px; text-align: left; font-size: 12px; font-weight: 500; white-space: nowrap; opacity: .68;
-  border-bottom: 1px solid var(--el-border-color-light, rgba(128, 128, 128, .24));
+  padding: 6px 8px; text-align: left; font-size: 12px; font-weight: 500; white-space: nowrap;
+  color: var(--k-color-font-secondary, #9b9691);
+  border-bottom: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
 }
-.ptx-subrole .ptx-subrole-table td { padding: 4px 6px; vertical-align: top; }
-.ptx-subrole .ptx-subrole-table tbody tr + tr > td { border-top: 1px solid var(--el-border-color-lighter, rgba(128, 128, 128, .16)); }
+.ptx-subrole .ptx-subrole-table td { padding: 4px 6px; vertical-align: middle; }
+.ptx-subrole .ptx-subrole-table tbody tr + tr > td {
+  border-top: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
+}
 .ptx-subrole .ptx-subrole-empty { padding: 8px 6px; opacity: .65; }
-.ptx-subrole .ptx-subrole-foot { display: flex; gap: 6px; margin-top: 6px; }
+.ptx-subrole .ptx-subrole-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* 输入框 / 下拉 / stepper 同一套材质：28px 高、6px 圆角、同一条边框与 focus 环。 */
 .ptx-subrole .ptx-subrole-input {
   width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; font: inherit; font-size: 12px;
   color: var(--k-color-font, #e6e2dc);
-  background: var(--bg1, transparent);
+  background: var(--k-color-bg2, #2f3033);
   border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
-  border-radius: var(--el-border-radius-base, 4px); outline: none;
+  border-radius: 6px; outline: none;
 }
-.ptx-subrole .ptx-subrole-input:focus { border-color: var(--k-color-primary, #7b6fd8); }
-.ptx-subrole .ptx-subrole-input:disabled { opacity: .6; cursor: not-allowed; }
-.ptx-subrole .ptx-subrole-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ptx-subrole .ptx-subrole-input::placeholder { color: var(--k-color-font, #e6e2dc); opacity: .45; }
+.ptx-subrole .ptx-subrole-input:focus {
+  border-color: var(--k-color-primary, #7b6fd8);
+  box-shadow: 0 0 0 2px rgba(123, 111, 216, .24);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--k-color-primary, #7b6fd8) 24%, transparent);
+}
+.ptx-subrole .ptx-subrole-input:disabled { opacity: .5; cursor: default; }
+/* 原生 select：color-scheme: dark 让浏览器自带的 option 列表跟着深色，
+   系统箭头换成右侧自绘 caret（内联 SVG data URI，零外部资源）。 */
+.ptx-subrole select.ptx-subrole-input {
+  padding: 0 26px 0 8px; color-scheme: dark; cursor: pointer;
+  appearance: none; -webkit-appearance: none;
+  background: var(--k-color-bg2, #2f3033)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239b9691' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E")
+    no-repeat right 8px center;
+  background-size: 12px 12px;
+}
+/* option 只能尽力而为：支持的系统跟随这两条，不支持的仍是宿主默认列表。 */
+.ptx-subrole select.ptx-subrole-input option {
+  background: var(--k-color-bg2, #2f3033); color: var(--k-color-font, #e6e2dc);
+}
+.ptx-subrole .ptx-subrole-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
+/* chip：22px 高、6px 圆角，和同行 28px 的输入框在基线上对齐。 */
 .ptx-subrole .ptx-subrole-chip {
-  display: inline-flex; align-items: center; gap: 4px; height: 24px; box-sizing: border-box;
-  padding: 0 2px 0 8px; font-size: 12px; line-height: 22px; color: var(--k-color-font, #e6e2dc); cursor: pointer; user-select: none;
+  display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
+  height: 22px; max-width: 100%; padding: 0 6px;
+  font-size: 12px; line-height: 20px; vertical-align: middle;
+  color: var(--k-color-font, #e6e2dc); cursor: pointer; user-select: none;
   background: var(--bg1, transparent);
   border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
-  border-radius: var(--el-border-radius-base, 4px);
+  border-radius: 6px;
+}
+/* 目标名再长也不撑宽整表：单行截断，省略号。 */
+.ptx-subrole .ptx-subrole-chip-name {
+  min-width: 0; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 /* 主色跟宿主走；color-mix 不支持的老宿主吃到前一行同色系的 rgba 兜底。 */
 .ptx-subrole .ptx-subrole-chip:hover,
@@ -8148,19 +8195,24 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
   background: rgba(123, 111, 216, .18);
   background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
 }
-.ptx-subrole .ptx-subrole-chip-policy { font-size: 11px; opacity: .72; font-variant-numeric: tabular-nums; }
+.ptx-subrole .ptx-subrole-chip-policy {
+  flex: none; font-size: 11px; opacity: .72; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .ptx-subrole .ptx-subrole-chip-x {
-  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
-  color: inherit; background: transparent; border: 0; border-radius: 2px; opacity: .55; cursor: pointer;
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; padding: 0;
+  color: inherit; background: transparent; border: 0; border-radius: 4px; opacity: .55; cursor: pointer;
 }
 .ptx-subrole .ptx-subrole-chip-x:hover { opacity: 1; background: rgba(127, 127, 127, .18); }
+/* 按钮与输入框同高同圆角：28px / 6px；次要按钮描边，主按钮实心。 */
 .ptx-subrole .ptx-subrole-add-target,
 .ptx-subrole .ptx-subrole-btn,
 .ptx-subrole .ptx-subrole-preset {
-  height: 24px; padding: 0 8px; font: inherit; font-size: 12px; color: var(--k-color-font, #e6e2dc); cursor: pointer;
+  box-sizing: border-box; height: 28px; padding: 0 10px;
+  font: inherit; font-size: 12px; color: var(--k-color-font, #e6e2dc); cursor: pointer;
   background: transparent;
   border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
-  border-radius: var(--el-border-radius-base, 4px);
+  border-radius: 6px;
 }
 .ptx-subrole .ptx-subrole-add-target { border-style: dashed; opacity: .8; }
 .ptx-subrole .ptx-subrole-add-target:hover,
@@ -8169,52 +8221,75 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
   border-color: var(--k-color-primary, #7b6fd8); color: var(--k-color-primary, #7b6fd8); opacity: 1;
   background: rgba(123, 111, 216, .18);
   background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
+  filter: brightness(1.1);
 }
 .ptx-subrole .ptx-subrole-btn.is-primary {
   background: var(--k-color-primary, #7b6fd8); border-color: var(--k-color-primary, #7b6fd8); color: #fff;
 }
 .ptx-subrole .ptx-subrole-btn.is-primary:hover {
   background: var(--k-color-primary, #7b6fd8); border-color: var(--k-color-primary, #7b6fd8); color: #fff;
-  filter: brightness(1.12);
+  filter: brightness(1.1);
 }
-.ptx-subrole .ptx-subrole-preset { height: 22px; font-size: 11px; opacity: .85; }
 .ptx-subrole .ptx-subrole-btn:disabled,
 .ptx-subrole .ptx-subrole-preset:disabled,
 .ptx-subrole .ptx-subrole-add-target:disabled,
-.ptx-subrole .ptx-subrole-chip-x:disabled { opacity: .5; cursor: not-allowed; }
-.ptx-subrole .ptx-subrole-new-target { display: inline-flex; gap: 4px; align-items: center; }
-.ptx-subrole .ptx-subrole-new-input { width: 10rem; }
-.ptx-subrole .ptx-subrole-ops { display: flex; gap: 2px; justify-content: flex-end; }
-.ptx-subrole .ptx-subrole-ops .ptx-subrole-btn { width: 24px; padding: 0; justify-content: center; }
+.ptx-subrole .ptx-subrole-chip-x:disabled { opacity: .5; cursor: default; filter: none; }
+.ptx-subrole .ptx-subrole-new-target {
+  display: inline-flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; max-width: 100%;
+}
+.ptx-subrole .ptx-subrole-new-input { flex: 1 1 9rem; width: auto; min-width: 0; max-width: 14rem; }
+.ptx-subrole .ptx-subrole-ops { display: flex; gap: 4px; justify-content: flex-end; }
+.ptx-subrole .ptx-subrole-ops .ptx-subrole-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; padding: 0;
+}
 .ptx-subrole .ptx-subrole-flag { display: inline-flex; align-items: center; }
-.ptx-subrole .ptx-subrole-check { width: 14px; height: 14px; margin: 0; accent-color: var(--k-color-primary, #7b6fd8); cursor: pointer; }
+/* color-scheme 也管原生复选框：深色底上未勾选的框不会亮成一块白。 */
+.ptx-subrole .ptx-subrole-check {
+  flex: none; width: 15px; height: 15px; margin: 0; vertical-align: middle;
+  color-scheme: dark; accent-color: var(--k-color-primary, #7b6fd8); cursor: pointer;
+}
 .ptx-subrole .ptx-subrole-status { margin-top: 6px; font-size: 12px; opacity: .72; }
 .ptx-subrole .ptx-subrole-status.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
 .ptx-subrole .ptx-subrole-panel {
-  margin: 2px 0 8px; padding: 10px 12px 8px;
+  margin: 2px 0 8px; padding: 12px;
   background: var(--bg1, transparent);
   border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
   border-radius: 8px;
 }
-.ptx-subrole .ptx-subrole-panel-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
-.ptx-subrole .ptx-subrole-panel-title { font-size: 12px; font-weight: 600; }
-.ptx-subrole .ptx-subrole-panel-who,
-.ptx-subrole .ptx-subrole-panel-now { font-size: 12px; opacity: .72; font-variant-numeric: tabular-nums; }
-.ptx-subrole .ptx-subrole-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; }
-.ptx-subrole .ptx-subrole-sec + .ptx-subrole-sec { border-top: 1px dashed var(--el-border-color-lighter, rgba(128, 128, 128, .16)); }
-.ptx-subrole .ptx-subrole-sec-title { min-width: 7rem; font-size: 12px; opacity: .8; }
+.ptx-subrole .ptx-subrole-panel-head {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0; margin: 0 0 10px;
+}
+.ptx-subrole .ptx-subrole-panel-title { flex: none; font-size: 12px; font-weight: 600; }
+/* 监听群 → 投递群：长了就截断，别把「当前 …」和面板一起顶出去。 */
+.ptx-subrole .ptx-subrole-panel-who {
+  min-width: 0; max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; opacity: .72;
+}
+.ptx-subrole .ptx-subrole-panel-now {
+  flex: none; font-size: 12px; opacity: .72; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ptx-subrole .ptx-subrole-sec { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0; }
+.ptx-subrole .ptx-subrole-sec + .ptx-subrole-sec {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
+}
+.ptx-subrole .ptx-subrole-sec-title { flex: none; min-width: 7rem; font-size: 12px; opacity: .8; }
 .ptx-subrole .ptx-subrole-cron-input { width: 11rem; }
 .ptx-subrole .ptx-subrole-quota { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 /* − [ n ] +：外壳一条边框，中间只留一条竖分割线；focus 时整壳变主色。 */
 .ptx-subrole .ptx-subrole-stepper {
-  display: inline-flex; align-items: center; height: 26px; box-sizing: border-box; overflow: hidden;
-  background: var(--bg1, transparent);
+  display: inline-flex; align-items: center; height: 28px; box-sizing: border-box; overflow: hidden;
+  background: var(--k-color-bg2, #2f3033);
   border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
-  border-radius: var(--el-border-radius-base, 4px);
+  border-radius: 6px;
 }
-.ptx-subrole .ptx-subrole-stepper:focus-within { border-color: var(--k-color-primary, #7b6fd8); }
+.ptx-subrole .ptx-subrole-stepper:focus-within {
+  border-color: var(--k-color-primary, #7b6fd8);
+  box-shadow: 0 0 0 2px rgba(123, 111, 216, .24);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--k-color-primary, #7b6fd8) 24%, transparent);
+}
 .ptx-subrole .ptx-subrole-step {
-  flex: 0 0 22px; width: 22px; height: 100%; padding: 0;
+  flex: 0 0 24px; width: 24px; height: 100%; padding: 0;
   font: inherit; font-size: 13px; line-height: 1; color: var(--k-color-font, #e6e2dc);
   background: transparent; border: 0; cursor: pointer;
 }
@@ -8223,7 +8298,7 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
   background: rgba(123, 111, 216, .18);
   background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
 }
-.ptx-subrole .ptx-subrole-step:disabled { opacity: .45; cursor: not-allowed; }
+.ptx-subrole .ptx-subrole-step:disabled { opacity: .5; cursor: default; }
 .ptx-subrole .ptx-subrole-count {
   flex: 1 1 auto; width: 3.25rem; min-width: 0; height: 100%; padding: 0;
   font: inherit; font-size: 12px; color: var(--k-color-font, #e6e2dc); text-align: center;
@@ -8235,21 +8310,23 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
 }
 .ptx-subrole .ptx-subrole-count::-webkit-outer-spin-button,
 .ptx-subrole .ptx-subrole-count::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.ptx-subrole .ptx-subrole-count:disabled { opacity: .6; cursor: not-allowed; }
-.ptx-subrole .ptx-subrole-panel-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.ptx-subrole .ptx-subrole-panel-msg { flex: 1; font-size: 11px; opacity: .6; }
+.ptx-subrole .ptx-subrole-count:disabled { opacity: .5; cursor: default; }
+.ptx-subrole .ptx-subrole-panel-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.ptx-subrole .ptx-subrole-panel-msg { flex: 1; min-width: 0; font-size: 11px; opacity: .6; }
 .ptx-subrole .ptx-subrole-panel-msg.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
-/* 可滚动的容器（面板 / 表格外壳）跟宿主走同一条细滚动条。 */
+/* 可滚动的容器（面板 / 表格外壳）跟宿主走同一条 6px 细滚动条。 */
 .ptx-subrole,
 .ptx-subrole .ptx-subrole-body,
 .ptx-subrole .ptx-subrole-panel {
   scrollbar-width: thin;
-  scrollbar-color: var(--k-color-border, rgba(255, 255, 255, .18)) transparent;
+  scrollbar-color: color-mix(in srgb, var(--k-color-border, rgba(255, 255, 255, .18)) 70%, transparent) transparent;
 }
-.ptx-subrole ::-webkit-scrollbar { width: 8px; height: 8px; }
+.ptx-subrole ::-webkit-scrollbar { width: 6px; height: 6px; }
 .ptx-subrole ::-webkit-scrollbar-thumb {
-  background: var(--k-color-border, rgba(255, 255, 255, .18)); border-radius: 4px;
+  background: color-mix(in srgb, var(--k-color-border, rgba(255, 255, 255, .18)) 70%, transparent);
+  border-radius: 3px;
 }
+.ptx-subrole ::-webkit-scrollbar-thumb:hover { background: var(--k-color-primary, #7b6fd8); }
 .ptx-subrole ::-webkit-scrollbar-track { background: transparent; }
 `;
 
@@ -8333,11 +8410,22 @@ function createSubscriptionsRole(vue, deps) {
       draftStale: false,
       draftError: '',
       saving: false,
+      /* 迟到回执落空（面板已被换掉）时的失败原因：留在组件底部，不写进别人的草稿。 */
+      saveError: '',
       /* 「＋ 添加目标」的临时输入：`{ row, value }`。 */
       newTarget: null,
     });
+    /* 面板实例号：每次打开 +1，保存回执只认自己那一次（见 `savePanel`）。 */
+    let panelSeq = 0;
 
     const disabled = () => view.disabled === true;
+    const saving = () => state.saving === true;
+    /* 行内控件（群号 / 复选框 / 上移下移 / 删行 / 加行 / 加目标 / 删目标）：保存期间整行上锁，
+       否则写请求在途时改行，回执回到的已经是另一份表。 */
+    const rowLocked = () => disabled() || saving();
+    /* 策略面板控件：没读到现有策略（读取中 / 读取失败）时一律禁用——空草稿保存会把服务端
+       已有的 cron / 额度清成「立即投 / 不限」。 */
+    const panelLocked = () => rowLocked() || state.policiesLoaded !== true;
     const rows = () => (Array.isArray(view.modelValue) ? view.modelValue : []);
     const readValue = (event) => (event && event.target && event.target.value != null ? String(event.target.value) : '');
 
@@ -8381,12 +8469,12 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function setSource(index, event) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       patchRow(index, { source: readValue(event).trim() });
     }
 
     function toggleField(index, field) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const list = rows();
       const row = list[index] && typeof list[index] === 'object' ? list[index] : {};
       const next = field === 'weekly' ? row.weekly !== true : row.entry === false;
@@ -8394,26 +8482,26 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function addRow() {
-      if (disabled()) return;
+      if (rowLocked()) return;
       emitRows(rows().concat([{ source: '', targets: [], entry: true, weekly: false }]));
     }
 
     function removeRow(index) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const list = rows();
       if (index < 0 || index >= list.length) return;
-      closePanel();
+      closePanel(false);
       const next = list.slice();
       next.splice(index, 1);
       emitRows(next);
     }
 
     function moveRow(index, delta) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const list = rows();
       const to = index + delta;
       if (index < 0 || index >= list.length || to < 0 || to >= list.length) return;
-      closePanel();
+      closePanel(false);
       const next = list.slice();
       const moved = next[index];
       next[index] = next[to];
@@ -8424,7 +8512,7 @@ function createSubscriptionsRole(vue, deps) {
     /* ---------------- 投递目标（chip） ---------------- */
 
     function startNewTarget(index) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       state.newTarget = { row: index, value: '' };
     }
 
@@ -8433,12 +8521,12 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function setNewTarget(event) {
-      if (disabled() || !state.newTarget) return;
+      if (rowLocked() || !state.newTarget) return;
       state.newTarget.value = readValue(event);
     }
 
     function commitNewTarget(index) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const draft = state.newTarget;
       state.newTarget = null;
       if (!draft || draft.row !== index) return;
@@ -8446,7 +8534,7 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function addTarget(index, value) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const name = String(value == null ? '' : value).trim();
       if (!name) return;
       const list = rows();
@@ -8457,12 +8545,12 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function removeTarget(index, target) {
-      if (disabled()) return;
+      if (rowLocked()) return;
       const list = rows();
       if (index < 0 || index >= list.length) return;
       const name = String(target == null ? '' : target).trim();
       const targets = subscriptionsRowTargets(list[index]).filter((entry) => entry !== name);
-      if (state.open && state.open.row === index && state.open.target === name) closePanel();
+      if (state.open && state.open.row === index && state.open.target === name) closePanel(false);
       patchRow(index, { targets }, ['target']);
     }
 
@@ -8519,39 +8607,107 @@ function createSubscriptionsRole(vue, deps) {
       };
     }
 
-    function openPanel(index, target) {
-      /* 保存中不换面板：回执可能迟到，换掉就等于让它在别人身上收尾。 */
-      if (disabled() || state.saving) return;
+    /* 打开面板的触发节点（chip）：关闭时把焦点还回去，键盘用户不会丢位置。 */
+    function focusOrigin(event) {
+      if (!event || typeof event !== 'object') return null;
+      const node = event.currentTarget || event.target;
+      return node && typeof node.focus === 'function' ? node : null;
+    }
+
+    function openPanel(index, target, event) {
+      if (disabled()) return;
       const name = String(target == null ? '' : target).trim();
       if (!name) return;
       const list = rows();
       if (index < 0 || index >= list.length) return;
       /* 点同一个 chip = 收起（面板就在本行下方，再点一次是「关掉」而不是「重填」）。 */
       if (state.open && state.open.row === index && state.open.target === name) {
-        closePanel();
+        closePanel(true);
         return;
       }
       const policy = currentPolicy(list[index] && list[index].source, name);
-      state.open = { row: index, target: name };
+      panelSeq += 1;
+      /* `token` 记下这一次打开：保存回执回来时只认这个号，换了 chip 就不许它关面板。
+         保存中允许换面板（chip 不是行操作）：写锁仍在，新面板照样是禁用态。 */
+      state.open = { row: index, target: name, token: panelSeq, trigger: focusOrigin(event) };
       state.draft = draftFromPolicy(policy);
       /* 策略还没读回来：草稿是默认值，读回后（用户没动过就）自动换成真值。 */
       state.draftStale = !state.policiesLoaded;
       state.draftError = '';
-      state.saving = false;
       state.newTarget = null;
-      if (!state.policiesLoaded) loadPolicies();
+      /* 读失败过就先不自动重发：面板底部留着失败原因 + 「重试」，重试由用户点头。 */
+      if (!state.policiesLoaded && !state.policiesError) loadPolicies();
     }
 
-    function closePanel() {
+    /* `focusBack === false` 用于「面板跟着行一起没了」的关闭（删行 / 移行 / 删目标）：
+       这时回焦的节点已经不在文档里，focus 只是白跑一趟。`saving` 不在这里解锁：写请求
+       还在途，提前解锁就等于允许第二次写、让迟到回执收错面板。 */
+    function closePanel(focusBack) {
+      const open = state.open;
       state.open = null;
       state.draft = null;
       state.draftStale = false;
       state.draftError = '';
-      state.saving = false;
+      if (focusBack !== false && open && open.trigger && typeof open.trigger.focus === 'function') {
+        try { open.trigger.focus(); } catch (err) { /* 触发节点已被宿主移除：没有可回焦的目标 */ }
+      }
+    }
+
+    /* 面板内的可聚焦控件（Tab 循环用）。`[tabindex="-1"]` 是程序化焦点位，不参与循环。 */
+    const SUBSCRIPTIONS_PANEL_FOCUSABLE =
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+    function panelFocusables(host) {
+      if (!host || typeof host.querySelectorAll !== 'function') return [];
+      const found = host.querySelectorAll(SUBSCRIPTIONS_PANEL_FOCUSABLE);
+      const out = [];
+      for (let index = 0; index < found.length; index += 1) {
+        const node = found[index];
+        if (node && node.disabled !== true) out.push(node);
+      }
+      return out;
+    }
+
+    /* Esc 关面板；Tab 在面板内首尾回绕（模态面板：焦点不许从末端溜到页面别处）。 */
+    function onPanelKeydown(event) {
+      if (!event) return;
+      const key = event.key;
+      if (key === 'Escape' || key === 'Esc') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        closePanel(true);
+        return;
+      }
+      if (key !== 'Tab') return;
+      const host = event.currentTarget;
+      const list = panelFocusables(host);
+      if (!list.length) return;
+      const first = list[0];
+      const last = list[list.length - 1];
+      const active = event.target && typeof event.target.focus === 'function' ? event.target : null;
+      const inside = active
+        ? (host && typeof host.contains === 'function' ? host.contains(active) : list.indexOf(active) >= 0)
+        : false;
+      if (!inside) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (first && typeof first.focus === 'function') first.focus();
+        return;
+      }
+      if (event.shiftKey === true) {
+        if (active === first) {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          if (typeof last.focus === 'function') last.focus();
+        }
+        return;
+      }
+      if (active === last) {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof first.focus === 'function') first.focus();
+      }
     }
 
     function setDraft(field, value) {
-      if (disabled() || !state.draft) return;
+      if (panelLocked() || !state.draft) return;
       if (SUBSCRIPTIONS_POLICY_FIELDS.indexOf(field) < 0) return;
       state.draft[field] = String(value == null ? '' : value);
       state.draftStale = false;
@@ -8560,20 +8716,20 @@ function createSubscriptionsRole(vue, deps) {
     /* 计数的 `−` / `+`：从输入框里当前的值走一步，0 与上限处钳制
        （值域与保存时 `subscriptionsQuota` 同一条，不会走出服务端会拒的值）。 */
     function stepCount(field, max, delta) {
-      if (disabled() || !state.draft) return;
+      if (panelLocked() || !state.draft) return;
       const current = subscriptionsQuota(state.draft[field], max);
       setDraft(field, String(subscriptionsQuota(current + delta, max)));
     }
 
     function savePanel() {
-      if (disabled() || state.saving) return;
+      if (disabled() || saving()) return;
       const open = state.open;
       const draft = state.draft;
       if (!open || !draft) return;
       const list = rows();
       const row = list[open.row];
       if (!row) {
-        closePanel();
+        closePanel(false);
         return;
       }
       /* 策略挂在「监听群 + 投递群」上：行里还没填群号时服务端必然 400，先在面板里说清楚。 */
@@ -8583,10 +8739,12 @@ function createSubscriptionsRole(vue, deps) {
         return;
       }
       /* 策略还没读回来就保存 = 把未知的现有值当成默认值发出去（可能清掉别人的 cron）：
-         先补读一次，读到之前拦在这里。 */
+         读到之前一律拦在这里；读失败时不自动重发，交给面板底部的「重试」。 */
       if (!state.policiesLoaded) {
-        state.draftError = '策略还没读回来，正在重试…';
-        loadPolicies();
+        state.draftError = state.policiesError
+          ? '策略还没读到：' + state.policiesError
+          : '策略还没读回来，正在重试…';
+        if (!state.policiesError) loadPolicies();
         return;
       }
       const entryCron = String(draft.entryCron == null ? '' : draft.entryCron).trim();
@@ -8609,7 +8767,7 @@ function createSubscriptionsRole(vue, deps) {
       }
       /* 没有任何改动就不发请求：一次点击最多一次 POST，空 POST 只是白跑一趟。 */
       if (!Object.keys(patch).length) {
-        closePanel();
+        closePanel(true);
         return;
       }
       if (!writePolicy) {
@@ -8618,6 +8776,8 @@ function createSubscriptionsRole(vue, deps) {
       }
       state.saving = true;
       state.draftError = '';
+      state.saveError = '';
+      const token = open.token;
       const payload = Object.assign({ source, target: open.target }, patch);
       Promise.resolve()
         .then(() => writePolicy(payload))
@@ -8627,11 +8787,18 @@ function createSubscriptionsRole(vue, deps) {
           if (result && (Array.isArray(result.policies) || Array.isArray(result))) {
             state.policies = subscriptionsNormalizePolicies(result);
           }
-          closePanel();
+          /* 只收自己那一次打开的面板：请求在途时换了 chip，新面板不许被旧回执关掉。 */
+          if (state.open && state.open.token === token) closePanel(true);
         }, (err) => {
           state.saving = false;
-          /* 草稿留着：用户改完就能再点保存，不必重新填一遍。 */
-          state.draftError = err && err.message ? String(err.message) : '保存失败';
+          const message = err && err.message ? String(err.message) : '保存失败';
+          if (state.open && state.open.token === token) {
+            /* 草稿留着：用户改完就能再点保存，不必重新填一遍。 */
+            state.draftError = message;
+          } else {
+            /* 面板已经换人 / 收起：失败原因放到组件底部，不写进别人的草稿。 */
+            state.saveError = message;
+          }
         });
     }
 
@@ -8650,12 +8817,14 @@ function createSubscriptionsRole(vue, deps) {
         role: 'button',
         tabindex: disabled() ? -1 : 0,
         'aria-pressed': open ? 'true' : 'false',
+        'aria-expanded': open ? 'true' : 'false',
         title: summary ? '投递策略：' + summary + '（点击编辑）' : '点击设置投递策略',
-        onClick: () => openPanel(index, target),
+        onClick: (event) => openPanel(index, target, event),
         onKeydown: (event) => {
-          if (!event || (event.key !== 'Enter' && event.key !== ' ')) return;
+          if (!event) return;
+          if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
           if (typeof event.preventDefault === 'function') event.preventDefault();
-          openPanel(index, target);
+          openPanel(index, target, event);
         },
       }, [
         h('span', { class: 'ptx-subrole-chip-name' }, target),
@@ -8666,9 +8835,18 @@ function createSubscriptionsRole(vue, deps) {
           'data-ptx-act': 'remove-target',
           'data-ptx-target': target,
           title: '删除目标',
-          disabled: disabled(),
+          disabled: rowLocked(),
           onClick: (event) => {
             if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+            removeTarget(index, target);
+          },
+          /* 键盘：删除键自己吃掉 Enter / Space。浏览器在 keydown 之后还会补一个 click，
+             `preventDefault()` 把它挡掉，`stopPropagation()` 防止冒到 chip 上把面板打开。 */
+          onKeydown: (event) => {
+            if (!event) return;
+            if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (typeof event.stopPropagation === 'function') event.stopPropagation();
             removeTarget(index, target);
           },
         }, [subscriptionsIcon(h, SUBSCRIPTIONS_ICON_REMOVE, 10)]),
@@ -8678,11 +8856,12 @@ function createSubscriptionsRole(vue, deps) {
     function renderNewTarget(index) {
       const draft = state.newTarget || { row: index, value: '' };
       const candidates = targetCandidates();
+      const locked = rowLocked();
       const picker = candidates.length
         ? h('select', {
           class: 'ptx-subrole-input ptx-subrole-new-input',
           value: draft.value,
-          disabled: disabled(),
+          disabled: locked,
           'data-ptx-act': 'new-target',
           onChange: (event) => setNewTarget(event),
         }, [h('option', { value: '' }, '选择投递目标')].concat(candidates.map((name) => h('option', { value: name }, name))))
@@ -8690,7 +8869,7 @@ function createSubscriptionsRole(vue, deps) {
           class: 'ptx-subrole-input ptx-subrole-new-input',
           value: draft.value,
           placeholder: '相册名 / @chat',
-          disabled: disabled(),
+          disabled: locked,
           'data-ptx-act': 'new-target',
           onInput: (event) => setNewTarget(event),
           onKeydown: (event) => {
@@ -8709,14 +8888,14 @@ function createSubscriptionsRole(vue, deps) {
           type: 'button',
           class: 'ptx-subrole-btn',
           'data-ptx-act': 'new-target-ok',
-          disabled: disabled(),
+          disabled: locked,
           onClick: () => commitNewTarget(index),
         }, '确定'),
         h('button', {
           type: 'button',
           class: 'ptx-subrole-btn',
           'data-ptx-act': 'new-target-cancel',
-          disabled: disabled(),
+          disabled: locked,
           onClick: () => cancelNewTarget(),
         }, '取消'),
       ]);
@@ -8732,14 +8911,15 @@ function createSubscriptionsRole(vue, deps) {
         onClick: () => onPick(),
       }, [subscriptionsIcon(h, paths, 12)]);
       return h('div', { class: 'ptx-subrole-ops' }, [
-        op('up', '上移', SUBSCRIPTIONS_ICON_UP, () => moveRow(index, -1), disabled() || index === 0),
-        op('down', '下移', SUBSCRIPTIONS_ICON_DOWN, () => moveRow(index, 1), disabled() || index >= total - 1),
-        op('remove', '删除这一行', SUBSCRIPTIONS_ICON_REMOVE, () => removeRow(index), disabled()),
+        op('up', '上移', SUBSCRIPTIONS_ICON_UP, () => moveRow(index, -1), rowLocked() || index === 0),
+        op('down', '下移', SUBSCRIPTIONS_ICON_DOWN, () => moveRow(index, 1), rowLocked() || index >= total - 1),
+        op('remove', '删除这一行', SUBSCRIPTIONS_ICON_REMOVE, () => removeRow(index), rowLocked()),
       ]);
     }
 
     function renderRow(row, index, total) {
       const targets = subscriptionsRowTargets(row);
+      const locked = rowLocked();
       const chips = targets.map((target) => renderChip(row, index, target));
       if (state.newTarget && state.newTarget.row === index) chips.push(renderNewTarget(index));
       else {
@@ -8747,7 +8927,7 @@ function createSubscriptionsRole(vue, deps) {
           type: 'button',
           class: 'ptx-subrole-add-target',
           'data-ptx-act': 'add-target',
-          disabled: disabled(),
+          disabled: locked,
           onClick: () => startNewTarget(index),
         }, '＋ 添加目标'));
       }
@@ -8756,7 +8936,7 @@ function createSubscriptionsRole(vue, deps) {
           renderInput({
             value: row && row.source != null ? String(row.source) : '',
             placeholder: '群号',
-            disabled: disabled(),
+            disabled: locked,
             'data-ptx-act': 'source',
             onInput: (event) => setSource(index, event),
           }),
@@ -8771,7 +8951,7 @@ function createSubscriptionsRole(vue, deps) {
               class: 'ptx-subrole-check',
               'data-ptx-act': 'entry',
               checked: !(row && row.entry === false),
-              disabled: disabled(),
+              disabled: locked,
               onChange: () => toggleField(index, 'entry'),
             }),
           ]),
@@ -8783,7 +8963,7 @@ function createSubscriptionsRole(vue, deps) {
               class: 'ptx-subrole-check',
               'data-ptx-act': 'weekly',
               checked: !!(row && row.weekly === true),
-              disabled: disabled(),
+              disabled: locked,
               onChange: () => toggleField(index, 'weekly'),
             }),
           ]),
@@ -8874,13 +9054,54 @@ function createSubscriptionsRole(vue, deps) {
       const row = list[index];
       const source = subscriptionsPolicySource(row && row.source);
       const current = subscriptionsPolicySummary(currentPolicy(row && row.source, open.target));
-      const locked = disabled() || state.saving === true;
-      const message = state.draftError
-        ? h('span', { class: 'ptx-subrole-panel-msg is-error', 'data-ptx-panel-error': '1' }, state.draftError)
-        : h('span', { class: 'ptx-subrole-panel-msg' }, '留空 = 立即投 · 0 = 不限');
+      const locked = panelLocked();
+      /* 策略没读回来之前面板整块禁用：草稿只是默认值，任何保存都等于把服务端已有策略清成空。 */
+      const pending = state.policiesLoaded !== true;
+      let message;
+      if (pending) {
+        message = state.policiesLoading
+          ? h('span', { class: 'ptx-subrole-panel-msg', 'data-ptx-panel-pending': '1' }, '正在读取投递策略…')
+          : h('span', { class: 'ptx-subrole-panel-msg is-error', 'data-ptx-panel-error': '1' },
+            '策略读取失败：' + (state.policiesError || '未知原因'));
+      } else if (state.draftError) {
+        message = h('span', { class: 'ptx-subrole-panel-msg is-error', 'data-ptx-panel-error': '1' }, state.draftError);
+      } else {
+        message = h('span', { class: 'ptx-subrole-panel-msg' }, '留空 = 立即投 · 0 = 不限');
+      }
+      const foot = [message];
+      /* 读失败：给一个真正重发的「重试」（`loadPolicies` 每次都是新请求，不复用失败的那条链）。 */
+      if (pending && !state.policiesLoading) {
+        foot.push(h('button', {
+          type: 'button',
+          class: 'ptx-subrole-btn',
+          'data-ptx-act': 'retry',
+          disabled: disabled(),
+          onClick: () => loadPolicies(),
+        }, '重试'));
+      }
+      foot.push(h('button', {
+        type: 'button',
+        class: 'ptx-subrole-btn',
+        'data-ptx-act': 'cancel',
+        disabled: saving(),
+        onClick: () => closePanel(true),
+      }, '取消'));
+      foot.push(h('button', {
+        type: 'button',
+        class: 'ptx-subrole-btn is-primary',
+        'data-ptx-act': 'save',
+        disabled: locked,
+        onClick: () => savePanel(),
+      }, saving() ? '保存中…' : '保存'));
       return h('tr', { class: 'ptx-subrole-panel-row', 'data-ptx-panel-for': String(index) }, [
         h('td', { colspan: 5 }, [
-          h('div', { class: 'ptx-subrole-panel', 'data-ptx-panel': '1' }, [
+          h('div', {
+            class: 'ptx-subrole-panel',
+            'data-ptx-panel': '1',
+            role: 'dialog',
+            'aria-label': '投递策略',
+            onKeydown: (event) => onPanelKeydown(event),
+          }, [
             h('div', { class: 'ptx-subrole-panel-head' }, [
               h('span', { class: 'ptx-subrole-panel-title' }, '投递策略'),
               h('span', { class: 'ptx-subrole-panel-who' }, (source || '未填监听群') + ' → ' + open.target),
@@ -8889,29 +9110,17 @@ function createSubscriptionsRole(vue, deps) {
             renderCronSection('日词条投递时间', 'entryCron', SUBSCRIPTIONS_ENTRY_CRON_PRESETS, locked),
             renderCronSection('周主题投递时间', 'weeklyCron', SUBSCRIPTIONS_WEEKLY_CRON_PRESETS, locked),
             renderQuotaSection(locked),
-            h('div', { class: 'ptx-subrole-panel-foot' }, [
-              message,
-              h('button', {
-                type: 'button',
-                class: 'ptx-subrole-btn',
-                'data-ptx-act': 'cancel',
-                disabled: state.saving === true,
-                onClick: () => closePanel(),
-              }, '取消'),
-              h('button', {
-                type: 'button',
-                class: 'ptx-subrole-btn is-primary',
-                'data-ptx-act': 'save',
-                disabled: locked,
-                onClick: () => savePanel(),
-              }, state.saving === true ? '保存中…' : '保存'),
-            ]),
+            h('div', { class: 'ptx-subrole-panel-foot' }, foot),
           ]),
         ]),
       ]);
     }
 
     function renderStatus() {
+      if (state.saveError) {
+        return h('div', { class: 'ptx-subrole-status is-error', 'data-ptx-status': 'save-error' },
+          '保存失败：' + state.saveError);
+      }
       if (state.policiesError) {
         return h('div', { class: 'ptx-subrole-status is-error', 'data-ptx-status': 'error' },
           '策略读取失败：' + state.policiesError + '（点任意投递群重试）');
@@ -8934,7 +9143,10 @@ function createSubscriptionsRole(vue, deps) {
         body.push(renderRow(list[index], index, list.length));
         if (state.open && state.open.row === index) body.push(renderPanelRow(index));
       }
-      return h('div', { class: 'k-schema-item ptx-subrole' }, [
+      /* 保存进行中给整块打标：CSS / 外部观察者与内部闸门读同一条 `saving`。 */
+      const rootProps = { class: 'k-schema-item ptx-subrole' };
+      if (saving()) rootProps['data-ptx-saving'] = '1';
+      return h('div', rootProps, [
         h('div', { class: 'actions', 'aria-hidden': 'true' }),
         h('div', { class: 'k-schema-main' }, [
           h('div', { class: 'k-schema-left' }, [
@@ -8960,7 +9172,7 @@ function createSubscriptionsRole(vue, deps) {
               type: 'button',
               class: 'ptx-subrole-btn',
               'data-ptx-act': 'add-row',
-              disabled: disabled(),
+              disabled: rowLocked(),
               onClick: () => addRow(),
             }, '添加行'),
           ]),
