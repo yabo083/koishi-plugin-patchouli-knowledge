@@ -7942,7 +7942,7 @@ function createTagPolicyMenu(options) {
  * 硬约束：
  *   1. 纯函数式：任何编辑都 `emit('update:modelValue', next)`，绝不就地改 `modelValue`
  *      的数组或行对象 —— 宿主按引用判断「已改动」，就地改它看不见；
- *   2. 本段自成一体（只依赖注入的 vue / read / write），测试按标记载入；
+ *   2. 本段自成一体（只依赖注入的 vue 与浏览器 fetch / AbortController），测试按标记载入；
  *   3. 策略只发**改动字段**（`POST /api/policies` 是逐项局部更新，全量发会覆盖并发写的那几项）。
  *
  * 为什么不在产物顶层写 `import { h } from 'vue'`：
@@ -8077,6 +8077,41 @@ function subscriptionsQuota(value, max) {
   return Math.min(number, max);
 }
 
+/* ---------------- 网络：组件自带的 fetch（不走浮窗的本页闸口） ---------------- */
+
+/* 这一段自己发请求，不经浮窗的 `guardedFetch`：那道闸拿 `state.own` 做门禁，而 Console
+   插件页在「点胶囊 / 被元数据认领」之前 `state.own === false` —— 弄错一步就把整张表报成
+   「策略读取失败：非本插件页」。本组件只会挂在本插件的 schema 上，它出现在页面上本身就是
+   本插件页的证据，闸口在这里没有信息量。 */
+const SUBSCRIPTIONS_POLICY_API = '/patchouli/api/policies';
+/* 与浮窗同一条超时：没有它，一个挂死的连接会让 `policiesRequested` 永久为真，面板就停在
+   「正在读取投递策略…」再也退不回来。 */
+const SUBSCRIPTIONS_REQUEST_TIMEOUT_MS = 15000;
+
+/* 同源 + JSON 头；失败原因优先取服务端 body 里的 `error`（HTTP 400 的原因只有 body 里有）。 */
+async function subscriptionsApiFetch(path, init) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SUBSCRIPTIONS_REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(path, Object.assign({
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+    }, init));
+    /* 先取文本再解析：body 中途被 reset 时抛的是连接层错误，只有真拿到响应体却解析不出
+       JSON 才算「没有这套接口」——读 `res.json()` 会把两种失败混成一种。 */
+    const text = typeof res.text === 'function' ? await res.text() : '';
+    let body = null;
+    try { body = text ? JSON.parse(text) : null; } catch (err) { body = null; }
+    if (!res.ok || (body && body.ok === false)) {
+      throw new Error((body && body.error) || 'HTTP ' + res.status);
+    }
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* ---------------- 材质：与 `.k-schema-table` 同排，颜色一律取宿主变量 ---------------- */
 
 const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5rem 0 .25rem; }
@@ -8091,23 +8126,28 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
 .ptx-subrole .ptx-subrole-foot { display: flex; gap: 6px; margin-top: 6px; }
 .ptx-subrole .ptx-subrole-input {
   width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; font: inherit; font-size: 12px;
-  color: var(--k-text-dark, var(--el-text-color-primary, inherit));
+  color: var(--k-color-font, #e6e2dc);
   background: var(--bg1, transparent);
-  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
   border-radius: var(--el-border-radius-base, 4px); outline: none;
 }
-.ptx-subrole .ptx-subrole-input:focus { border-color: var(--el-color-primary, #409eff); }
+.ptx-subrole .ptx-subrole-input:focus { border-color: var(--k-color-primary, #7b6fd8); }
 .ptx-subrole .ptx-subrole-input:disabled { opacity: .6; cursor: not-allowed; }
 .ptx-subrole .ptx-subrole-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .ptx-subrole .ptx-subrole-chip {
   display: inline-flex; align-items: center; gap: 4px; height: 24px; box-sizing: border-box;
-  padding: 0 2px 0 8px; font-size: 12px; line-height: 22px; color: inherit; cursor: pointer; user-select: none;
+  padding: 0 2px 0 8px; font-size: 12px; line-height: 22px; color: var(--k-color-font, #e6e2dc); cursor: pointer; user-select: none;
   background: var(--bg1, transparent);
-  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
   border-radius: var(--el-border-radius-base, 4px);
 }
+/* 主色跟宿主走；color-mix 不支持的老宿主吃到前一行同色系的 rgba 兜底。 */
 .ptx-subrole .ptx-subrole-chip:hover,
-.ptx-subrole .ptx-subrole-chip.is-open { border-color: #0ea44f; color: #0b7f3e; }
+.ptx-subrole .ptx-subrole-chip.is-open {
+  border-color: var(--k-color-primary, #7b6fd8); color: var(--k-color-primary, #7b6fd8);
+  background: rgba(123, 111, 216, .18);
+  background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
+}
 .ptx-subrole .ptx-subrole-chip-policy { font-size: 11px; opacity: .72; font-variant-numeric: tabular-nums; }
 .ptx-subrole .ptx-subrole-chip-x {
   display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0;
@@ -8117,17 +8157,26 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
 .ptx-subrole .ptx-subrole-add-target,
 .ptx-subrole .ptx-subrole-btn,
 .ptx-subrole .ptx-subrole-preset {
-  height: 24px; padding: 0 8px; font: inherit; font-size: 12px; color: inherit; cursor: pointer;
+  height: 24px; padding: 0 8px; font: inherit; font-size: 12px; color: var(--k-color-font, #e6e2dc); cursor: pointer;
   background: transparent;
-  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .35)));
+  border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
   border-radius: var(--el-border-radius-base, 4px);
 }
 .ptx-subrole .ptx-subrole-add-target { border-style: dashed; opacity: .8; }
 .ptx-subrole .ptx-subrole-add-target:hover,
 .ptx-subrole .ptx-subrole-btn:hover,
-.ptx-subrole .ptx-subrole-preset:hover { border-color: #0ea44f; color: #0b7f3e; opacity: 1; }
-.ptx-subrole .ptx-subrole-btn.is-primary { background: #0ea44f; border-color: #0ea44f; color: #fff; }
-.ptx-subrole .ptx-subrole-btn.is-primary:hover { background: #0b8f45; color: #fff; }
+.ptx-subrole .ptx-subrole-preset:hover {
+  border-color: var(--k-color-primary, #7b6fd8); color: var(--k-color-primary, #7b6fd8); opacity: 1;
+  background: rgba(123, 111, 216, .18);
+  background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
+}
+.ptx-subrole .ptx-subrole-btn.is-primary {
+  background: var(--k-color-primary, #7b6fd8); border-color: var(--k-color-primary, #7b6fd8); color: #fff;
+}
+.ptx-subrole .ptx-subrole-btn.is-primary:hover {
+  background: var(--k-color-primary, #7b6fd8); border-color: var(--k-color-primary, #7b6fd8); color: #fff;
+  filter: brightness(1.12);
+}
 .ptx-subrole .ptx-subrole-preset { height: 22px; font-size: 11px; opacity: .85; }
 .ptx-subrole .ptx-subrole-btn:disabled,
 .ptx-subrole .ptx-subrole-preset:disabled,
@@ -8138,13 +8187,13 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
 .ptx-subrole .ptx-subrole-ops { display: flex; gap: 2px; justify-content: flex-end; }
 .ptx-subrole .ptx-subrole-ops .ptx-subrole-btn { width: 24px; padding: 0; justify-content: center; }
 .ptx-subrole .ptx-subrole-flag { display: inline-flex; align-items: center; }
-.ptx-subrole .ptx-subrole-check { width: 14px; height: 14px; margin: 0; accent-color: #0ea44f; cursor: pointer; }
+.ptx-subrole .ptx-subrole-check { width: 14px; height: 14px; margin: 0; accent-color: var(--k-color-primary, #7b6fd8); cursor: pointer; }
 .ptx-subrole .ptx-subrole-status { margin-top: 6px; font-size: 12px; opacity: .72; }
 .ptx-subrole .ptx-subrole-status.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
 .ptx-subrole .ptx-subrole-panel {
   margin: 2px 0 8px; padding: 10px 12px 8px;
   background: var(--bg1, transparent);
-  border: 1px solid var(--k-color-border, var(--el-border-color, rgba(128, 128, 128, .28)));
+  border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
   border-radius: 8px;
 }
 .ptx-subrole .ptx-subrole-panel-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
@@ -8155,11 +8204,53 @@ const SUBSCRIPTIONS_ROLE_STYLES = `.ptx-subrole .ptx-subrole-body { margin: .5re
 .ptx-subrole .ptx-subrole-sec + .ptx-subrole-sec { border-top: 1px dashed var(--el-border-color-lighter, rgba(128, 128, 128, .16)); }
 .ptx-subrole .ptx-subrole-sec-title { min-width: 7rem; font-size: 12px; opacity: .8; }
 .ptx-subrole .ptx-subrole-cron-input { width: 11rem; }
-.ptx-subrole .ptx-subrole-count { width: 4.5rem; }
 .ptx-subrole .ptx-subrole-quota { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+/* − [ n ] +：外壳一条边框，中间只留一条竖分割线；focus 时整壳变主色。 */
+.ptx-subrole .ptx-subrole-stepper {
+  display: inline-flex; align-items: center; height: 26px; box-sizing: border-box; overflow: hidden;
+  background: var(--bg1, transparent);
+  border: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
+  border-radius: var(--el-border-radius-base, 4px);
+}
+.ptx-subrole .ptx-subrole-stepper:focus-within { border-color: var(--k-color-primary, #7b6fd8); }
+.ptx-subrole .ptx-subrole-step {
+  flex: 0 0 22px; width: 22px; height: 100%; padding: 0;
+  font: inherit; font-size: 13px; line-height: 1; color: var(--k-color-font, #e6e2dc);
+  background: transparent; border: 0; cursor: pointer;
+}
+.ptx-subrole .ptx-subrole-step:hover {
+  color: var(--k-color-primary, #7b6fd8);
+  background: rgba(123, 111, 216, .18);
+  background: color-mix(in srgb, var(--k-color-primary, #7b6fd8) 18%, transparent);
+}
+.ptx-subrole .ptx-subrole-step:disabled { opacity: .45; cursor: not-allowed; }
+.ptx-subrole .ptx-subrole-count {
+  flex: 1 1 auto; width: 3.25rem; min-width: 0; height: 100%; padding: 0;
+  font: inherit; font-size: 12px; color: var(--k-color-font, #e6e2dc); text-align: center;
+  background: transparent; outline: none;
+  border: 0; border-left: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
+  border-right: 1px solid var(--k-color-border, rgba(255, 255, 255, .12));
+  /* 原生 spinner 关掉：这套 − / + 才是唯一入口。 */
+  appearance: textfield; -moz-appearance: textfield;
+}
+.ptx-subrole .ptx-subrole-count::-webkit-outer-spin-button,
+.ptx-subrole .ptx-subrole-count::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ptx-subrole .ptx-subrole-count:disabled { opacity: .6; cursor: not-allowed; }
 .ptx-subrole .ptx-subrole-panel-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .ptx-subrole .ptx-subrole-panel-msg { flex: 1; font-size: 11px; opacity: .6; }
 .ptx-subrole .ptx-subrole-panel-msg.is-error { color: var(--el-color-danger, #d9534f); opacity: 1; }
+/* 可滚动的容器（面板 / 表格外壳）跟宿主走同一条细滚动条。 */
+.ptx-subrole,
+.ptx-subrole .ptx-subrole-body,
+.ptx-subrole .ptx-subrole-panel {
+  scrollbar-width: thin;
+  scrollbar-color: var(--k-color-border, rgba(255, 255, 255, .18)) transparent;
+}
+.ptx-subrole ::-webkit-scrollbar { width: 8px; height: 8px; }
+.ptx-subrole ::-webkit-scrollbar-thumb {
+  background: var(--k-color-border, rgba(255, 255, 255, .18)); border-radius: 4px;
+}
+.ptx-subrole ::-webkit-scrollbar-track { background: transparent; }
 `;
 
 /* 幂等：同一页面无论注册多少次，只落一个 <style>（与 `ensureSchemaTagTheme` 同一写法）。 */
@@ -8197,8 +8288,10 @@ const SUBSCRIPTIONS_ICON_REMOVE = ['M2 2l8 8', 'M10 2l-8 8'];
 /**
  * 订阅表 role 组件工厂。
  *
- * 注入 `vue`（只用到 `h` / `reactive` / `onMounted`）与 `read` / `write`
- * （`GET` / `POST /api/policies`）。返回 `{ component, createModel, ... }`：
+ * 注入 `vue`（只用到 `h` / `reactive` / `onMounted`）。策略的 `GET` / `POST /api/policies`
+ * 由本段自带的 `subscriptionsApiFetch` 发（**不经**浮窗那套 `state.own` 闸口：组件只在本插件的
+ * schema 上渲染），`deps.read` / `deps.write` 只是测试与复用者的覆盖口。
+ * 返回 `{ component, createModel, ... }`：
  * `component` 交给 `ctx.schema`，`createModel` 让测试不经 Vue 也能拿到同一棵 vnode 树
  * 与同一批动作（动作挂在 vnode 的 `onClick` / `onInput` 上，走真实事件路径）。
  */
@@ -8210,8 +8303,14 @@ function createSubscriptionsRole(vue, deps) {
   const reactive = typeof runtime.reactive === 'function' ? runtime.reactive : (value) => value;
   const onMounted = typeof runtime.onMounted === 'function' ? runtime.onMounted : null;
   const opts = deps && typeof deps === 'object' ? deps : {};
-  const readPolicies = typeof opts.read === 'function' ? opts.read : null;
-  const writePolicy = typeof opts.write === 'function' ? opts.write : null;
+  /* 默认走组件自己的 fetch（`subscriptionsApiFetch`）；`deps.read` / `deps.write` 只是
+     测试与复用者的覆盖口——生产路径不再碰浮窗的闸口。 */
+  const readPolicies = typeof opts.read === 'function'
+    ? opts.read
+    : () => subscriptionsApiFetch(SUBSCRIPTIONS_POLICY_API);
+  const writePolicy = typeof opts.write === 'function'
+    ? opts.write
+    : (payload) => subscriptionsApiFetch(SUBSCRIPTIONS_POLICY_API, { method: 'POST', body: JSON.stringify(payload) });
 
   function createModel(props, emit, slotMap) {
     /* 直接用 `props`（Vue 的 shallowReactive 代理），**不要**展开成普通对象：
@@ -8456,6 +8555,14 @@ function createSubscriptionsRole(vue, deps) {
       if (SUBSCRIPTIONS_POLICY_FIELDS.indexOf(field) < 0) return;
       state.draft[field] = String(value == null ? '' : value);
       state.draftStale = false;
+    }
+
+    /* 计数的 `−` / `+`：从输入框里当前的值走一步，0 与上限处钳制
+       （值域与保存时 `subscriptionsQuota` 同一条，不会走出服务端会拒的值）。 */
+    function stepCount(field, max, delta) {
+      if (disabled() || !state.draft) return;
+      const current = subscriptionsQuota(state.draft[field], max);
+      setDraft(field, String(subscriptionsQuota(current + delta, max)));
     }
 
     function savePanel() {
@@ -8719,22 +8826,45 @@ function createSubscriptionsRole(vue, deps) {
     }
 
     function renderQuotaSection(locked) {
-      const field = (key, label) => h('label', { class: 'ptx-subrole-quota' }, [
+      /* 数字控件：`− [ n ] +` 三段（0 展示成 0 = 不限，加号在 `+` 处按上限钳制）。
+         原生 spinner 由 `appearance: textfield` 关掉——这套按钮才是唯一入口。 */
+      const field = (key, label, max) => h('label', { class: 'ptx-subrole-quota' }, [
         h('span', null, label),
-        h('input', {
-          class: 'ptx-subrole-input ptx-subrole-count',
-          type: 'number',
-          min: 0,
-          value: state.draft && state.draft[key] != null ? String(state.draft[key]) : '0',
-          disabled: locked,
-          'data-ptx-count': key,
-          onInput: (event) => setDraft(key, readValue(event)),
-        }),
+        h('span', { class: 'ptx-subrole-stepper' }, [
+          h('button', {
+            type: 'button',
+            class: 'ptx-subrole-step',
+            'data-ptx-step': key,
+            'data-ptx-delta': '-1',
+            title: '减 1',
+            disabled: locked,
+            onClick: () => stepCount(key, max, -1),
+          }, '−'),
+          h('input', {
+            class: 'ptx-subrole-count',
+            type: 'number',
+            min: 0,
+            max,
+            value: state.draft && state.draft[key] != null ? String(state.draft[key]) : '0',
+            disabled: locked,
+            'data-ptx-count': key,
+            onInput: (event) => setDraft(key, readValue(event)),
+          }),
+          h('button', {
+            type: 'button',
+            class: 'ptx-subrole-step',
+            'data-ptx-step': key,
+            'data-ptx-delta': '1',
+            title: '加 1',
+            disabled: locked,
+            onClick: () => stepCount(key, max, 1),
+          }, '+'),
+        ]),
       ]);
       return h('div', { class: 'ptx-subrole-sec', 'data-ptx-sec': 'quota' }, [
         h('div', { class: 'ptx-subrole-sec-title' }, '限量'),
-        field('perDay', '词条 / 日'),
-        field('perWeek', '周报 / 周'),
+        field('perDay', '词条 / 日', SUBSCRIPTIONS_PER_DAY_MAX),
+        field('perWeek', '周报 / 周', SUBSCRIPTIONS_PER_WEEK_MAX),
       ]);
     }
 
@@ -8858,6 +8988,7 @@ function createSubscriptionsRole(vue, deps) {
       cancelNewTarget,
       setNewTarget,
       setDraft,
+      stepCount,
     };
   }
 
@@ -8921,12 +9052,7 @@ function installSubscriptionsRole(ctx) {
   return loadSubscriptionsRoleRuntime()
     .then((mod) => {
       const runtime = mod && typeof mod.h === 'function' ? mod : (mod && mod.default);
-      const role = createSubscriptionsRole(runtime, {
-        /* 读写都走同一对闸口：非本插件页连 fetch 都不发（`guardedFetch`），
-           400 的 body.error 由 `writeJson` 抬成异常文案，直接显示在面板底部。 */
-        read: () => requestJson(`${API_BASE}/api/policies`),
-        write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
-      });
+      const role = createSubscriptionsRole(runtime);
       ctx.schema({ type: 'array', role: SUBSCRIPTIONS_ROLE, component: role.component });
       return role;
     })

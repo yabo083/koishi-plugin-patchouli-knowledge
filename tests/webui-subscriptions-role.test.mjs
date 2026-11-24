@@ -32,6 +32,8 @@ return {
   ensureSubscriptionsRoleStyles,
   SUBSCRIPTIONS_ROLE,
   SUBSCRIPTIONS_ROLE_STYLES,
+  SUBSCRIPTIONS_POLICY_API,
+  subscriptionsApiFetch,
   subscriptionsPolicySummary,
   subscriptionsNormalizePolicies,
 };`,
@@ -39,6 +41,10 @@ return {
 }
 
 const SECTION = loadFactory()(undefined, undefined);
+const SECTION_SOURCE = CLIENT_SOURCE.slice(
+  CLIENT_SOURCE.indexOf(BEGIN) + BEGIN.length,
+  CLIENT_SOURCE.indexOf(END, CLIENT_SOURCE.indexOf(BEGIN)),
+);
 
 /** 最小 `h`：vnode 就是 `{ type, props, children }`，文本子节点保持字符串。 */
 function normalizeChildren(children) {
@@ -111,6 +117,52 @@ function input(tree, predicate, value) {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/* ---------------- 网络桩：组件自带的 fetch / 浮窗的本页闸口 ---------------- */
+
+/* `fetch` 桩：回执只有组件真正会用到的三样（ok / status / text），调用全记下来。
+   `respond(call)` 返回 `{ ok, status, body }`；body 为 null 表示空响应体。 */
+function stubFetch(respond) {
+  const calls = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const call = { url: String(url), init: init || {} };
+    calls.push(call);
+    const reply = typeof respond === 'function' ? respond(call, calls) : respond;
+    return {
+      ok: reply.ok !== false,
+      status: reply.status || 200,
+      text: async () => (reply.body == null ? '' : JSON.stringify(reply.body)),
+    };
+  };
+  return { calls, restore() { globalThis.fetch = previous; } };
+}
+
+/* 浮窗那套闸口：`state.own === false` 时连 fetch 都不发、直接 reject。
+   装成全页可见的桩，只为证明组件一次都没有碰它们。 */
+function installForeignPageGate() {
+  const calls = { gate: 0 };
+  const previous = {};
+  const keys = ['state', 'guardedFetch', 'requestJson', 'writeJson'];
+  for (const key of keys) previous[key] = globalThis[key];
+  const reject = (message) => () => {
+    calls.gate += 1;
+    return Promise.reject(new Error(message));
+  };
+  globalThis.state = { own: false };
+  globalThis.guardedFetch = reject('非本插件页：已暂停取数');
+  globalThis.requestJson = reject('非本插件页：已暂停取数');
+  globalThis.writeJson = reject('当前不在本插件页');
+  return {
+    calls,
+    restore() {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete globalThis[key];
+        else globalThis[key] = previous[key];
+      }
+    },
+  };
+}
 
 /* ---------------- 组件实例 ---------------- */
 
@@ -433,4 +485,170 @@ test('SUBROLE-05: role 名 / 注册点 / 注入兜底都对得上', () => {
   assert.equal(SECTION.subscriptionsNormalizePolicies({ policies: [{ source: 'onebot:1', target: '甲群', entryCron: ' ' }] })[0].entryCron, '');
   assert.equal(SECTION.subscriptionsPolicySummary({ entryCron: '0 22 * * *', perDay: 3, perWeek: 1 }), '22:00·3/1');
   assert.equal(SECTION.subscriptionsPolicySummary(null), '', '没有策略就不显示摘要');
+});
+
+/* ---------------- SUBROLE-06 ---------------- */
+
+test('SUBROLE-06: 组件自己发请求，state.own === false 时点 chip 也能读回策略并渲染摘要', async () => {
+  const gate = installForeignPageGate();
+  const net = stubFetch({
+    ok: true,
+    status: 200,
+    body: { policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', perDay: 3, perWeek: 1 }] },
+  });
+  try {
+    /* 不注入 read / write：走生产路径（组件自带的 fetch）。 */
+    const role = SECTION.createSubscriptionsRole({ h, reactive: (value) => value });
+    const props = { modelValue: [{ source: '111111', targets: ['甲群'], entry: true, weekly: false }] };
+    const model = role.createModel(props, () => {});
+
+    findOne(model.render(), (node) => node.props['data-ptx-chip'] === '甲群').props.onClick({});
+    await flush();
+
+    assert.equal(net.calls.length, 1, '点 chip 只发一次 GET');
+    assert.equal(net.calls[0].url, SECTION.SUBSCRIPTIONS_POLICY_API);
+    assert.equal(net.calls[0].url, '/patchouli/api/policies');
+    assert.equal(net.calls[0].init.method, undefined, '读是 GET');
+    assert.equal(net.calls[0].init.credentials, 'same-origin');
+    assert.equal(gate.calls.gate, 0, '浮窗的本页闸口一次都没被调用');
+    assert.equal(model.state.policiesLoaded, true, '策略读回来了');
+
+    const tree = model.render();
+    assert.equal(findOne(tree, (node) => node.props['data-ptx-status'] === 'error'), null, '不该出现「非本插件页」红字');
+    const chip = findOne(tree, (node) => node.props['data-ptx-chip'] === '甲群');
+    assert.equal(
+      text(findOne(chip, (node) => String(node.props.class || '').includes('chip-policy'))),
+      '22:00·3/1',
+      'chip 上渲染策略摘要',
+    );
+    assert.ok(findOne(tree, (node) => node.props['data-ptx-panel'] === '1'), '面板照常展开');
+
+    /* 保存走同一条 fetch：POST + JSON 体。 */
+    input(tree, (node) => node.props['data-ptx-count'] === 'perDay', '5');
+    press(model.render(), 'save');
+    await flush();
+    const posts = net.calls.filter((call) => call.init.method === 'POST');
+    assert.equal(posts.length, 1, '保存发一次 POST');
+    assert.equal(posts[0].url, '/patchouli/api/policies');
+    assert.equal(posts[0].init.credentials, 'same-origin');
+    assert.equal(String(posts[0].init.headers['Content-Type']).toLowerCase(), 'application/json');
+    assert.deepEqual(JSON.parse(posts[0].init.body), { source: '111111', target: '甲群', perDay: 5 });
+    assert.equal(gate.calls.gate, 0, '写路径也不经过浮窗闸口');
+  } finally {
+    net.restore();
+    gate.restore();
+  }
+});
+
+/* ---------------- SUBROLE-07 ---------------- */
+
+test('SUBROLE-07: 400 保留草稿并显示服务端原因（走组件自带的 fetch）', async () => {
+  const net = stubFetch((call) => (call.init.method === 'POST'
+    ? { ok: false, status: 400, body: { ok: false, error: '目标 甲群 未绑定到相册' } }
+    : {
+      ok: true,
+      status: 200,
+      body: { policies: [{ source: '111111', target: '甲群', entryCron: '0 22 * * *', perDay: 3, perWeek: 1 }] },
+    }));
+  try {
+    const role = SECTION.createSubscriptionsRole({ h, reactive: (value) => value });
+    const props = { modelValue: [{ source: '111111', targets: ['甲群'], entry: true, weekly: false }] };
+    const model = role.createModel(props, () => {});
+
+    model.loadPolicies();
+    await flush();
+    model.openPanel(0, '甲群');
+    model.setDraft('perDay', '7');
+    model.savePanel();
+    await flush();
+
+    const posts = net.calls.filter((call) => call.init.method === 'POST');
+    assert.equal(posts.length, 1);
+    assert.deepEqual(JSON.parse(posts[0].init.body), { source: '111111', target: '甲群', perDay: 7 });
+
+    const tree = model.render();
+    const error = findOne(tree, (node) => node.props['data-ptx-panel-error'] === '1');
+    assert.ok(error, '面板底部显示服务端原因');
+    assert.match(text(error), /未绑定到相册/, '原因取自 body.error，不是 HTTP 400');
+    assert.equal(model.state.draft.perDay, '7', '草稿必须留着');
+    assert.ok(findOne(tree, (node) => node.props['data-ptx-panel'] === '1'), '面板不收起');
+    assert.equal(model.state.saving, false, '保存态复位，可以再点一次');
+  } finally {
+    net.restore();
+  }
+});
+
+/* ---------------- SUBROLE-08 ---------------- */
+
+test('SUBROLE-08: 限量是 `− [ n ] +` 三段，按 0 与上限钳制，且不联网', async () => {
+  const rows = [{ source: '111111', targets: ['甲群'], entry: true, weekly: false }];
+  const { model, requests } = mount(rows, {
+    read: () => Promise.resolve({
+      policies: [{ source: '111111', target: '甲群', entryCron: '', weeklyCron: '', perDay: 0, perWeek: 100 }],
+    }),
+    write: () => Promise.resolve({ ok: true, policies: [] }),
+  });
+  model.loadPolicies();
+  await flush();
+  model.openPanel(0, '甲群');
+
+  let tree = model.render();
+  const steppers = findAll(tree, (node) => String(node.props.class || '') === 'ptx-subrole-stepper');
+  assert.equal(steppers.length, 2, '两个计数各一个 stepper');
+  const counts = findAll(tree, (node) => node.props['data-ptx-count'] != null);
+  assert.deepEqual(counts.map((node) => node.props.type), ['number', 'number']);
+  assert.equal(
+    counts.every((node) => !String(node.props.class || '').includes('ptx-subrole-input')),
+    true,
+    '计数不再是通用输入框：它是 stepper 的中段',
+  );
+  const daySteps = findAll(tree, (node) => node.props['data-ptx-step'] === 'perDay');
+  assert.deepEqual(daySteps.map(text), ['−', '+'], '两侧各一个 `−` / `+`');
+
+  /* 0 再减还是 0；上限处再加就停在上限。 */
+  daySteps[0].props.onClick({});
+  assert.equal(model.state.draft.perDay, '0', '0 处减一不变');
+  daySteps[1].props.onClick({});
+  daySteps[1].props.onClick({});
+  assert.equal(model.state.draft.perDay, '2', '加一按当前值走');
+  model.setDraft('perDay', String(999));
+  daySteps[1].props.onClick({});
+  assert.equal(model.state.draft.perDay, '999', '词条 / 日上限 999');
+
+  tree = model.render();
+  findAll(tree, (node) => node.props['data-ptx-step'] === 'perWeek')[1].props.onClick({});
+  assert.equal(model.state.draft.perWeek, '100', '周报 / 周上限 100，不再往上走');
+  findAll(model.render(), (node) => node.props['data-ptx-step'] === 'perWeek')[0].props.onClick({});
+  assert.equal(model.state.draft.perWeek, '99');
+
+  assert.equal(requests.writes.length, 0, '步进只改草稿，不发请求');
+  assert.equal(requests.reads, 1);
+});
+
+/* ---------------- SUBROLE-09 ---------------- */
+
+test('SUBROLE-09: 材质跟宿主主题走（主色变量 / 无自绘绿色 / 滚动条 / 无原生 spinner）', () => {
+  const css = SECTION.SUBSCRIPTIONS_ROLE_STYLES;
+
+  assert.ok(css.includes('.ptx-subrole .ptx-subrole-btn.is-primary {'), '保存按钮有独立规则');
+  assert.match(css, /\.ptx-subrole \.ptx-subrole-btn\.is-primary \{[^}]*background: var\(--k-color-primary/);
+  assert.match(css, /\.ptx-subrole \.ptx-subrole-step:hover \{[^}]*var\(--k-color-primary/);
+  assert.match(css, /\.ptx-subrole \.ptx-subrole-chip\.is-open \{[^}]*var\(--k-color-primary/);
+  assert.match(css, /color-mix\(in srgb, var\(--k-color-primary, #7b6fd8\) 18%, transparent\)/, 'hover 用主色 18% 混色');
+  assert.match(css, /background: rgba\(123, 111, 216, \.18\);/, 'color-mix 不支持时的兜底');
+  assert.match(css, /accent-color: var\(--k-color-primary/);
+
+  assert.doesNotMatch(css, /#0ea44f|#0b8f45|#0b7f3e/i, '旧的绿色点缀必须清掉');
+
+  assert.match(css, /scrollbar-width: thin/);
+  assert.match(css, /scrollbar-color: var\(--k-color-border/);
+  assert.match(css, /::-webkit-scrollbar \{ width: 8px; height: 8px; \}/);
+  assert.match(css, /::-webkit-scrollbar-thumb \{[^}]*var\(--k-color-border/);
+  assert.match(css, /::-webkit-scrollbar-track \{ background: transparent; \}/);
+
+  assert.match(css, /appearance: textfield/, '原生 spinner 关掉，`−` / `+` 才是入口');
+
+  assert.match(SECTION_SOURCE, /subscriptionsApiFetch\(SUBSCRIPTIONS_POLICY_API\)/, '默认读走组件自带的 fetch');
+  assert.match(SECTION_SOURCE, /subscriptionsApiFetch\(SUBSCRIPTIONS_POLICY_API, \{ method: 'POST'/, '默认写也走它');
+  assert.doesNotMatch(SECTION_SOURCE, /guardedFetch\(|\brequestJson\(|\bwriteJson\(/, '组件不调浮窗闸口上的任何函数');
 });
