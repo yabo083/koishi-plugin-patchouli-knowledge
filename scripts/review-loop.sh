@@ -132,7 +132,8 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # gh 偶尔瞬时失败（限流 / 网络抖动），重试三次再判死。
   triggered=0
   for attempt in 1 2 3; do
-    if gh pr comment "$PR" --body "@codex review" >/dev/null 2>&1; then triggered=1; break; fi
+    # 用 REST 而非 `gh pr comment`：CLI 在这台网络下偶发非零退出，REST 走同一条凭据更稳。
+    if gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="@codex review" >/dev/null 2>&1; then triggered=1; break; fi
     log "触发审查失败（第 $attempt 次），10 秒后重试"
     sleep 10
   done
