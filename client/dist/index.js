@@ -5952,6 +5952,18 @@ function collapsePanel() {
   }, 470);
 }
 
+/* 认领本页的唯一入口：胶囊点击、投递标签右键都走这里。
+   必须写 `routeProbe.userClaimed`，否则下一轮 checkRoute 的 routeMatches() 仍为 false，
+   syncOwn(false) 会把刚打开的菜单/面板收掉（表现为「闪一下就消失」）。
+   路由确实变了走整轮重置：只改 key 会让下一轮 tick 认为「没换页」，
+   上一页的接口失败连胜会记到新页头上。 */
+function claimOwnPage() {
+  const key = currentRouteKey();
+  if (routeProbe.key !== key) resetRouteProbe(key);
+  routeProbe.userClaimed = true;
+  syncAuthGate(true);
+}
+
 function expandPanel({ claim = true } = {}) {
   if (!frameEl) return;
   clearIdleTimer();
@@ -5970,10 +5982,7 @@ function expandPanel({ claim = true } = {}) {
        路由确实变了就走整轮重置（与 checkRoute 的 newRoute 分支同一出口）：
        只改 key 会让下一轮 tick 认为「没换页」，上一页的接口失败连胜与「接口不可用」
        就记到新页头上，新页还没发过请求就先触到不可用阈值。 */
-    const key = currentRouteKey();
-    if (routeProbe.key !== key) resetRouteProbe(key);
-    routeProbe.userClaimed = true;
-    syncAuthGate(true);
+    claimOwnPage();
   }
   state.collapsed = false;
   if (pillEl) pillEl.classList.remove('is-visible');
@@ -7870,7 +7879,10 @@ export default function applyPatchouliWikiReader(ctx) {
     window,
     MutationObserver: typeof MutationObserver === 'function' ? MutationObserver : null,
     isOwnPage: () => state.own === true,
-    claim: () => syncAuthGate(true),
+    /* 必须走完整的认领：只 `syncAuthGate(true)` 不写 `routeProbe.userClaimed`，
+       下一轮 checkRoute 的 routeMatches() 仍为 false → syncOwn(false) → 菜单被关，
+       表现就是「闪一下就没」。 */
+    claim: () => claimOwnPage(),
     read: () => requestJson(`${API_BASE}/api/policies`),
     write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
   });
