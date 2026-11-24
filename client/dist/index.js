@@ -6724,6 +6724,13 @@ function createTagPolicyMenu(options) {
     let source = '';
     const cells = row.querySelectorAll ? row.querySelectorAll('td, th') : [];
     for (const cell of cells) {
+      /* 宿主把「监听群」渲染成输入框：文本节点是空的，值在 `input.value` 里。 */
+      const input = cell.querySelector ? cell.querySelector('input, textarea') : null;
+      const value = input && typeof input.value === 'string' ? input.value.trim() : '';
+      if (/^\d{6,12}$/.test(value)) {
+        source = value;
+        break;
+      }
       const text = String(cell.textContent == null ? '' : cell.textContent).replace(/\s+/g, ' ').trim();
       if (text === '*' || /^\d{6,12}$/.test(text)) {
         source = text;
