@@ -6508,6 +6508,30 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
   box-shadow: 0 1px 2px rgba(30, 40, 33, 0.08), 0 14px 32px -14px rgba(30, 40, 33, 0.3);
   user-select: none;
 }
+.ptx-policy-menu.is-dark {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: #2f3033;
+  color: #e6e2dc;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 36px -16px rgba(0, 0, 0, 0.7);
+}
+.ptx-policy-menu.is-dark .ptx-policy-head { border-bottom-color: rgba(255, 255, 255, 0.1); }
+.ptx-policy-menu.is-dark .ptx-policy-who { color: #b6b1ab; }
+.ptx-policy-menu.is-dark .ptx-policy-tip { color: #8c8781; }
+.ptx-policy-menu.is-dark .ptx-policy-sec { border-bottom-color: rgba(255, 255, 255, 0.07); }
+.ptx-policy-menu.is-dark .ptx-policy-toggle { color: #ddd8d2; }
+.ptx-policy-menu.is-dark input,
+.ptx-policy-menu.is-dark .ptx-policy-input {
+  background: #38383d;
+  border-color: #4a4a50;
+  color: #e6e2dc;
+}
+.ptx-policy-menu.is-dark input::placeholder { color: #7b766f; }
+.ptx-policy-menu.is-dark .ptx-policy-cancel {
+  background: #38383d;
+  border-color: #4a4a50;
+  color: #ddd8d2;
+}
+.ptx-policy-menu.is-dark .ptx-policy-save { background: #8c9a8f; color: #20241f; }
 .ptx-policy-menu .ptx-policy-head {
   display: flex;
   align-items: baseline;
@@ -6883,6 +6907,27 @@ function createTagPolicyMenu(options) {
     root.style.top = top + 'px';
   }
 
+  /* 宿主可能切深色主题：按 body 背景亮度给菜单加 is-dark，样式另给一套变量。 */
+  function menuThemeClass() {
+    try {
+      const body = doc.body;
+      const style = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(body) : null;
+      const raw = style && typeof style.backgroundColor === 'string' ? style.backgroundColor : '';
+      const m = /rgba?\(([^)]+)\)/.exec(raw);
+      if (m) {
+        const parts = m[1].split(',').map((value) => parseFloat(value));
+        const alpha = parts.length > 3 ? parts[3] : 1;
+        if (!(alpha > 0) || alpha > 0.5) {
+          const luma = 0.299 * parts[0] + 0.587 * parts[1] + 0.114 * parts[2];
+          return luma < 128 ? ' is-dark' : ' is-light';
+        }
+      }
+    } catch (err) {
+      /* 读不到主题就按浅色 */
+    }
+    return ' is-light';
+  }
+
   function openMenu(tag, info, x, y) {
     ensureTagPolicyStyles(doc);
     closeMenu();
@@ -6890,7 +6935,7 @@ function createTagPolicyMenu(options) {
     const policy = cache.get(info.key) || { cron: '', perDay: 0, perWeek: 0 };
 
     const root = doc.createElement('div');
-    root.className = TAG_POLICY_MENU_CLASS;
+    root.className = TAG_POLICY_MENU_CLASS + menuThemeClass();
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', '投递策略');
 
@@ -7080,8 +7125,8 @@ function createTagPolicyMenu(options) {
           /* 宿主一次渲染会连发几十条 childList：合并成一轮扫描，不吃掉 Vue 的帧。 */
           scanTimer = setTimeout(() => {
             scanTimer = null;
-            /* 标签被宿主重渲染掉时菜单先收（否则会挂在已消失的标签旁边），随后照常补绑。 */
-            if (menuEl && menuTag && !doc.body.contains(menuTag)) closeMenu();
+            /* 标签被宿主重渲染时**不关菜单**：Vue patch 会换掉节点，菜单是用户显式打开的弹层，
+               关掉它等于「鼠标一移开菜单就消失」。菜单只由外部点击 / Esc / 路由变化 / 保存收起。 */
             scan();
           }, scanDelay);
         });
