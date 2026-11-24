@@ -6822,12 +6822,11 @@ function createTagPolicyMenu(options) {
       if (!fresh) return;
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
       if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
-      /* 别的插件页不接管右键（也不发任何请求）；但本插件页在宿主随机实例 id 下
-         尚未被认领时，右键就是认领凭据——先认领再照常弹菜单。 */
-      if (!isOwnPage()) {
-        if (claimPage) claimPage();
-        if (!isOwnPage()) return;
-      }
+      /* 右键 = 「我要在这页配置」。**无条件**走认领（幂等）：已 own 时也要写
+         `routeProbe.userClaimed`，否则 own 若是靠标题文本临时命中，标题一消失
+         下一轮 tick 就会 syncOwn(false) 把菜单收掉。 */
+      if (claimPage) claimPage();
+      if (!isOwnPage()) return;
       openMenu(tag, fresh, Number(event && event.clientX) || 0, Number(event && event.clientY) || 0);
     };
     tag.addEventListener('contextmenu', handler);
@@ -7109,7 +7108,8 @@ function createTagPolicyMenu(options) {
         .then(() => {
           cache.set(info.key, normalizeTagPolicy(next));
           applyTagPolicySuffix(doc, tag, next);
-          closeMenu();
+          /* 回执可能迟到：这期间用户已打开另一个目标的菜单，此时不能把新菜单关掉。 */
+          if (menuEl === root) closeMenu();
         }, (err) => {
           settle();
           showError(err && err.message ? String(err.message) : '保存失败');
