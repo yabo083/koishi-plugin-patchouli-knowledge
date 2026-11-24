@@ -6499,6 +6499,15 @@ const TAG_POLICY_SUFFIX_ATTR = 'data-ptx-policy';
 const TAG_POLICY_STYLE_ID = 'patchouli-tag-policy-style';
 const TAG_POLICY_STYLE_MARK = 'tag-policy';
 const TAG_POLICY_BOUND_ATTR = 'data-ptx-policy-tag';
+/* `collapse-tags` 折叠出来的 `+ N`：被折叠的目标不在 DOM 里（没有 `is-closable` 标签），
+   单独打一组标记，右键给出「选择投递目标」列表。 */
+const TAG_POLICY_PLUS_ATTR = 'data-ptx-policy-plus';
+const TAG_POLICY_COUNT_ATTR = 'data-ptx-policy-count';
+const TAG_POLICY_PLUS_TEXT = /^\+\s*\d+$/;
+const TAG_POLICY_PICKER_CLASS = 'ptx-policy-picker';
+const TAG_POLICY_TARGET_CLASS = 'ptx-policy-target';
+/* 一行最多 16 个目标，但同一监听群可以有多行；菜单按钮的 DOM 数量必须有上限。 */
+const TAG_POLICY_PICKER_LIMIT = 32;
 
 /* 后缀 + 菜单的全部材质：莫兰迪灰绿（sage / stone / clay），与浮窗 `.ptx-*` 同一套
    发丝线 + 低饱和填充语汇。菜单挂在 body 上（宿主页面，不是浮窗根节点），
@@ -6541,6 +6550,14 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
   color: #ddd8d2;
 }
 .ptx-policy-menu.is-dark .ptx-policy-save { background: #8c9a8f; color: #20241f; }
+.ptx-policy-menu.is-dark .ptx-policy-target {
+  background: #38383d;
+  border-color: #4a4a50;
+  color: #ddd8d2;
+}
+.ptx-policy-menu.is-dark .ptx-policy-target:hover { background: #414147; color: #e6e2dc; }
+.ptx-policy-menu.is-dark .ptx-policy-target.is-set { border-color: #6f8a7c; color: #b3c8bc; }
+.ptx-policy-menu.is-dark .ptx-policy-target.is-set::before { background: #8c9a8f; }
 .ptx-policy-menu .ptx-policy-head {
   display: flex;
   align-items: baseline;
@@ -6587,6 +6604,39 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
 .ptx-policy-menu .ptx-policy-sec.is-open .ptx-policy-body { display: block; }
 .ptx-policy-menu .ptx-policy-hint { margin: 4px 0 0; font-size: 10.5px; line-height: 1.5; color: #8b948d; }
 .ptx-policy-menu .ptx-policy-blocked { margin-top: 9px; font-size: 11px; color: #6f5a3c; white-space: normal; }
+.ptx-policy-menu .ptx-policy-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 0 2px;
+}
+.ptx-policy-menu .ptx-policy-target {
+  max-width: 148px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid rgba(74, 84, 76, 0.18);
+  border-radius: 995px;
+  background: #f2f1ec;
+  color: #3c4740;
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.ptx-policy-menu .ptx-policy-target:hover { border-color: rgba(109, 139, 123, 0.5); background: #e7efe9; color: #2f5b45; }
+.ptx-policy-menu .ptx-policy-target.is-set { border-color: rgba(109, 139, 123, 0.42); color: #2f5b45; }
+.ptx-policy-menu .ptx-policy-target.is-set::before {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #6d8b7b;
+  vertical-align: middle;
+}
 .ptx-policy-menu .ptx-policy-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
 .ptx-policy-menu .ptx-policy-field > span { color: #5f6b63; }
 .ptx-policy-menu input {
@@ -6647,6 +6697,19 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
   pointer-events: none;
   white-space: nowrap;
 }
+.el-tag[data-ptx-policy-plus] { cursor: context-menu; }
+.el-tag[data-ptx-policy-count]::after {
+  content: attr(data-ptx-policy-count);
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(90, 100, 92, 0.28);
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.2;
+  opacity: 0.72;
+  pointer-events: none;
+  white-space: nowrap;
+}
 .ptx-tag-policy {
   pointer-events: none;
   display: inline-block;
@@ -6667,13 +6730,17 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
 
 let tagPolicyMenu = null;
 
-/* 策略键：同一个投递群在不同监听群下各自独立（`\u0000` 不会出现在群号 / 群名里）。
- * 服务端落键会去掉平台前缀（`onebot:123` → `123`），表里偶尔带前缀的写法在这里同步归一再拼键，
- * 否则回显会因 `onebot:123` ≠ `123` 全部落空。 */
-function tagPolicyKey(source, target) {
-  const raw = String(source).trim();
+/* 平台前缀归一（`onebot:123` → `123`）：服务端落键时去前缀，表里偶尔带前缀的写法
+ * 在这里同步归一并拼键，否则回显会因 `onebot:123` ≠ `123` 全部落空。 */
+function normalizePolicySource(source) {
+  const raw = String(source == null ? '' : source).trim();
   const prefixed = /^[a-zA-Z][\w-]*:(\d+)$/.exec(raw);
-  return (prefixed ? prefixed[1] : raw) + '\u0000' + String(target).trim();
+  return prefixed ? prefixed[1] : raw;
+}
+
+/* 策略键：同一个投递群在不同监听群下各自独立（`\u0000` 不会出现在群号 / 群名里）。 */
+function tagPolicyKey(source, target) {
+  return normalizePolicySource(source) + '\u0000' + String(target).trim();
 }
 
 /* 单条策略归一化：cron 存原文（服务端才是语法权威），两个计数取非负整数。 */
@@ -6724,9 +6791,11 @@ function ensureTagPolicyStyles(doc) {
 
 /**
  * 投递群标签右键菜单。
- * 依赖全部注入（document / isOwnPage / read / write），本段因此可被测试单独载入。
+ * 依赖全部注入（document / isOwnPage / read / write / readTargets），本段因此可被测试单独载入。
  * `read` 返回 `GET /api/policies` 的载荷（数组或 `{ policies }`），`write` 抛错时
  * 的 `message` 会原样显示在菜单里（服务端 400 的 body.error 已在 writeJson 里抬出来）。
+ * `readTargets` 返回 `GET /api/subscriptions` 的载荷（`{ rows: [{ source, targets }] }`）：
+ * 只有 `+ N` 折叠标签需要它——被折叠的目标不在 DOM 里，只能从订阅表取回。
  */
 function createTagPolicyMenu(options) {
   const opts = options || {};
@@ -6736,6 +6805,7 @@ function createTagPolicyMenu(options) {
   const isOwnPage = typeof opts.isOwnPage === 'function' ? opts.isOwnPage : () => true;
   const readPolicies = typeof opts.read === 'function' ? opts.read : null;
   const writePolicy = typeof opts.write === 'function' ? opts.write : null;
+  const readTargets = typeof opts.readTargets === 'function' ? opts.readTargets : null;
   /* 右键标签即「用户要在这个页面配置」——与点胶囊认领同义，不能因为宿主用随机实例 id
      渲染插件页就把右键吞掉（默认菜单已被 preventDefault，不认领就等于什么都不发生）。 */
   const claimPage = typeof opts.claim === 'function' ? opts.claim : null;
@@ -6754,12 +6824,10 @@ function createTagPolicyMenu(options) {
   let loaded = false;
 
   /* ---------------- 行 / 标签识别 ---------------- */
-  function readTagInfo(tag) {
-    if (!tag || typeof tag.closest !== 'function') return null;
-    const row = tag.closest('tr') || tag.closest('[role="row"]');
-    if (!row) return null;
-    /* 监听群号**不假设列序**：宿主表格可能带索引列 / 展开列，第一个单元格未必是有内容的。
-       先逐格找「纯数字 6–12 位」，找不到再退到整行文本里抓第一个群号形状。 */
+  /* 监听群号**不假设列序**：宿主表格可能带索引列 / 展开列，第一个单元格未必是有内容的。
+     先逐格找「纯数字 6–12 位」，找不到再退到整行文本里抓第一个群号形状。 */
+  function readRowSource(row) {
+    if (!row) return '';
     let source = '';
     const cells = row.querySelectorAll ? row.querySelectorAll('td, th') : [];
     for (const cell of cells) {
@@ -6782,6 +6850,14 @@ function createTagPolicyMenu(options) {
       if (m) source = m[1];
       else if (/(^|\s)\*(\s|$)/.test(rowText)) source = '*';
     }
+    return source;
+  }
+
+  function readTagInfo(tag) {
+    if (!tag || typeof tag.closest !== 'function') return null;
+    const row = tag.closest('tr') || tag.closest('[role="row"]');
+    if (!row) return null;
+    const source = readRowSource(row);
     const labelNode = tag.querySelector ? tag.querySelector('.el-tag__content') : null;
     let target = String((labelNode && labelNode.textContent) || '').trim();
     if (!target) {
@@ -6810,12 +6886,81 @@ function createTagPolicyMenu(options) {
       if (tag.getAttribute(TAG_POLICY_BOUND_ATTR) !== '1') bindTag(tag);
       else paintTag(tag);
     }
+    scanCollapsed();
+  }
+
+  /* ---------------- 折叠标签（`+ N`） ----------------
+   * Element Plus 的 `collapse-tags` 把多余目标摘出 DOM，只留一个 `+ N` 标签：
+   *   <span class="el-tag"><span class="el-tag__content"><span class="el-select__tags-text">+ 1</span></span></span>
+   * 它没有 `is-closable`，所以上面那轮扫描看不见它；目标真值只能回订阅表取。 */
+  function readCollapsedSource(host) {
+    if (!host || typeof host.closest !== 'function') return '';
+    const node = host.querySelector ? host.querySelector('.el-select__tags-text') : null;
+    const text = String((node && node.textContent) || '').trim();
+    if (!TAG_POLICY_PLUS_TEXT.test(text)) return '';
+    const row = host.closest('tr') || host.closest('[role="row"]');
+    return row ? readRowSource(row) : '';
+  }
+
+  /* 折叠标签上的策略条数：本行监听群下已有几条目标策略（缓存键前缀即监听群）。 */
+  function countPolicies(source) {
+    const prefix = normalizePolicySource(source) + '\u0000';
+    let count = 0;
+    cache.forEach((_policy, key) => {
+      if (key.indexOf(prefix) === 0) count += 1;
+    });
+    return count;
+  }
+
+  function paintCollapsed(host) {
+    const source = readCollapsedSource(host);
+    if (!source) return null;
+    const count = countPolicies(source);
+    if (count > 0) host.setAttribute(TAG_POLICY_COUNT_ATTR, count + ' 条策略');
+    else if (typeof host.removeAttribute === 'function') host.removeAttribute(TAG_POLICY_COUNT_ATTR);
+    return source;
+  }
+
+  function scanCollapsed() {
+    if (!doc.querySelectorAll) return;
+    const texts = doc.querySelectorAll('.el-select__tags-text');
+    for (const node of texts) {
+      const text = String(node.textContent == null ? '' : node.textContent).trim();
+      if (!TAG_POLICY_PLUS_TEXT.test(text)) continue;
+      /* 最内层 `.el-tag` 是 `+ N` 自己的标签；老版本没有 `.el-tag` 时退到选择器项。 */
+      const host = (typeof node.closest === 'function' && node.closest('.el-tag'))
+        || (typeof node.closest === 'function' ? node.closest('.el-select__selected-item') : null);
+      if (!host) continue;
+      if (menuEl && typeof menuEl.contains === 'function' && menuEl.contains(host)) continue;
+      if (host.getAttribute(TAG_POLICY_PLUS_ATTR) !== '1') bindCollapsed(host);
+      else paintCollapsed(host);
+    }
+  }
+
+  function bindCollapsed(host) {
+    if (!host || typeof host.addEventListener !== 'function') return;
+    if (!readCollapsedSource(host)) return;
+    host.setAttribute(TAG_POLICY_PLUS_ATTR, '1');
+    const handler = (event) => {
+      const source = readCollapsedSource(host);
+      if (!source) return;
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      if (claimPage) claimPage();
+      if (!isOwnPage()) return;
+      openTargetPicker(source, Number(event && event.clientX) || 0, Number(event && event.clientY) || 0);
+    };
+    host.addEventListener('contextmenu', handler);
+    bound.set(host, handler);
+    paintCollapsed(host);
   }
 
   function bindTag(tag) {
     if (!tag || typeof tag.addEventListener !== 'function') return;
     const info = readTagInfo(tag);
     if (!info) return;
+    /* 少数版本的 `+ N` 折叠标签也带 `is-closable`：它是「选择目标」入口，不是投递目标本身。 */
+    if (TAG_POLICY_PLUS_TEXT.test(info.target)) return;
     tag.setAttribute(TAG_POLICY_BOUND_ATTR, '1');
     const handler = (event) => {
       const fresh = readTagInfo(tag);
@@ -6934,6 +7079,132 @@ function createTagPolicyMenu(options) {
       /* 读不到主题就按浅色 */
     }
     return ' is-light';
+  }
+
+  /* ---------------- 折叠标签的目标选择 ----------------
+   * 被折叠的目标不在 DOM 里，唯一真源是订阅表接口：按本行监听群号筛 `row.targets`。
+   * 草稿（还没保存）或接口失败时行里没有目标，菜单只说明原因、不给可点项。 */
+  function resolveRowTargets(payload, source) {
+    const rows = payload && Array.isArray(payload.rows)
+      ? payload.rows
+      : (Array.isArray(payload) ? payload : []);
+    const wanted = normalizePolicySource(source);
+    const out = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      if (normalizePolicySource(row.source) !== wanted) continue;
+      const list = Array.isArray(row.targets) ? row.targets : [];
+      for (const raw of list) {
+        const target = typeof raw === 'string' ? raw.trim() : '';
+        if (!target || out.indexOf(target) >= 0) continue;
+        out.push(target);
+        if (out.length >= TAG_POLICY_PICKER_LIMIT) return out;
+      }
+    }
+    return out;
+  }
+
+  function openTargetPicker(source, x, y) {
+    ensureTagPolicyStyles(doc);
+    closeMenu();
+    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
+
+    const root = doc.createElement('div');
+    root.className = TAG_POLICY_MENU_CLASS + ' ' + TAG_POLICY_PICKER_CLASS + menuThemeClass();
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', '选择投递目标');
+
+    const head = doc.createElement('div');
+    head.className = 'ptx-policy-head';
+    const tipNode = doc.createElement('span');
+    tipNode.className = 'ptx-policy-tip';
+    tipNode.textContent = '选择目标';
+    const who = doc.createElement('span');
+    who.className = 'ptx-policy-who';
+    who.textContent = source;
+    head.appendChild(tipNode);
+    head.appendChild(who);
+    root.appendChild(head);
+
+    const listNode = doc.createElement('div');
+    listNode.className = 'ptx-policy-targets';
+    root.appendChild(listNode);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ptx-policy-actions';
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.setAttribute('type', 'button');
+    cancelBtn.className = 'ptx-policy-cancel';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      closeMenu();
+    });
+    actions.appendChild(cancelBtn);
+    root.appendChild(actions);
+
+    const showNote = (text, cls) => {
+      /* `textContent` 写入会清空列表：一次只留一种状态，避免旧按钮和新提示并存。 */
+      listNode.textContent = '';
+      const note = doc.createElement('p');
+      note.className = cls;
+      note.textContent = text;
+      listNode.appendChild(note);
+    };
+    showNote('正在读取投递目标…', 'ptx-policy-hint');
+    /* 读不到目标 = 这行还只是草稿（或接口失败）：说明原因，一个可点项都不给。 */
+    const showDraft = () => {
+      showNote('目标是草稿，先保存订阅表', 'ptx-policy-blocked');
+      root.setAttribute('aria-disabled', 'true');
+      placeMenu(root, x, y);
+    };
+
+    doc.body.appendChild(root);
+    menuEl = root;
+    menuTag = null;
+    placeMenu(root, x, y);
+
+    if (!readTargets) {
+      showDraft();
+      return;
+    }
+
+    Promise.resolve()
+      .then(() => readTargets())
+      .then((payload) => {
+        /* 回执可能迟到：菜单已被收起 / 换成了别的菜单时不能再往里写。 */
+        if (menuEl !== root) return;
+        const targets = resolveRowTargets(payload, source);
+        if (!targets.length) {
+          showDraft();
+          return;
+        }
+        listNode.textContent = '';
+        for (const target of targets) {
+          const button = doc.createElement('button');
+          button.setAttribute('type', 'button');
+          button.className = TAG_POLICY_TARGET_CLASS;
+          button.setAttribute('data-ptx-target', target);
+          button.textContent = target;
+          const key = tagPolicyKey(source, target);
+          if (cache.has(key)) button.classList.add('is-set');
+          button.addEventListener('click', (event) => {
+            if (event && typeof event.preventDefault === 'function') event.preventDefault();
+            if (menuEl !== root) return;
+            if (!isOwnPage()) {
+              closeMenu();
+              return;
+            }
+            /* 折叠标签没有可见的 `el-tag` 可回写后缀：`tag` 传 null（见 openMenu 的保存分支）。 */
+            openMenu(null, { source, target, key }, x, y);
+          });
+          listNode.appendChild(button);
+        }
+        placeMenu(root, x, y);
+      }, () => {
+        if (menuEl !== root) return;
+        showDraft();
+      });
   }
 
   function openMenu(tag, info, x, y) {
@@ -7107,7 +7378,11 @@ function createTagPolicyMenu(options) {
         .then(() => writePolicy(next))
         .then(() => {
           cache.set(info.key, normalizeTagPolicy(next));
-          applyTagPolicySuffix(doc, tag, next);
+          if (tag) {
+            applyTagPolicySuffix(doc, tag, next);
+          }
+          /* 折叠徽标的条数取自缓存：缓存一改就要重画（这次没有可见标签可写时也一样）。 */
+          scanCollapsed();
           /* 回执可能迟到：这期间用户已打开另一个目标的菜单，此时不能把新菜单关掉。 */
           if (menuEl === root) closeMenu();
         }, (err) => {
@@ -7167,12 +7442,23 @@ function createTagPolicyMenu(options) {
       if (typeof doc.removeEventListener === 'function') doc.removeEventListener(pair[0], pair[1], true);
     }
     if (doc.querySelectorAll) {
-      for (const tag of doc.querySelectorAll('.el-tag.is-closable')) {
-        const handler = bound.get(tag);
-        if (handler && typeof tag.removeEventListener === 'function') tag.removeEventListener('contextmenu', handler);
-        bound.delete(tag);
-        tag.removeAttribute(TAG_POLICY_BOUND_ATTR);
-        if (typeof tag.removeAttribute === 'function') tag.removeAttribute(TAG_POLICY_SUFFIX_ATTR);
+      const seen = new Set();
+      const nodes = [
+        ...doc.querySelectorAll('.el-tag.is-closable'),
+        ...doc.querySelectorAll('[' + TAG_POLICY_PLUS_ATTR + '="1"]'),
+        ...doc.querySelectorAll('[' + TAG_POLICY_COUNT_ATTR + ']'),
+      ];
+      for (const node of nodes) {
+        if (seen.has(node)) continue;
+        seen.add(node);
+        const handler = bound.get(node);
+        if (handler && typeof node.removeEventListener === 'function') node.removeEventListener('contextmenu', handler);
+        bound.delete(node);
+        if (typeof node.removeAttribute !== 'function') continue;
+        node.removeAttribute(TAG_POLICY_BOUND_ATTR);
+        node.removeAttribute(TAG_POLICY_SUFFIX_ATTR);
+        node.removeAttribute(TAG_POLICY_PLUS_ATTR);
+        node.removeAttribute(TAG_POLICY_COUNT_ATTR);
       }
     }
     cache.clear();
@@ -7885,6 +8171,8 @@ export default function applyPatchouliWikiReader(ctx) {
     claim: () => claimOwnPage(),
     read: () => requestJson(`${API_BASE}/api/policies`),
     write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
+    /* `collapse-tags` 把多余目标折叠成 `+ N`：这些目标不在 DOM 里，只能回订阅表取。 */
+    readTargets: () => requestJson(`${API_BASE}/api/subscriptions`),
   });
 
   const boot = () => {

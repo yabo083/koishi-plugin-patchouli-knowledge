@@ -280,12 +280,69 @@ function buildSubscriptionTable(doc, rows) {
   return built;
 }
 
+/**
+ * 造一行「目标被折叠」的订阅表：可见目标一个 `el-tag` + 折叠标记 `+ N`。
+ *
+ * 结构与 Element Plus 2.7 的 `collapse-tags` 一致：`+ N` 标签**没有** `is-closable`，
+ * 文本在 `.el-select__tags-text` 里，因此只能靠文本形态识别。
+ */
+function buildCollapsedTable(doc, rows) {
+  const table = doc.createElement('table');
+  const tbody = doc.createElement('tbody');
+  table.appendChild(tbody);
+  const built = [];
+  for (const row of rows) {
+    const tr = doc.createElement('tr');
+    const sourceCell = doc.createElement('td');
+    sourceCell.textContent = row.source;
+    const targetCell = doc.createElement('td');
+    const select = doc.createElement('div');
+    select.className = 'el-select';
+
+    const visibleItem = doc.createElement('div');
+    visibleItem.className = 'el-select__selected-item';
+    const tag = doc.createElement('span');
+    tag.className = 'el-tag el-tag--info el-tag--default el-tag--light is-closable';
+    const content = doc.createElement('span');
+    content.className = 'el-tag__content';
+    content.textContent = row.visible;
+    const close = doc.createElement('span');
+    close.className = 'el-tag__close';
+    tag.appendChild(content);
+    tag.appendChild(close);
+    visibleItem.appendChild(tag);
+    select.appendChild(visibleItem);
+
+    const plusItem = doc.createElement('div');
+    plusItem.className = 'el-select__selected-item';
+    const plusTag = doc.createElement('span');
+    plusTag.className = 'el-tag el-tag--info el-tag--default el-tag--light';
+    const plusContent = doc.createElement('span');
+    plusContent.className = 'el-tag__content';
+    const plusText = doc.createElement('span');
+    plusText.className = 'el-select__tags-text';
+    plusText.textContent = '+ ' + String(row.collapsed);
+    plusContent.appendChild(plusText);
+    plusTag.appendChild(plusContent);
+    plusItem.appendChild(plusTag);
+    select.appendChild(plusItem);
+
+    targetCell.appendChild(select);
+    tr.appendChild(sourceCell);
+    tr.appendChild(targetCell);
+    tbody.appendChild(tr);
+    built.push({ tr, tag, content, close, plusItem, plusTag, plusText });
+  }
+  doc.body.appendChild(table);
+  return built;
+}
+
 function setup(options = {}) {
   const dom = createDom();
   const factory = loadFactory();
   const api = factory(dom.window, dom.document);
   const state = { own: options.own !== false };
-  const calls = { reads: 0, writes: [] };
+  const calls = { reads: 0, writes: [], targetReads: 0 };
   const menu = api.createTagPolicyMenu({
     document: dom.document,
     window: dom.window,
@@ -300,6 +357,12 @@ function setup(options = {}) {
       ((payload) => {
         calls.writes.push(payload);
         return Promise.resolve({ ok: true });
+      }),
+    readTargets:
+      options.readTargets ||
+      (() => {
+        calls.targetReads += 1;
+        return Promise.resolve(options.subscriptions || { rows: [] });
       }),
     scanDelay: 0,
   });
@@ -556,4 +619,154 @@ test('TAG-06: 入口装上菜单，路由归属变化时同步（本页才读策
   assert.ok(route, '找不到 checkRoute');
   assert.match(route[0], /tagPolicyMenu\.syncOwn\(state\.own\)/);
   assert.match(route[0], /tagPolicyMenu\.syncOwn\(false\)/, '离开插件页要收起菜单');
+});
+
+test('TAG-11: `+ N` 折叠标签被识别并绑定，右键列出该行全部目标', async () => {
+  const client = setup({
+    policies: [{ source: '111111', target: '甲群', cron: '0 22 * * *', perDay: 0, perWeek: 0 }],
+    subscriptions: { rows: [{ source: '111111', targets: ['甲群', '乙群', '丙群'] }] },
+  });
+  const [row] = buildCollapsedTable(client.document, [{ source: '111111', visible: '甲群', collapsed: 2 }]);
+  client.menu.attach();
+  await client.menu.refresh();
+
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-plus'), '1', '折叠标签要打上已绑标记');
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-count'), '1 条策略', '折叠标签提示本行已有几条策略');
+  assert.equal(row.tag.getAttribute('data-ptx-policy-tag'), '1', '可见标签照常绑定');
+  assert.equal(row.tag.getAttribute('data-ptx-policy-count'), null, '条数徽标只挂在折叠标签上');
+
+  row.plusTag.dispatchEvent(makeEvent('contextmenu', { clientX: 512, clientY: 240 }));
+  const picker = client.document.querySelector('.ptx-policy-picker');
+  assert.ok(picker, '右键折叠标签要弹「选择投递目标」');
+  assert.equal(picker.style.left, '512px');
+  assert.equal(picker.querySelector('.ptx-policy-who').textContent, '111111');
+  assert.equal(picker.querySelector('.ptx-policy-tip').textContent, '选择目标');
+
+  await flush();
+  const targets = picker.querySelectorAll('.ptx-policy-target').map((node) => node.textContent);
+  assert.deepEqual(targets, ['甲群', '乙群', '丙群'], '项数 = 该行 targets 数');
+  assert.equal(picker.querySelectorAll('.ptx-policy-target.is-set').length, 1, '已配策略的目标要有标记');
+  assert.equal(client.calls.targetReads, 1, '一次右键只读一次订阅表');
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 1);
+
+  /* 重复扫描不得重复绑定 / 重复请求。 */
+  client.menu.scan();
+  assert.equal(client.document.querySelectorAll('.ptx-policy-picker').length, 1, '扫描不得收掉正在用的菜单');
+
+  client.menu.destroy();
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-plus'), null, 'destroy 要摘掉绑定标记');
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-count'), null, 'destroy 要摘掉条数徽标');
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, 'destroy 要收起菜单');
+  row.plusTag.dispatchEvent(makeEvent('contextmenu', { clientX: 100, clientY: 100 }));
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, 'destroy 后不再接管右键');
+});
+
+test('TAG-12: 点列表项 → 策略菜单，标题是所选目标，POST body 的 target 是所选值', async () => {
+  const client = setup({
+    subscriptions: { rows: [{ source: '111111', targets: ['甲群', '乙群'] }] },
+  });
+  const [row] = buildCollapsedTable(client.document, [{ source: '111111', visible: '甲群', collapsed: 1 }]);
+  client.menu.attach();
+  await client.menu.refresh();
+
+  row.plusTag.dispatchEvent(makeEvent('contextmenu', { clientX: 300, clientY: 220 }));
+  await flush();
+  const picker = client.document.querySelector('.ptx-policy-picker');
+  const items = picker.querySelectorAll('.ptx-policy-target');
+  assert.equal(items.length, 2);
+  items[1].dispatchEvent(makeEvent('click'));
+
+  assert.equal(client.document.querySelectorAll('.ptx-policy-picker').length, 0, '选择菜单要收起');
+  const menu = client.document.querySelector('.ptx-policy-menu');
+  assert.ok(menu, '选中目标后要打开策略菜单');
+  assert.match(menu.querySelector('.ptx-policy-who').textContent, /111111 → 乙群/, '标题里的目标名是所选值');
+  assert.equal(menu.querySelector('.ptx-policy-cron').value, '', '无策略的目标回显为空');
+
+  menu.querySelector('.ptx-policy-cron').value = '0 9 * * 1';
+  menu.querySelector('.ptx-policy-perweek').value = '2';
+  menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
+  await flush();
+
+  assert.deepEqual(client.calls.writes[0], {
+    source: '111111',
+    target: '乙群',
+    cron: '0 9 * * 1',
+    perDay: 0,
+    perWeek: 2,
+  });
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, '保存成功后收起菜单');
+  assert.equal(client.document.querySelectorAll('[data-ptx-policy]').length, 0, '没有可见标签可写后缀');
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-count'), '1 条策略', '折叠徽标的条数跟着更新');
+});
+
+test('TAG-13: 订阅表读不到 / 该行没有目标 → 只提示草稿，不给可点项', async () => {
+  const failing = setup({ readTargets: () => Promise.reject(new Error('network down')) });
+  const [failRow] = buildCollapsedTable(failing.document, [
+    { source: '111111', visible: '甲群', collapsed: 1 },
+  ]);
+  failing.menu.attach();
+  await failing.menu.refresh();
+  failRow.plusTag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
+  await flush();
+
+  const failingPicker = failing.document.querySelector('.ptx-policy-picker');
+  assert.ok(failingPicker, '请求失败也要给反馈，不能静默');
+  assert.equal(failingPicker.querySelectorAll('.ptx-policy-target').length, 0, '失败时没有可点目标');
+  assert.match(failingPicker.querySelector('.ptx-policy-blocked').textContent, /目标是草稿，先保存订阅表/);
+  assert.equal(failingPicker.getAttribute('aria-disabled'), 'true');
+
+  const draft = setup({ subscriptions: { rows: [{ source: '111111', targets: [] }] } });
+  const [draftRow] = buildCollapsedTable(draft.document, [
+    { source: '111111', visible: '甲群', collapsed: 1 },
+  ]);
+  draft.menu.attach();
+  await draft.menu.refresh();
+  draftRow.plusTag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
+  await flush();
+
+  const draftPicker = draft.document.querySelector('.ptx-policy-picker');
+  assert.ok(draftPicker);
+  assert.equal(draftPicker.querySelectorAll('.ptx-policy-target').length, 0, '草稿行没有目标可点');
+  assert.match(draftPicker.querySelector('.ptx-policy-blocked').textContent, /目标是草稿，先保存订阅表/);
+  assert.equal(draftPicker.getAttribute('aria-disabled'), 'true');
+
+  draftPicker.querySelector('.ptx-policy-cancel').dispatchEvent(makeEvent('click'));
+  assert.equal(draft.document.querySelectorAll('.ptx-policy-menu').length, 0, '取消能收起菜单');
+});
+
+test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更新缓存', async () => {
+  const client = setup({
+    policies: [{ source: '222222', target: '乙群', cron: '0 22 * * *', perDay: 0, perWeek: 0 }],
+  });
+  const [row] = buildCollapsedTable(client.document, [{ source: '111111', visible: '甲群', collapsed: 1 }]);
+  client.menu.attach();
+  await client.menu.refresh();
+
+  /* 直接走 openMenu 的 `+ N` 入口：没有可见标签，tag 传 null。 */
+  client.menu.openMenu(null, { source: '111111', target: '乙群', key: '111111\u0000乙群' }, 300, 200);
+  const menu = client.document.querySelector('.ptx-policy-menu');
+  assert.ok(menu, 'tag 为 null 也要能开菜单');
+  assert.match(menu.querySelector('.ptx-policy-who').textContent, /111111 → 乙群/);
+  assert.equal(menu.querySelector('.ptx-policy-cron').value, '', '无策略回显为空');
+
+  menu.querySelector('.ptx-policy-cron').value = '0 7 * * *';
+  menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
+  await flush();
+
+  assert.equal(client.calls.writes.length, 1, 'tag 为 null 也要能保存');
+  assert.deepEqual(client.calls.writes[0], {
+    source: '111111',
+    target: '乙群',
+    cron: '0 7 * * *',
+    perDay: 0,
+    perWeek: 0,
+  });
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, '保存成功后收起菜单');
+  assert.equal(client.document.querySelectorAll('[data-ptx-policy]').length, 0, '无标签可写：一个后缀都不许挂');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), null, '可见标签的目标不是它，不能被污染');
+  assert.equal(row.plusTag.getAttribute('data-ptx-policy-count'), '1 条策略', '折叠徽标吃到了新缓存');
+
+  /* 再点开同一条策略，回显新值（缓存已更新）。 */
+  client.menu.openMenu(null, { source: '111111', target: '乙群', key: '111111\u0000乙群' }, 300, 200);
+  assert.equal(client.document.querySelector('.ptx-policy-cron').value, '0 7 * * *');
 });
