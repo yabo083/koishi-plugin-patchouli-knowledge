@@ -6471,6 +6471,629 @@ function bindActions() {
 }
 
 /* ------------------------------------------------------------------ *
+ * 12.5 订阅表投递群标签 · 右键策略菜单
+ * ------------------------------------------------------------------ *
+ * 投递策略的真实编辑入口是 Console 插件页订阅表里的投递群标签（el-tag.is-closable）：
+ * 右键 → 菜单 → 写 settings.json。浮窗只负责把策略画成标签后缀。
+ * 与宿主 DOM 的全部约定都收敛在这里：
+ *   - 行：最近的 tr（Element Plus 表格）或 [role="row"]；
+ *   - 监听群号：该行第一格文本；投递群名：标签内 .el-tag__content 文本；
+ *   - 后缀：追加在标签末尾的 .ptx-tag-policy，pointer-events:none，
+ *     既不吃掉关闭按钮的点击，也不影响 el-select 的下拉展开。
+ * 非本插件页一律不发请求（open 前判 isOwnPage，写路径另有一层 guardedFetch）。
+ * 本段自成一体（只依赖注入的 document / window），测试按标记载入。
+ */
+// BEGIN TAG POLICY MENU
+const TAG_POLICY_MENU_CLASS = 'ptx-policy-menu';
+const TAG_POLICY_SUFFIX_CLASS = 'ptx-tag-policy';
+const TAG_POLICY_STYLE_ID = 'patchouli-tag-policy-style';
+const TAG_POLICY_STYLE_MARK = 'tag-policy';
+const TAG_POLICY_BOUND_ATTR = 'data-ptx-policy-tag';
+
+/* 后缀 + 菜单的全部材质：莫兰迪灰绿（sage / stone / clay），与浮窗 `.ptx-*` 同一套
+   发丝线 + 低饱和填充语汇。菜单挂在 body 上（宿主页面，不是浮窗根节点），
+   因此不引用 `--bio-*`（那些变量只定义在 #patchouli-organic-root 上）。 */
+const TAG_POLICY_STYLES = `.ptx-policy-menu {
+  position: fixed;
+  z-index: 2147482;
+  min-width: 256px;
+  max-width: 320px;
+  padding: 10px 12px 11px;
+  border: 1px solid rgba(74, 84, 76, 0.16);
+  border-radius: 10px;
+  background: #faf9f5;
+  color: #333b35;
+  font: 12px/1.6 "Inter", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  box-shadow: 0 1px 2px rgba(30, 40, 33, 0.08), 0 14px 32px -14px rgba(30, 40, 33, 0.3);
+  user-select: none;
+}
+.ptx-policy-menu .ptx-policy-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid rgba(74, 84, 76, 0.1);
+}
+.ptx-policy-menu .ptx-policy-who {
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #4d5a51;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ptx-policy-menu .ptx-policy-tip { flex: none; font-size: 10.5px; letter-spacing: 0.04em; color: #8b948d; }
+.ptx-policy-menu .ptx-policy-sec { border-bottom: 1px solid rgba(74, 84, 76, 0.08); }
+.ptx-policy-menu .ptx-policy-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: #3c4740;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.ptx-policy-menu .ptx-policy-toggle::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-left: 4px solid #8b948d;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 0.16s ease;
+}
+.ptx-policy-menu .ptx-policy-sec.is-open .ptx-policy-toggle::before { transform: rotate(90deg); }
+.ptx-policy-menu .ptx-policy-body { display: none; padding: 0 0 8px 10px; }
+.ptx-policy-menu .ptx-policy-sec.is-open .ptx-policy-body { display: block; }
+.ptx-policy-menu .ptx-policy-hint { margin: 4px 0 0; font-size: 10.5px; line-height: 1.5; color: #8b948d; }
+.ptx-policy-menu .ptx-policy-blocked { margin-top: 9px; font-size: 11px; color: #6f5a3c; white-space: normal; }
+.ptx-policy-menu .ptx-policy-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.ptx-policy-menu .ptx-policy-field > span { color: #5f6b63; }
+.ptx-policy-menu input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid rgba(74, 84, 76, 0.2);
+  border-radius: 6px;
+  background: #fffefb;
+  color: #333b35;
+  font: 11.5px/1 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  outline: none;
+}
+.ptx-policy-menu .ptx-policy-field input { width: 74px; text-align: right; }
+.ptx-policy-menu input:focus { border-color: rgba(109, 139, 123, 0.62); box-shadow: 0 0 0 2px rgba(109, 139, 123, 0.14); }
+.ptx-policy-menu .ptx-policy-error {
+  display: none;
+  margin-top: 7px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(168, 87, 95, 0.08);
+  color: #a8575f;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.ptx-policy-menu .ptx-policy-error.is-visible { display: block; }
+.ptx-policy-menu .ptx-policy-actions { display: flex; justify-content: flex-end; gap: 7px; padding-top: 9px; }
+.ptx-policy-menu .ptx-policy-actions button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid rgba(74, 84, 76, 0.18);
+  border-radius: 7px;
+  background: #f2f1ec;
+  color: #4d5a51;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ptx-policy-menu .ptx-policy-actions button:hover { background: #ecebe5; }
+.ptx-policy-menu .ptx-policy-save {
+  border-color: rgba(109, 139, 123, 0.42);
+  background: #e7efe9;
+  color: #2f5b45;
+  font-weight: 600;
+}
+.ptx-policy-menu .ptx-policy-save:hover { background: #dfe9e2; }
+.ptx-policy-menu .ptx-policy-save.is-busy { opacity: 0.66; cursor: default; }
+.ptx-tag-policy {
+  pointer-events: none;
+  display: inline-block;
+  max-width: 132px;
+  margin-left: 5px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(90, 100, 92, 0.28);
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  color: #5f6f66;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+`;
+
+let tagPolicyMenu = null;
+
+/* 策略键：同一个投递群在不同监听群下各自独立（`\u0000` 不会出现在群号 / 群名里）。
+ * 服务端落键会去掉平台前缀（`onebot:123` → `123`），表里偶尔带前缀的写法在这里同步归一再拼键，
+ * 否则回显会因 `onebot:123` ≠ `123` 全部落空。 */
+function tagPolicyKey(source, target) {
+  const raw = String(source).trim();
+  const prefixed = /^[a-zA-Z][\w-]*:(\d+)$/.exec(raw);
+  return (prefixed ? prefixed[1] : raw) + '\u0000' + String(target).trim();
+}
+
+/* 单条策略归一化：cron 存原文（服务端才是语法权威），两个计数取非负整数。 */
+function normalizeTagPolicy(raw) {
+  const cron = raw && raw.cron != null ? String(raw.cron).trim() : '';
+  const perDay = Math.max(0, Math.trunc(Number(raw && raw.perDay) || 0));
+  const perWeek = Math.max(0, Math.trunc(Number(raw && raw.perWeek) || 0));
+  return { cron, perDay, perWeek };
+}
+
+/* 后缀文案：`cron·perDay/perWeek`，任一段为空就省略；两段皆空 → 空串（不挂后缀）。 */
+function formatTagPolicy(policy) {
+  if (!policy) return '';
+  const cron = String(policy.cron || '').trim();
+  const perDay = Math.max(0, Math.trunc(Number(policy.perDay) || 0));
+  const perWeek = Math.max(0, Math.trunc(Number(policy.perWeek) || 0));
+  const parts = [];
+  if (cron) parts.push(cron);
+  if (perDay || perWeek) parts.push(perDay + '/' + perWeek);
+  return parts.join('·');
+}
+
+/* 标签后缀的读写是幂等的：文案没变就不碰 DOM（否则 MutationObserver 会被自己的写入
+   再触发一轮，扫描永远停不下来）。 */
+function applyTagPolicySuffix(doc, tag, policy) {
+  const text = formatTagPolicy(policy);
+  let node = tag.querySelector ? tag.querySelector('.' + TAG_POLICY_SUFFIX_CLASS) : null;
+  if (!text) {
+    if (node && node.parentNode) node.parentNode.removeChild(node);
+    return;
+  }
+  if (!node) {
+    node = doc.createElement('span');
+    node.className = TAG_POLICY_SUFFIX_CLASS;
+    node.setAttribute('aria-hidden', 'true');
+    /* 插在关闭按钮之前：读起来是「群名 策略 ×」，关闭按钮始终留在最右端。
+       没有 insertBefore（或没有关闭按钮）时退回 appendChild。 */
+    const closeBtn = tag.querySelector ? tag.querySelector('.el-tag__close') : null;
+    if (closeBtn && typeof tag.insertBefore === 'function') tag.insertBefore(node, closeBtn);
+    else tag.appendChild(node);
+  }
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function ensureTagPolicyStyles(doc) {
+  if (!doc || typeof doc.createElement !== 'function') return;
+  if (typeof doc.getElementById === 'function' && doc.getElementById(TAG_POLICY_STYLE_ID)) return;
+  if (!doc.head || typeof doc.head.appendChild !== 'function') return;
+  const style = doc.createElement('style');
+  style.id = TAG_POLICY_STYLE_ID;
+  style.setAttribute('data-patchouli', TAG_POLICY_STYLE_MARK);
+  style.textContent = TAG_POLICY_STYLES;
+  doc.head.appendChild(style);
+}
+
+/**
+ * 投递群标签右键菜单。
+ * 依赖全部注入（document / isOwnPage / read / write），本段因此可被测试单独载入。
+ * `read` 返回 `GET /api/policies` 的载荷（数组或 `{ policies }`），`write` 抛错时
+ * 的 `message` 会原样显示在菜单里（服务端 400 的 body.error 已在 writeJson 里抬出来）。
+ */
+function createTagPolicyMenu(options) {
+  const opts = options || {};
+  const doc = opts.document;
+  if (!doc || typeof doc.createElement !== 'function') return null;
+  const win = opts.window || null;
+  const isOwnPage = typeof opts.isOwnPage === 'function' ? opts.isOwnPage : () => true;
+  const readPolicies = typeof opts.read === 'function' ? opts.read : null;
+  const writePolicy = typeof opts.write === 'function' ? opts.write : null;
+  const scanDelay = typeof opts.scanDelay === 'number' ? opts.scanDelay : 60;
+
+  const cache = new Map();
+  const bound = new WeakMap();
+  const listeners = [];
+  let menuEl = null;
+  let menuTag = null;
+  let observer = null;
+  let scanTimer = null;
+  let inflight = null;
+  let attempted = false;
+  /* 服务端策略是否已成功读回：没读回时保存会把未知的现有策略覆盖成 0，先拦住。 */
+  let loaded = false;
+
+  /* ---------------- 行 / 标签识别 ---------------- */
+  function readTagInfo(tag) {
+    if (!tag || typeof tag.closest !== 'function') return null;
+    const row = tag.closest('tr') || tag.closest('[role="row"]');
+    if (!row) return null;
+    /* 第一列 = 监听群号。表头 / 展开列也是 td 的情况少见，取第一个单元格就是真实契约。 */
+    const cell = row.querySelector('td') || row.querySelector('th');
+    if (!cell) return null;
+    const source = String(cell.textContent == null ? '' : cell.textContent).replace(/\s+/g, ' ').trim();
+    const labelNode = tag.querySelector ? tag.querySelector('.el-tag__content') : null;
+    const target = String((labelNode && labelNode.textContent) || '').trim();
+    if (!source || !target) return null;
+    return { row, source, target, key: tagPolicyKey(source, target) };
+  }
+
+  /* ---------------- 后缀同步 ---------------- */
+  function paintTag(tag) {
+    const info = readTagInfo(tag);
+    if (!info) return null;
+    applyTagPolicySuffix(doc, tag, cache.get(info.key));
+    return info;
+  }
+
+  function scan() {
+    if (!doc.querySelectorAll) return;
+    const tags = doc.querySelectorAll('.el-tag.is-closable');
+    for (const tag of tags) {
+      if (menuEl && typeof menuEl.contains === 'function' && menuEl.contains(tag)) continue;
+      if (tag.getAttribute(TAG_POLICY_BOUND_ATTR) !== '1') bindTag(tag);
+      else paintTag(tag);
+    }
+  }
+
+  function bindTag(tag) {
+    if (!tag || typeof tag.addEventListener !== 'function') return;
+    const info = readTagInfo(tag);
+    if (!info) return;
+    tag.setAttribute(TAG_POLICY_BOUND_ATTR, '1');
+    const handler = (event) => {
+      const fresh = readTagInfo(tag);
+      if (!fresh) return;
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      /* 别的插件页不接管右键（也不发任何请求）。 */
+      if (!isOwnPage()) return;
+      openMenu(tag, fresh, Number(event && event.clientX) || 0, Number(event && event.clientY) || 0);
+    };
+    tag.addEventListener('contextmenu', handler);
+    bound.set(tag, handler);
+    applyTagPolicySuffix(doc, tag, cache.get(info.key));
+  }
+
+  /* ---------------- 策略读取 ---------------- */
+  function refresh() {
+    if (!readPolicies || !isOwnPage()) return Promise.resolve(false);
+    if (inflight) return inflight;
+    inflight = Promise.resolve()
+      .then(() => readPolicies())
+      .then((payload) => {
+        const list = Array.isArray(payload)
+          ? payload
+          : (payload && Array.isArray(payload.policies) ? payload.policies : []);
+        cache.clear();
+        for (const raw of list) {
+          if (!raw) continue;
+          const source = String(raw.source == null ? '' : raw.source).trim();
+          const target = String(raw.target == null ? '' : raw.target).trim();
+          if (!source || !target) continue;
+          cache.set(tagPolicyKey(source, target), normalizeTagPolicy(raw));
+        }
+        loaded = true;
+        scan();
+        return true;
+      }, () => false)
+      .then((ok) => {
+        inflight = null;
+        return ok;
+      });
+    return inflight;
+  }
+
+  /* 本插件页归属变化：变真 → 本次进入只读一次策略；变假 → 收起菜单（请求零发出）。 */
+  function syncOwn(own) {
+    if (!own) {
+      attempted = false;
+      loaded = false;
+      closeMenu();
+      return;
+    }
+    if (attempted) return;
+    attempted = true;
+    refresh();
+  }
+
+  /* ---------------- 菜单 ---------------- */
+  function closeMenu() {
+    if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+    menuEl = null;
+    menuTag = null;
+  }
+
+  function onDocPointer(event) {
+    if (!menuEl) return;
+    const target = event && event.target;
+    if (target && typeof menuEl.contains === 'function' && menuEl.contains(target)) return;
+    closeMenu();
+  }
+
+  function onDocKey(event) {
+    if (!menuEl) return;
+    if (event && (event.key === 'Escape' || event.key === 'Esc')) closeMenu();
+  }
+
+  function readCount(value) {
+    const parsed = Math.trunc(Number(value));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  /* 指针坐标定位 + 视口钳制：贴右边 / 底边时向内收，不把按钮推出屏外。 */
+  function placeMenu(root, x, y) {
+    const vw = (win && Number(win.innerWidth)) || 1024;
+    const vh = (win && Number(win.innerHeight)) || 768;
+    const rect = typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+    const boxW = rect ? Number(rect.width) || 0 : 0;
+    const boxH = rect ? Number(rect.height) || 0 : 0;
+    let left = x;
+    let top = y;
+    if (boxW && left + boxW > vw - 8) left = Math.max(8, vw - boxW - 8);
+    if (boxH && top + boxH > vh - 8) top = Math.max(8, vh - boxH - 8);
+    root.style.left = left + 'px';
+    root.style.top = top + 'px';
+  }
+
+  function openMenu(tag, info, x, y) {
+    ensureTagPolicyStyles(doc);
+    closeMenu();
+    if (!doc.body || typeof doc.body.appendChild !== 'function') return;
+    const policy = cache.get(info.key) || { cron: '', perDay: 0, perWeek: 0 };
+
+    const root = doc.createElement('div');
+    root.className = TAG_POLICY_MENU_CLASS;
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', '投递策略');
+
+    const head = doc.createElement('div');
+    head.className = 'ptx-policy-head';
+    const tipNode = doc.createElement('span');
+    tipNode.className = 'ptx-policy-tip';
+    tipNode.textContent = '投递策略';
+    const who = doc.createElement('span');
+    who.className = 'ptx-policy-who';
+    who.textContent = info.source + ' → ' + info.target;
+    head.appendChild(tipNode);
+    head.appendChild(who);
+    root.appendChild(head);
+
+    /* 通配行（`*`）没有确定的来源群，服务端按 400 拒收：直接在菜单里说明，不给保存入口。 */
+    if (info.source === '*') {
+      const blocked = doc.createElement('p');
+      blocked.className = 'ptx-policy-hint ptx-policy-blocked';
+      blocked.textContent = '这行是通配来源（*），没有确定的来源群，暂不支持单独策略；请按具体群号建行后再配置。';
+      root.appendChild(blocked);
+      const actions = doc.createElement('div');
+      actions.className = 'ptx-policy-actions';
+      const dismiss = doc.createElement('button');
+      dismiss.setAttribute('type', 'button');
+      dismiss.className = 'ptx-policy-cancel';
+      dismiss.textContent = '知道了';
+      dismiss.addEventListener('click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        closeMenu();
+      });
+      actions.appendChild(dismiss);
+      root.appendChild(actions);
+      doc.body.appendChild(root);
+      menuEl = root;
+      menuTag = tag;
+      placeMenu(root, x, y);
+      return;
+    }
+
+    const cronInput = doc.createElement('input');
+    cronInput.setAttribute('type', 'text');
+    cronInput.setAttribute('spellcheck', 'false');
+    cronInput.className = 'ptx-policy-input ptx-policy-cron';
+    cronInput.setAttribute('placeholder', '0 22 * * *');
+    cronInput.value = policy.cron;
+
+    const cronBody = doc.createElement('div');
+    cronBody.className = 'ptx-policy-body';
+    cronBody.appendChild(cronInput);
+    for (const hint of ['每天 22:00 → 0 22 * * *', '每周一 09:00 → 0 9 * * 1', '留空 = 立即投']) {
+      const line = doc.createElement('p');
+      line.className = 'ptx-policy-hint';
+      line.textContent = hint;
+      cronBody.appendChild(line);
+    }
+
+    function countField(labelText, className, value) {
+      const field = doc.createElement('label');
+      field.className = 'ptx-policy-field';
+      const label = doc.createElement('span');
+      label.textContent = labelText;
+      const input = doc.createElement('input');
+      input.setAttribute('type', 'number');
+      input.setAttribute('min', '0');
+      input.setAttribute('step', '1');
+      input.className = 'ptx-policy-input ' + className;
+      input.value = String(value || 0);
+      field.appendChild(label);
+      field.appendChild(input);
+      return { field, input };
+    }
+
+    const perDayField = countField('词条/日', 'ptx-policy-perday', policy.perDay);
+    const perWeekField = countField('周报/周', 'ptx-policy-perweek', policy.perWeek);
+    const limitBody = doc.createElement('div');
+    limitBody.className = 'ptx-policy-body';
+    limitBody.appendChild(perDayField.field);
+    limitBody.appendChild(perWeekField.field);
+    const limitHint = doc.createElement('p');
+    limitHint.className = 'ptx-policy-hint';
+    limitHint.textContent = '0 = 不限';
+    limitBody.appendChild(limitHint);
+
+    function section(title, body, open) {
+      const wrap = doc.createElement('div');
+      wrap.className = 'ptx-policy-sec' + (open ? ' is-open' : '');
+      const toggle = doc.createElement('button');
+      toggle.setAttribute('type', 'button');
+      toggle.className = 'ptx-policy-toggle';
+      toggle.textContent = title;
+      toggle.addEventListener('click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        wrap.classList.toggle('is-open', !wrap.classList.contains('is-open'));
+      });
+      wrap.appendChild(toggle);
+      wrap.appendChild(body);
+      return wrap;
+    }
+
+    root.appendChild(section('投递时间', cronBody, policy.cron !== ''));
+    root.appendChild(section('限量', limitBody, policy.perDay > 0 || policy.perWeek > 0));
+
+    const errorNode = doc.createElement('div');
+    errorNode.className = 'ptx-policy-error';
+    root.appendChild(errorNode);
+
+    const actions = doc.createElement('div');
+    actions.className = 'ptx-policy-actions';
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.setAttribute('type', 'button');
+    cancelBtn.className = 'ptx-policy-cancel';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      closeMenu();
+    });
+    const saveBtn = doc.createElement('button');
+    saveBtn.setAttribute('type', 'button');
+    saveBtn.className = 'ptx-policy-save';
+    saveBtn.textContent = '保存';
+    actions.appendChild(cancelBtn);
+    actions.appendChild(saveBtn);
+    root.appendChild(actions);
+
+    const showError = (text) => {
+      errorNode.textContent = text;
+      errorNode.classList.toggle('is-visible', !!text);
+    };
+
+    let saving = false;
+    saveBtn.addEventListener('click', (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      if (saving || !writePolicy) return;
+      /* 策略还没读回来就保存，会把服务端上未知的 cron / 限量覆盖成默认值：先补读一次。 */
+      if (!loaded) {
+        showError('策略尚未读取完成，正在重试…');
+        refresh();
+        return;
+      }
+      const next = {
+        source: info.source,
+        target: info.target,
+        cron: String(cronInput.value == null ? '' : cronInput.value).trim(),
+        perDay: readCount(perDayField.input.value),
+        perWeek: readCount(perWeekField.input.value),
+      };
+      showError('');
+      saving = true;
+      saveBtn.disabled = true;
+      saveBtn.classList.add('is-busy');
+      saveBtn.textContent = '保存中…';
+      const settle = () => {
+        saving = false;
+        saveBtn.disabled = false;
+        saveBtn.classList.remove('is-busy');
+        saveBtn.textContent = '保存';
+      };
+      /* 一次点击最多一次 POST：按钮在回执前不再接受新的保存。 */
+      Promise.resolve()
+        .then(() => writePolicy(next))
+        .then(() => {
+          cache.set(info.key, normalizeTagPolicy(next));
+          applyTagPolicySuffix(doc, tag, next);
+          closeMenu();
+        }, (err) => {
+          settle();
+          showError(err && err.message ? String(err.message) : '保存失败');
+        });
+    });
+
+    doc.body.appendChild(root);
+    menuEl = root;
+    menuTag = tag;
+    placeMenu(root, x, y);
+  }
+
+  /* ---------------- 生命周期 ---------------- */
+  function attach() {
+    ensureTagPolicyStyles(doc);
+    scan();
+    if (!observer) {
+      const MO = opts.MutationObserver || (win && win.MutationObserver);
+      if (typeof MO === 'function' && doc.body) {
+        observer = new MO(() => {
+          if (scanTimer) return;
+          /* 宿主一次渲染会连发几十条 childList：合并成一轮扫描，不吃掉 Vue 的帧。 */
+          scanTimer = setTimeout(() => {
+            scanTimer = null;
+            /* 标签被宿主重渲染掉时菜单先收（否则会挂在已消失的标签旁边），随后照常补绑。 */
+            if (menuEl && menuTag && !doc.body.contains(menuTag)) closeMenu();
+            scan();
+          }, scanDelay);
+        });
+        observer.observe(doc.body, { childList: true, subtree: true, characterData: true });
+      }
+    }
+    if (!listeners.length && typeof doc.addEventListener === 'function') {
+      /* 滚动也会让 fixed 坐标的菜单脱离标签：滚动即收（菜单自身不滚动）。 */
+      const pairs = [['mousedown', onDocPointer], ['keydown', onDocKey], ['scroll', closeMenu]];
+      for (const pair of pairs) {
+        doc.addEventListener(pair[0], pair[1], true);
+        listeners.push(pair);
+      }
+    }
+  }
+
+  function destroy() {
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (scanTimer) {
+      clearTimeout(scanTimer);
+      scanTimer = null;
+    }
+    closeMenu();
+    while (listeners.length) {
+      const pair = listeners.pop();
+      if (typeof doc.removeEventListener === 'function') doc.removeEventListener(pair[0], pair[1], true);
+    }
+    if (doc.querySelectorAll) {
+      for (const tag of doc.querySelectorAll('.el-tag.is-closable')) {
+        const handler = bound.get(tag);
+        if (handler && typeof tag.removeEventListener === 'function') tag.removeEventListener('contextmenu', handler);
+        bound.delete(tag);
+        tag.removeAttribute(TAG_POLICY_BOUND_ATTR);
+        const suffix = tag.querySelector('.' + TAG_POLICY_SUFFIX_CLASS);
+        if (suffix && suffix.parentNode) suffix.parentNode.removeChild(suffix);
+      }
+    }
+    cache.clear();
+    attempted = false;
+    loaded = false;
+    inflight = null;
+  }
+
+  return { attach, destroy, scan, refresh, syncOwn, openMenu, closeMenu, readTagInfo, formatSuffix: formatTagPolicy };
+}
+// END TAG POLICY MENU
+
+/* ------------------------------------------------------------------ *
  * 13. 挂载 / 路由感应 / 生命周期
  * ------------------------------------------------------------------ */
 
@@ -7073,6 +7696,7 @@ function checkRoute() {
        「不为看不见的页拉数据」是同一条契约，都归 syncAuthGate(false) 管）。 */
     resetRouteProbe('');
     syncAuthGate(false);
+    if (tagPolicyMenu) tagPolicyMenu.syncOwn(false);
     if (state.visible) {
       if (rootEl) rootEl.classList.add('ptx-hidden');
       state.visible = false;
@@ -7100,6 +7724,8 @@ function checkRoute() {
      用户点开胶囊的认领也算数（`routeProbe.userClaimed`）：下一轮判定不能把用户刚要到手的页
      收回去，只有路由 key 变了（resetRouteProbe）才作废。 */
   syncAuthGate(routeMatches());
+  /* 订阅表标签的右键菜单只在本插件页接管；进入本页时读一次策略（一页一次，失败不轮询）。 */
+  if (tagPolicyMenu) tagPolicyMenu.syncOwn(state.own);
 
   if (rootEl) {
     /* 刚进入的页面还没被认领（别人的插件页 / 元数据未画出来）时只留胶囊：
@@ -7144,14 +7770,31 @@ export default function applyPatchouliWikiReader(ctx) {
 
   if (ctx && typeof ctx.on === 'function') {
     ctx.on('dispose', () => {
+      if (tagPolicyMenu) {
+        tagPolicyMenu.destroy();
+        tagPolicyMenu = null;
+      }
       unmount();
       window.__patchouliWikiReader = false;
     });
   }
 
+  /* 订阅表投递群标签的右键菜单：策略真源在 settings.json，读写都走 /api/policies。
+     读挂在 requestJson 上（接口不可用记账），写挂在 writeJson 上（400 的 body.error 直接
+     进菜单；非本插件页连 fetch 都不会发）。 */
+  tagPolicyMenu = createTagPolicyMenu({
+    document,
+    window,
+    MutationObserver: typeof MutationObserver === 'function' ? MutationObserver : null,
+    isOwnPage: () => state.own === true,
+    read: () => requestJson(`${API_BASE}/api/policies`),
+    write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
+  });
+
   const boot = () => {
     /* 配置卡的标签主题与浮窗无关：脚本一启动就铺好，不依赖用户是否打开面板。 */
     ensureSchemaTagTheme();
+    if (tagPolicyMenu) tagPolicyMenu.attach();
     checkRoute();
     state.routeTimer = setInterval(checkRoute, 700);
   };

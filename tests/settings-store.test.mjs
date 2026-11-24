@@ -944,58 +944,60 @@ test('SETTINGS-STORE-15: 保存 media.dir 后素材池立即换扫描根', async
 
 test('SETTINGS-STORE-16: 策略与绑定表同一次原子写；坏文档读空、写拒绝', async () => {
   const wikiDir = await makeWiki();
-  const policy = { window: '* 22:00-23:30', entryPerDay: 3, weeklyPerWeek: 1, jitterMinutes: 15 };
+  const key = '200\u0000100/A1';
+  const policy = { cron: '0 22 * * *', perDay: 3, perWeek: 1 };
   try {
     // ① 并发写：策略与绑定表共用同一个文件、同一条串行链，两个键必须同时存在。
     const [policies, bindings] = await Promise.all([
-      writeTargetPolicies(wikiDir, { '100/A1': policy }),
+      writeTargetPolicies(wikiDir, { [key]: policy }),
       writeTargetBindings(wikiDir, { 周报相册: '100/A1' }),
     ]);
-    assert.deepEqual(policies, { '100/A1': policy });
+    assert.deepEqual(policies, { [key]: policy });
     assert.deepEqual(bindings, { 周报相册: '100/A1' });
 
     const raw = JSON.parse(await readFile(settingsPath(wikiDir), 'utf8'));
     assert.equal(raw.version, 1);
-    assert.deepEqual(raw.policies, { '100/A1': policy }, '并发写不得互相抹掉');
+    assert.deepEqual(raw.policies, { [key]: policy }, '并发写不得互相抹掉');
     assert.deepEqual(raw.targetBindings, { 周报相册: '100/A1' });
     assert.equal(raw.bindingMigration, 1, '绑定表与迁移标记仍是同一次落盘');
-    assert.deepEqual(await readTargetPolicies(wikiDir), { '100/A1': policy });
+    assert.deepEqual(await readTargetPolicies(wikiDir), { [key]: policy });
 
     // ② 标量段 / 订阅表写入必须原样保留策略（单文档读改写）。
     await writeSettingsOverrides(wikiDir, 'query', { cardMaxHeight: 7200 });
     await writeSubscriptionOverride(wikiDir, [{ source: '100', targets: ['@chat'], entry: true, weekly: false }]);
-    assert.deepEqual(await readTargetPolicies(wikiDir), { '100/A1': policy });
+    assert.deepEqual(await readTargetPolicies(wikiDir), { [key]: policy });
     assert.deepEqual(await readTargetBindings(wikiDir), { 周报相册: '100/A1' });
 
-    // ③ 清洗：坏窗口 / 非法键 / 越界数值一律丢弃；全空 = 删除键（没有策略）。
+    // ③ 清洗：坏 cron / 非法键 / 旧形状一律丢弃，合法的留下；全空 = 删除键（没有策略）。
+    const chatKey = '300\u0000@chat:300';
     const cleaned = await writeTargetPolicies(wikiDir, {
-      '100/A1': { ...policy, window: '25:00-26:00' },
-      '@chat:*': policy,
-      'not-a-target': policy,
-      '@chat:200': { window: '1 09:00', entryPerDay: 1000, weeklyPerWeek: 0, jitterMinutes: 0 },
+      [key]: { ...policy, cron: '25:00-26:00' },
+      '*\u0000100/A1': policy,
+      '100/A1': policy,
+      200: policy,
+      [chatKey]: { cron: '0 9 * * 1', perDay: 5, perWeek: 0 },
     });
-    assert.deepEqual(cleaned, {}, '非法项一律丢弃，绝不半信半疑地落盘');
+    assert.deepEqual(cleaned, { [chatKey]: { cron: '0 9 * * 1', perDay: 5, perWeek: 0 } }, '非法项一律丢弃');
+
+    assert.deepEqual(await writeTargetPolicies(wikiDir, { [key]: { ...policy, cron: 'nope' } }), {});
     assert.equal(
       JSON.parse(await readFile(settingsPath(wikiDir), 'utf8')).policies,
       undefined,
       '空表与键缺失同一语义：不写键',
     );
 
-    // ④ `~N` 归一到字段（单一真源）：文本去掉后缀，抖动只认 `jitterMinutes`。
-    assert.deepEqual(
-      await writeTargetPolicies(wikiDir, {
-        '@chat:200': { window: '* 22:00-23:00 ~20', entryPerDay: 2, weeklyPerWeek: 0, jitterMinutes: 0 },
-      }),
-      { '@chat:200': { window: '* 22:00-23:00', entryPerDay: 2, weeklyPerWeek: 0, jitterMinutes: 20 } },
-    );
+    // ④ cron 归一到同一份文本（去空白）；缺省字段补齐为 0。
+    assert.deepEqual(await writeTargetPolicies(wikiDir, { [chatKey]: { cron: ' 0 22 * * * ', perDay: 2 } }), {
+      [chatKey]: { cron: '0 22 * * *', perDay: 2, perWeek: 0 },
+    });
 
     // ⑤ 坏文档：读路径空表（绝不带病运行），写路径拒绝且文件字节不变。
     const file = settingsPath(wikiDir);
-    const corrupt = '{"version":1,"policies":{"@chat:200":';
+    const corrupt = `{"version":1,"policies":{"${chatKey.replace('\u0000', '\\u0000')}":`;
     await writeFile(file, corrupt, 'utf8');
     assert.deepEqual(await readTargetPolicies(wikiDir), {});
     await assert.rejects(
-      writeTargetPolicies(wikiDir, { '100/A1': policy }),
+      writeTargetPolicies(wikiDir, { [key]: policy }),
       (error) => error instanceof SettingsDocumentError && /已拒绝写入/u.test(error.message),
       '坏文件下一次保存不得把整份设置抹掉',
     );
@@ -1005,9 +1007,10 @@ test('SETTINGS-STORE-16: 策略与绑定表同一次原子写；坏文档读空�
   }
 });
 
-test('SETTINGS-STORE-17: /api/settings 只读展示 policies；写入口收口成 400', async () => {
+test('SETTINGS-STORE-17: /api/settings 只读展示 policies（数组形状）；整表写入收口成 400', async () => {
   const wikiDir = await makeWiki();
-  const policy = { window: '* 22:00-23:30', entryPerDay: 3, weeklyPerWeek: 1, jitterMinutes: 15 };
+  const key = '200\u0000100/A1';
+  const policy = { cron: '0 22 * * *', perDay: 3, perWeek: 1 };
   try {
     // 绑定表先落盘：面板的目标清单取**稳定地址**，不是可读名。
     await writeTargetBindings(wikiDir, { 周报相册: '100/A1' });
@@ -1027,23 +1030,26 @@ test('SETTINGS-STORE-17: /api/settings 只读展示 policies；写入口收口�
       const getCtx = guardKoaCtx();
       await request('GET /patchouli/api/settings', getCtx);
       assert.equal(getCtx.status, 200);
-      assert.deepEqual(getCtx.body.policies, {}, '未配置 = 空表');
+      assert.deepEqual(getCtx.body.policies, [], '未配置 = 空数组');
       assert.deepEqual(getCtx.body.targets, ['100/A1', '@chat:200'], '绑定表的稳定地址 + 每个投递 @chat 的行');
 
-      // 写入口只有插件配置页（Config.deliveryPolicies）：面板连合法的整表也不收。
-      for (const patch of [{ '100/A1': policy }, { '@chat:*': policy }, { 'not-a-target': policy }, null]) {
+      // 整表写入只认 `/api/policies`（逐项 upsert）：`/api/settings` 连合法整表也不收。
+      for (const patch of [{ [key]: policy }, { '*\u0000100/A1': policy }, null]) {
         const postCtx = guardKoaCtx({ body: { section: 'policies', patch } });
         await request('POST /patchouli/api/settings', postCtx);
         assert.equal(postCtx.status, 400, `${JSON.stringify(patch)} 必须 400`);
-        assert.deepEqual(postCtx.body, { ok: false, error: '投递策略请在插件配置页维护' });
+        assert.equal(postCtx.body.ok, false);
+        assert.match(postCtx.body.error, /\/api\/policies/u);
       }
       assert.deepEqual(await readTargetPolicies(wikiDir), {}, '400 不得改动文件');
 
-      // 只读展示照旧：插件页落盘的策略，面板读得到（这是它唯一的价值）。
-      await writeTargetPolicies(wikiDir, { '100/A1': policy });
+      // 只读展示照旧：逐项写入的策略，面板读得到（键拆成 source + target）。
+      await writeTargetPolicies(wikiDir, { [key]: policy });
       const after = guardKoaCtx();
       await request('GET /patchouli/api/settings', after);
-      assert.deepEqual(after.body.policies, { '100/A1': policy });
+      assert.deepEqual(after.body.policies, [
+        { source: '200', target: '100/A1', cron: '0 22 * * *', perDay: 3, perWeek: 1 },
+      ]);
       assert.deepEqual(after.body.targets, ['100/A1', '@chat:200']);
 
       // 标量段保存不受收口影响。
