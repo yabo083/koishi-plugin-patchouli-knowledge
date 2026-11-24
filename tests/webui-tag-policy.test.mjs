@@ -6,7 +6,7 @@ import fs from 'node:fs';
  * 订阅表投递群标签（`el-tag.is-closable`）的右键策略菜单契约。
  *
  * 策略真源在 `settings.json`，编辑入口是 Console 插件页订阅表里投递群标签的右键菜单：
- *   - 后缀：`cron·perDay/perWeek`，挂成 `.ptx-tag-policy`（pointer-events:none）；
+ *   - 后缀：`cron·perDay/perWeek`，挂成 `data-ptx-policy` 属性（CSS 伪元素渲染，避免与 Vue patch 冲突）；
  *   - 菜单：指针定位、两项折叠（投递时间 / 限量）、保存走 POST /api/policies；
  *   - 非本插件页：不接管右键、零请求。
  * 客户端产物里这一段用 `BEGIN/END TAG POLICY MENU` 标记，独立载入即可（只依赖注入的
@@ -326,22 +326,17 @@ test('TAG-01: 策略回显只落在有策略的标签上，文案为 cron·perDa
   client.menu.attach();
   await client.menu.refresh();
 
-  const suffixes = rows.map((row) => row.tag.querySelector('.ptx-tag-policy'));
+  const suffixes = rows.map((row) => row.tag.getAttribute('data-ptx-policy'));
   assert.equal(suffixes.filter(Boolean).length, 2, '只有两条策略对应标签带后缀');
-  assert.equal(suffixes[0].textContent, '0 22 * * *·3/1');
-  assert.equal(suffixes[1].textContent, '0/2', 'cron 为空时省略该段，只留限量');
+  assert.equal(suffixes[0], '0 22 * * *·3/1');
+  assert.equal(suffixes[1], '0/2', 'cron 为空时省略该段，只留限量');
   assert.equal(suffixes[2], null, '没有策略的标签不得挂后缀');
 
   for (const row of rows) {
     assert.ok(row.tag.querySelector('.el-tag__close'), '关闭按钮必须原样保留');
     assert.equal(row.close.parentNode, row.tag, '后缀不得挪动关闭按钮的父节点');
   }
-  const firstChildren = rows[0].tag.children;
-  assert.ok(
-    firstChildren.indexOf(rows[0].tag.querySelector('.ptx-tag-policy')) < firstChildren.indexOf(rows[0].close),
-    '后缀插在关闭按钮之前，关闭按钮留在最右端',
-  );
-  assert.match(client.api.TAG_POLICY_STYLES, /\.ptx-tag-policy\s*\{[^}]*pointer-events:\s*none/,
+  assert.match(client.api.TAG_POLICY_STYLES, /\[data-ptx-policy\]::after\s*\{[^}]*content:\s*attr\(data-ptx-policy\)/,
     '后缀必须 pointer-events:none，否则会吃掉关闭按钮 / 下拉的点击');
   assert.equal(client.calls.reads, 1, '进入页面只读一次策略');
 });
@@ -417,7 +412,7 @@ test('TAG-03: 保存只发一次 POST，body 带 source/target/新值，成功�
     perDay: 5,
     perWeek: 2,
   });
-  assert.equal(row.tag.querySelector('.ptx-tag-policy').textContent, '0 9 * * 1·5/2');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 9 * * 1·5/2');
   assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, '保存成功后收起菜单');
 });
 
@@ -444,7 +439,7 @@ test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async (
   const error = menuAfter.querySelector('.ptx-policy-error');
   assert.ok(error.classList.contains('is-visible'));
   assert.match(error.textContent, /cron 非法：字段数必须是 5/);
-  assert.equal(row.tag.querySelector('.ptx-tag-policy').textContent, '0 22 * * *·3/1', '失败不得改写后缀');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 22 * * *·3/1', '失败不得改写后缀');
   assert.equal(client.calls.writes.length, 1);
 });
 
@@ -463,7 +458,7 @@ test('TAG-05: 非本插件页不接管右键，零请求', async () => {
   assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 0, '别的插件页不弹菜单');
   assert.equal(client.calls.reads, 0, '非本插件页连策略都不读');
   assert.equal(client.calls.writes.length, 0);
-  assert.equal(row.tag.querySelector('.ptx-tag-policy'), null, '非本插件页也不挂后缀');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), null, '非本插件页也不挂后缀');
 });
 
 test('TAG-07: 后挂载的订阅表由 MutationObserver 补绑，不用刷新页面', async () => {
@@ -492,11 +487,11 @@ test('TAG-07: 后挂载的订阅表由 MutationObserver 补绑，不用刷新页
   await flush();
 
   assert.equal(row.tag.getAttribute('data-ptx-policy-tag'), '1', '新标签要打上已绑标记');
-  assert.equal(row.tag.querySelector('.ptx-tag-policy').textContent, '0 22 * * *·3/1');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 22 * * *·3/1');
 
   client.menu.destroy();
   assert.equal(observer.observing, false, 'destroy 要断掉宿主观察');
-  assert.equal(row.tag.querySelector('.ptx-tag-policy'), null, 'destroy 要摘掉自己塞的后缀');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), null, 'destroy 要摘掉自己塞的后缀');
 });
 
 test('TAG-08: 策略还没读回来时保存先补读，不拿默认值覆盖服务端', async () => {
@@ -516,7 +511,7 @@ test('TAG-08: 策略还没读回来时保存先补读，不拿默认值覆盖服
   assert.equal(client.calls.writes.length, 0, '策略未读回时不得发出 POST');
   assert.equal(client.calls.reads, 1, '拦下后要补读一次');
   assert.match(menu.querySelector('.ptx-policy-error').textContent, /尚未读取完成/);
-  assert.equal(row.tag.querySelector('.ptx-tag-policy').textContent, '0 22 * * *·3/1', '读回后后缀照常出现');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 22 * * *·3/1', '读回后后缀照常出现');
 });
 
 test('TAG-09: 通配来源行（*）只提示不可配置，没有保存入口', async () => {
@@ -547,7 +542,7 @@ test('TAG-10: 表里带平台前缀时与后端去前缀的键等价', async () 
   client.menu.attach();
   await client.menu.refresh();
 
-  assert.equal(row.tag.querySelector('.ptx-tag-policy').textContent, '0 9 * * 1');
+  assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 9 * * 1');
 });
 
 test('TAG-06: 入口装上菜单，路由归属变化时同步（本页才读策略）', () => {

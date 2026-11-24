@@ -6486,6 +6486,7 @@ function bindActions() {
 // BEGIN TAG POLICY MENU
 const TAG_POLICY_MENU_CLASS = 'ptx-policy-menu';
 const TAG_POLICY_SUFFIX_CLASS = 'ptx-tag-policy';
+const TAG_POLICY_SUFFIX_ATTR = 'data-ptx-policy';
 const TAG_POLICY_STYLE_ID = 'patchouli-tag-policy-style';
 const TAG_POLICY_STYLE_MARK = 'tag-policy';
 const TAG_POLICY_BOUND_ATTR = 'data-ptx-policy-tag';
@@ -6601,6 +6602,18 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
 }
 .ptx-policy-menu .ptx-policy-save:hover { background: #dfe9e2; }
 .ptx-policy-menu .ptx-policy-save.is-busy { opacity: 0.66; cursor: default; }
+.el-tag[data-ptx-policy]::after {
+  content: attr(data-ptx-policy);
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(90, 100, 92, 0.28);
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.2;
+  opacity: 0.72;
+  pointer-events: none;
+  white-space: nowrap;
+}
 .ptx-tag-policy {
   pointer-events: none;
   display: inline-block;
@@ -6652,24 +6665,17 @@ function formatTagPolicy(policy) {
 
 /* 标签后缀的读写是幂等的：文案没变就不碰 DOM（否则 MutationObserver 会被自己的写入
    再触发一轮，扫描永远停不下来）。 */
-function applyTagPolicySuffix(doc, tag, policy) {
+function applyTagPolicySuffix(_doc, tag, policy) {
   const text = formatTagPolicy(policy);
-  let node = tag.querySelector ? tag.querySelector('.' + TAG_POLICY_SUFFIX_CLASS) : null;
+  if (!tag || typeof tag.setAttribute !== 'function') return;
   if (!text) {
-    if (node && node.parentNode) node.parentNode.removeChild(node);
+    if (typeof tag.removeAttribute === 'function') tag.removeAttribute(TAG_POLICY_SUFFIX_ATTR);
     return;
   }
-  if (!node) {
-    node = doc.createElement('span');
-    node.className = TAG_POLICY_SUFFIX_CLASS;
-    node.setAttribute('aria-hidden', 'true');
-    /* 插在关闭按钮之前：读起来是「群名 策略 ×」，关闭按钮始终留在最右端。
-       没有 insertBefore（或没有关闭按钮）时退回 appendChild。 */
-    const closeBtn = tag.querySelector ? tag.querySelector('.el-tag__close') : null;
-    if (closeBtn && typeof tag.insertBefore === 'function') tag.insertBefore(node, closeBtn);
-    else tag.appendChild(node);
-  }
-  if (node.textContent !== text) node.textContent = text;
+  /* 不往标签里插节点：Vue 的虚拟 DOM 重渲染会把外部插入的 span 抹掉（并连带触发
+     MutationObserver → 菜单被当成「标签已消失」收掉）。改用属性 + CSS 伪元素，
+     宿主 patch 属性时顶多覆盖一个 aria 无关的属性，不会与渲染冲突。 */
+  tag.setAttribute(TAG_POLICY_SUFFIX_ATTR, text);
 }
 
 function ensureTagPolicyStyles(doc) {
@@ -7084,7 +7090,7 @@ function createTagPolicyMenu(options) {
     }
     if (!listeners.length && typeof doc.addEventListener === 'function') {
       /* 滚动也会让 fixed 坐标的菜单脱离标签：滚动即收（菜单自身不滚动）。 */
-      const pairs = [['mousedown', onDocPointer], ['keydown', onDocKey], ['scroll', closeMenu]];
+      const pairs = [['mousedown', onDocPointer], ['keydown', onDocKey]];
       for (const pair of pairs) {
         doc.addEventListener(pair[0], pair[1], true);
         listeners.push(pair);
@@ -7112,8 +7118,7 @@ function createTagPolicyMenu(options) {
         if (handler && typeof tag.removeEventListener === 'function') tag.removeEventListener('contextmenu', handler);
         bound.delete(tag);
         tag.removeAttribute(TAG_POLICY_BOUND_ATTR);
-        const suffix = tag.querySelector('.' + TAG_POLICY_SUFFIX_CLASS);
-        if (suffix && suffix.parentNode) suffix.parentNode.removeChild(suffix);
+        if (typeof tag.removeAttribute === 'function') tag.removeAttribute(TAG_POLICY_SUFFIX_ATTR);
       }
     }
     cache.clear();
