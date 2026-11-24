@@ -6509,21 +6509,28 @@ const TAG_POLICY_TARGET_CLASS = 'ptx-policy-target';
 /* 一行最多 16 个目标，但同一监听群可以有多行；菜单按钮的 DOM 数量必须有上限。 */
 const TAG_POLICY_PICKER_LIMIT = 32;
 
+/* 定时预设：点 chip 只把 cron 填进输入框，保存仍然要用户点「保存」（不发请求）。 */
+const TAG_POLICY_CRON_PRESETS = [
+  { label: '每天 22:00', cron: '0 22 * * *' },
+  { label: '每周一 09:00', cron: '0 9 * * 1' },
+  { label: '每 6 小时', cron: '0 */6 * * *' },
+];
+
 /* 后缀 + 菜单的全部材质：莫兰迪灰绿（sage / stone / clay），与浮窗 `.ptx-*` 同一套
    发丝线 + 低饱和填充语汇。菜单挂在 body 上（宿主页面，不是浮窗根节点），
    因此不引用 `--bio-*`（那些变量只定义在 #patchouli-organic-root 上）。 */
 const TAG_POLICY_STYLES = `.ptx-policy-menu {
   position: fixed;
   z-index: 2147482;
-  min-width: 256px;
-  max-width: 320px;
-  padding: 10px 12px 11px;
+  width: 304px;
+  box-sizing: border-box;
+  padding: 14px 14px 12px;
   border: 1px solid rgba(74, 84, 76, 0.16);
-  border-radius: 10px;
+  border-radius: 12px;
   background: #faf9f5;
   color: #333b35;
-  font: 12px/1.6 "Inter", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
-  box-shadow: 0 1px 2px rgba(30, 40, 33, 0.08), 0 14px 32px -14px rgba(30, 40, 33, 0.3);
+  font: 12px/1.5 "Inter", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  box-shadow: 0 1px 2px rgba(30, 40, 33, 0.08), 0 16px 34px -14px rgba(30, 40, 33, 0.32);
   user-select: none;
 }
 .ptx-policy-menu.is-dark {
@@ -6532,24 +6539,50 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
   color: #e6e2dc;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 36px -16px rgba(0, 0, 0, 0.7);
 }
-.ptx-policy-menu.is-dark .ptx-policy-head { border-bottom-color: rgba(255, 255, 255, 0.1); }
-.ptx-policy-menu.is-dark .ptx-policy-who { color: #b6b1ab; }
-.ptx-policy-menu.is-dark .ptx-policy-tip { color: #8c8781; }
-.ptx-policy-menu.is-dark .ptx-policy-sec { border-bottom-color: rgba(255, 255, 255, 0.07); }
-.ptx-policy-menu.is-dark .ptx-policy-toggle { color: #ddd8d2; }
-.ptx-policy-menu.is-dark input,
-.ptx-policy-menu.is-dark .ptx-policy-input {
+.ptx-policy-menu button { font: inherit; }
+.ptx-policy-menu button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(109, 139, 123, 0.24); }
+.ptx-policy-menu button:disabled { opacity: 0.5; cursor: default; }
+.ptx-policy-menu.is-dark .ptx-policy-head { border-bottom-color: rgba(255, 255, 255, 0.08); }
+.ptx-policy-menu.is-dark .ptx-policy-eyebrow { color: #8c8781; }
+.ptx-policy-menu.is-dark .ptx-policy-who { color: #dcd8d2; }
+.ptx-policy-menu.is-dark .ptx-policy-sec-title { color: #ddd8d2; }
+.ptx-policy-menu.is-dark .ptx-policy-sec + .ptx-policy-sec { border-top-color: rgba(255, 255, 255, 0.07); }
+.ptx-policy-menu.is-dark .ptx-policy-clear { color: #9db3a6; }
+.ptx-policy-menu.is-dark .ptx-policy-clear:hover { color: #bcd0c2; }
+.ptx-policy-menu.is-dark .ptx-policy-input,
+.ptx-policy-menu.is-dark .ptx-policy-stepper {
   background: #38383d;
   border-color: #4a4a50;
   color: #e6e2dc;
 }
-.ptx-policy-menu.is-dark input::placeholder { color: #7b766f; }
-.ptx-policy-menu.is-dark .ptx-policy-cancel {
-  background: #38383d;
+.ptx-policy-menu.is-dark .ptx-policy-input::placeholder { color: #7b766f; }
+.ptx-policy-menu.is-dark .ptx-policy-stepper:focus-within {
+  border-color: #6f8a7c;
+  box-shadow: 0 0 0 2px rgba(140, 154, 143, 0.2);
+}
+.ptx-policy-menu.is-dark .ptx-policy-chip { border-color: rgba(255, 255, 255, 0.12); color: #b6b1ab; }
+.ptx-policy-menu.is-dark .ptx-policy-chip:hover { background: #414147; color: #dfe9e2; }
+.ptx-policy-menu.is-dark .ptx-policy-field-label { color: #b6b1ab; }
+.ptx-policy-menu.is-dark .ptx-policy-count { color: #e6e2dc; }
+.ptx-policy-menu.is-dark .ptx-policy-count.is-unlimited { color: #7b766f; }
+.ptx-policy-menu.is-dark .ptx-policy-step { color: #b6b1ab; }
+.ptx-policy-menu.is-dark .ptx-policy-step:hover { background: #414147; color: #e6e2dc; }
+.ptx-policy-menu.is-dark .ptx-policy-hint { color: #8c8781; }
+.ptx-policy-menu.is-dark .ptx-policy-blocked { color: #d3bb94; }
+.ptx-policy-menu.is-dark .ptx-policy-footnote { color: #8c8781; }
+.ptx-policy-menu.is-dark .ptx-policy-error { color: #e39aa1; }
+.ptx-policy-menu.is-dark .ptx-policy-actions button {
   border-color: #4a4a50;
+  background: transparent;
   color: #ddd8d2;
 }
-.ptx-policy-menu.is-dark .ptx-policy-save { background: #8c9a8f; color: #20241f; }
+.ptx-policy-menu.is-dark .ptx-policy-actions button:hover { background: #414147; }
+.ptx-policy-menu.is-dark .ptx-policy-actions .ptx-policy-save {
+  border-color: transparent;
+  background: #8c9a8f;
+  color: #20241f;
+}
+.ptx-policy-menu.is-dark .ptx-policy-actions .ptx-policy-save:hover { background: #9aa89d; }
 .ptx-policy-menu.is-dark .ptx-policy-target {
   background: #38383d;
   border-color: #4a4a50;
@@ -6559,56 +6592,151 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
 .ptx-policy-menu.is-dark .ptx-policy-target.is-set { border-color: #6f8a7c; color: #b3c8bc; }
 .ptx-policy-menu.is-dark .ptx-policy-target.is-set::before { background: #8c9a8f; }
 .ptx-policy-menu .ptx-policy-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 7px;
-  border-bottom: 1px solid rgba(74, 84, 76, 0.1);
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(74, 84, 76, 0.08);
+}
+.ptx-policy-menu .ptx-policy-eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: #8b948d;
 }
 .ptx-policy-menu .ptx-policy-who {
+  display: block;
+  padding-right: 16px;
   font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  font-size: 11px;
-  color: #4d5a51;
+  font-size: 12px;
+  color: #3c4740;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ptx-policy-menu .ptx-policy-tip { flex: none; font-size: 10.5px; letter-spacing: 0.04em; color: #8b948d; }
-.ptx-policy-menu .ptx-policy-sec { border-bottom: 1px solid rgba(74, 84, 76, 0.08); }
-.ptx-policy-menu .ptx-policy-toggle {
+.ptx-policy-menu .ptx-policy-sec { margin-top: 12px; }
+.ptx-policy-menu .ptx-policy-sec + .ptx-policy-sec {
+  padding-top: 12px;
+  border-top: 1px solid rgba(74, 84, 76, 0.08);
+}
+.ptx-policy-menu .ptx-policy-sec-head {
   display: flex;
-  width: 100%;
   align-items: center;
-  gap: 6px;
-  padding: 6px 0;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ptx-policy-menu .ptx-policy-sec-title { font-size: 12px; font-weight: 600; color: #3c4740; }
+.ptx-policy-menu .ptx-policy-clear {
+  padding: 0;
   border: 0;
   background: none;
-  color: #3c4740;
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
+  color: #5f7d6d;
+  font-size: 11px;
+  line-height: 1.4;
   cursor: pointer;
 }
-.ptx-policy-menu .ptx-policy-toggle::before {
-  content: "";
-  width: 0;
-  height: 0;
-  border-left: 4px solid #8b948d;
-  border-top: 3.5px solid transparent;
-  border-bottom: 3.5px solid transparent;
-  transition: transform 0.16s ease;
+.ptx-policy-menu .ptx-policy-clear:hover { color: #2f5b45; }
+.ptx-policy-menu .ptx-policy-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid rgba(74, 84, 76, 0.2);
+  border-radius: 7px;
+  background: #fffefb;
+  color: #333b35;
+  font: 12.5px/1 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  outline: none;
 }
-.ptx-policy-menu .ptx-policy-sec.is-open .ptx-policy-toggle::before { transform: rotate(90deg); }
-.ptx-policy-menu .ptx-policy-body { display: none; padding: 0 0 8px 10px; }
-.ptx-policy-menu .ptx-policy-sec.is-open .ptx-policy-body { display: block; }
+.ptx-policy-menu .ptx-policy-input:focus {
+  border-color: rgba(109, 139, 123, 0.62);
+  box-shadow: 0 0 0 2px rgba(109, 139, 123, 0.14);
+}
+.ptx-policy-menu .ptx-policy-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ptx-policy-menu .ptx-policy-chip {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid rgba(74, 84, 76, 0.16);
+  border-radius: 6px;
+  background: transparent;
+  color: #5f6b63;
+  font-size: 11.5px;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ptx-policy-menu .ptx-policy-chip:hover {
+  border-color: rgba(109, 139, 123, 0.5);
+  background: #eef3ef;
+  color: #2f5b45;
+}
+.ptx-policy-menu .ptx-policy-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ptx-policy-menu .ptx-policy-field + .ptx-policy-field { margin-top: 8px; }
+.ptx-policy-menu .ptx-policy-field-label { font-size: 12px; color: #5f6b63; }
+.ptx-policy-menu .ptx-policy-stepper {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 104px;
+  height: 28px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid rgba(74, 84, 76, 0.2);
+  border-radius: 7px;
+  background: #fffefb;
+}
+.ptx-policy-menu .ptx-policy-step {
+  flex: 0 0 30px;
+  width: 30px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #5f6b63;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ptx-policy-menu .ptx-policy-step:hover { background: #eef3ef; color: #2f5b45; }
+.ptx-policy-menu .ptx-policy-count {
+  flex: 1 1 auto;
+  width: 44px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid rgba(74, 84, 76, 0.12);
+  border-right: 1px solid rgba(74, 84, 76, 0.12);
+  border-radius: 0;
+  background: transparent;
+  color: #333b35;
+  font: 12.5px/1 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  text-align: center;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: textfield;
+}
+.ptx-policy-menu .ptx-policy-count::-webkit-outer-spin-button,
+.ptx-policy-menu .ptx-policy-count::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ptx-policy-menu .ptx-policy-count.is-unlimited { color: #9aa39c; }
+.ptx-policy-menu .ptx-policy-count:focus { outline: none; }
+.ptx-policy-menu .ptx-policy-stepper:focus-within {
+  border-color: rgba(109, 139, 123, 0.62);
+  box-shadow: 0 0 0 2px rgba(109, 139, 123, 0.14);
+}
 .ptx-policy-menu .ptx-policy-hint { margin: 4px 0 0; font-size: 10.5px; line-height: 1.5; color: #8b948d; }
 .ptx-policy-menu .ptx-policy-blocked { margin-top: 9px; font-size: 11px; color: #6f5a3c; white-space: normal; }
 .ptx-policy-menu .ptx-policy-targets {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 9px 0 2px;
+  padding: 2px 0 0;
 }
 .ptx-policy-menu .ptx-policy-target {
   max-width: 148px;
@@ -6637,54 +6765,39 @@ const TAG_POLICY_STYLES = `.ptx-policy-menu {
   background: #6d8b7b;
   vertical-align: middle;
 }
-.ptx-policy-menu .ptx-policy-field { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
-.ptx-policy-menu .ptx-policy-field > span { color: #5f6b63; }
-.ptx-policy-menu input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid rgba(74, 84, 76, 0.2);
-  border-radius: 6px;
-  background: #fffefb;
-  color: #333b35;
-  font: 11.5px/1 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  outline: none;
-}
-.ptx-policy-menu .ptx-policy-field input { width: 74px; text-align: right; }
-.ptx-policy-menu input:focus { border-color: rgba(109, 139, 123, 0.62); box-shadow: 0 0 0 2px rgba(109, 139, 123, 0.14); }
 .ptx-policy-menu .ptx-policy-error {
   display: none;
-  margin-top: 7px;
-  padding: 4px 7px;
-  border-radius: 5px;
-  background: rgba(168, 87, 95, 0.08);
-  color: #a8575f;
   font-size: 11px;
-  line-height: 1.5;
+  line-height: 1.45;
+  color: #a8575f;
+  word-break: break-word;
 }
 .ptx-policy-menu .ptx-policy-error.is-visible { display: block; }
-.ptx-policy-menu .ptx-policy-actions { display: flex; justify-content: flex-end; gap: 7px; padding-top: 9px; }
+.ptx-policy-menu .ptx-policy-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; }
+.ptx-policy-menu .ptx-policy-foot-left { flex: 1 1 auto; min-width: 0; }
+.ptx-policy-menu .ptx-policy-footnote { display: block; font-size: 11px; line-height: 1.4; color: #9aa39c; }
+.ptx-policy-menu .ptx-policy-footnote.is-hidden { display: none; }
+.ptx-policy-menu .ptx-policy-actions { display: flex; flex: none; justify-content: flex-end; gap: 8px; }
 .ptx-policy-menu .ptx-policy-actions button {
-  height: 26px;
+  height: 28px;
   padding: 0 12px;
   border: 1px solid rgba(74, 84, 76, 0.18);
   border-radius: 7px;
-  background: #f2f1ec;
+  background: transparent;
   color: #4d5a51;
-  font: inherit;
   font-size: 11.5px;
+  line-height: 1;
   cursor: pointer;
 }
-.ptx-policy-menu .ptx-policy-actions button:hover { background: #ecebe5; }
-.ptx-policy-menu .ptx-policy-save {
-  border-color: rgba(109, 139, 123, 0.42);
-  background: #e7efe9;
-  color: #2f5b45;
+.ptx-policy-menu .ptx-policy-actions button:hover { background: #f2f1ec; }
+.ptx-policy-menu .ptx-policy-actions .ptx-policy-save {
+  border-color: transparent;
+  background: #5f7d6d;
+  color: #fffefb;
   font-weight: 600;
 }
-.ptx-policy-menu .ptx-policy-save:hover { background: #dfe9e2; }
-.ptx-policy-menu .ptx-policy-save.is-busy { opacity: 0.66; cursor: default; }
+.ptx-policy-menu .ptx-policy-actions .ptx-policy-save:hover { background: #547060; }
+.ptx-policy-menu .ptx-policy-actions .ptx-policy-save.is-busy { opacity: 0.5; cursor: default; }
 .el-tag[data-ptx-policy]::after {
   content: attr(data-ptx-policy);
   margin-left: 6px;
@@ -7040,11 +7153,6 @@ function createTagPolicyMenu(options) {
     if (event && (event.key === 'Escape' || event.key === 'Esc')) closeMenu();
   }
 
-  function readCount(value) {
-    const parsed = Math.trunc(Number(value));
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  }
-
   /* 指针坐标定位 + 视口钳制：贴右边 / 底边时向内收，不把按钮推出屏外。 */
   function placeMenu(root, x, y) {
     const vw = (win && Number(win.innerWidth)) || 1024;
@@ -7117,7 +7225,7 @@ function createTagPolicyMenu(options) {
     const head = doc.createElement('div');
     head.className = 'ptx-policy-head';
     const tipNode = doc.createElement('span');
-    tipNode.className = 'ptx-policy-tip';
+    tipNode.className = 'ptx-policy-eyebrow';
     tipNode.textContent = '选择目标';
     const who = doc.createElement('span');
     who.className = 'ptx-policy-who';
@@ -7220,13 +7328,13 @@ function createTagPolicyMenu(options) {
 
     const head = doc.createElement('div');
     head.className = 'ptx-policy-head';
-    const tipNode = doc.createElement('span');
-    tipNode.className = 'ptx-policy-tip';
-    tipNode.textContent = '投递策略';
+    const eyebrow = doc.createElement('span');
+    eyebrow.className = 'ptx-policy-eyebrow';
+    eyebrow.textContent = '投递策略';
     const who = doc.createElement('span');
     who.className = 'ptx-policy-who';
     who.textContent = info.source + ' → ' + info.target;
-    head.appendChild(tipNode);
+    head.appendChild(eyebrow);
     head.appendChild(who);
     root.appendChild(head);
 
@@ -7258,69 +7366,154 @@ function createTagPolicyMenu(options) {
     const cronInput = doc.createElement('input');
     cronInput.setAttribute('type', 'text');
     cronInput.setAttribute('spellcheck', 'false');
+    cronInput.setAttribute('autocomplete', 'off');
+    cronInput.setAttribute('aria-label', '投递时间（cron 表达式）');
     cronInput.className = 'ptx-policy-input ptx-policy-cron';
     cronInput.setAttribute('placeholder', '0 22 * * *');
     cronInput.value = policy.cron;
 
-    const cronBody = doc.createElement('div');
-    cronBody.className = 'ptx-policy-body';
-    cronBody.appendChild(cronInput);
-    for (const hint of ['每天 22:00 → 0 22 * * *', '每周一 09:00 → 0 9 * * 1', '留空 = 立即投']) {
-      const line = doc.createElement('p');
-      line.className = 'ptx-policy-hint';
-      line.textContent = hint;
-      cronBody.appendChild(line);
-    }
+    const timeSec = doc.createElement('div');
+    timeSec.className = 'ptx-policy-sec ptx-policy-sec-time';
+    const timeHead = doc.createElement('div');
+    timeHead.className = 'ptx-policy-sec-head';
+    const timeTitle = doc.createElement('span');
+    timeTitle.className = 'ptx-policy-sec-title';
+    timeTitle.textContent = '投递时间';
+    const clearBtn = doc.createElement('button');
+    clearBtn.setAttribute('type', 'button');
+    clearBtn.className = 'ptx-policy-clear';
+    clearBtn.textContent = '立即投';
+    clearBtn.addEventListener('click', (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      /* 清空即「立即投」：只改输入框，是否落盘仍由用户点「保存」决定。 */
+      cronInput.value = '';
+    });
+    timeHead.appendChild(timeTitle);
+    timeHead.appendChild(clearBtn);
 
-    function countField(labelText, className, value) {
-      const field = doc.createElement('label');
-      field.className = 'ptx-policy-field';
-      const label = doc.createElement('span');
-      label.textContent = labelText;
-      const input = doc.createElement('input');
-      input.setAttribute('type', 'number');
-      input.setAttribute('min', '0');
-      input.setAttribute('step', '1');
-      input.className = 'ptx-policy-input ' + className;
-      input.value = String(value || 0);
-      field.appendChild(label);
-      field.appendChild(input);
-      return { field, input };
-    }
-
-    const perDayField = countField('词条/日', 'ptx-policy-perday', policy.perDay);
-    const perWeekField = countField('周报/周', 'ptx-policy-perweek', policy.perWeek);
-    const limitBody = doc.createElement('div');
-    limitBody.className = 'ptx-policy-body';
-    limitBody.appendChild(perDayField.field);
-    limitBody.appendChild(perWeekField.field);
-    const limitHint = doc.createElement('p');
-    limitHint.className = 'ptx-policy-hint';
-    limitHint.textContent = '0 = 不限';
-    limitBody.appendChild(limitHint);
-
-    function section(title, body, open) {
-      const wrap = doc.createElement('div');
-      wrap.className = 'ptx-policy-sec' + (open ? ' is-open' : '');
-      const toggle = doc.createElement('button');
-      toggle.setAttribute('type', 'button');
-      toggle.className = 'ptx-policy-toggle';
-      toggle.textContent = title;
-      toggle.addEventListener('click', (event) => {
+    const chips = doc.createElement('div');
+    chips.className = 'ptx-policy-chips';
+    for (const preset of TAG_POLICY_CRON_PRESETS) {
+      const chip = doc.createElement('button');
+      chip.setAttribute('type', 'button');
+      chip.className = 'ptx-policy-chip';
+      chip.setAttribute('data-ptx-cron', preset.cron);
+      chip.textContent = preset.label;
+      chip.addEventListener('click', (event) => {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
-        wrap.classList.toggle('is-open', !wrap.classList.contains('is-open'));
+        /* 预设只填值（保存前的预览），不发请求、不收起菜单。 */
+        cronInput.value = preset.cron;
       });
-      wrap.appendChild(toggle);
-      wrap.appendChild(body);
-      return wrap;
+      chips.appendChild(chip);
     }
 
-    root.appendChild(section('投递时间', cronBody, policy.cron !== ''));
-    root.appendChild(section('限量', limitBody, policy.perDay > 0 || policy.perWeek > 0));
+    timeSec.appendChild(timeHead);
+    timeSec.appendChild(cronInput);
+    timeSec.appendChild(chips);
+
+    /* 数字控件：`− [ n ] +` 三段。0 展示为「不限」，聚焦 / 点击时换回可编辑的 `0`；
+       `+` / `−` 在 0 与上限处钳制（值域由调用方给）。 */
+    function countField(labelText, base, value, max) {
+      const field = doc.createElement('div');
+      field.className = 'ptx-policy-field ptx-policy-field-' + base;
+      const label = doc.createElement('span');
+      label.className = 'ptx-policy-field-label';
+      label.textContent = labelText;
+
+      const stepper = doc.createElement('div');
+      stepper.className = 'ptx-policy-stepper';
+
+      const down = doc.createElement('button');
+      down.setAttribute('type', 'button');
+      down.className = 'ptx-policy-step ptx-policy-step-down ptx-policy-' + base + '-down';
+      down.setAttribute('aria-label', '减少' + labelText);
+      down.textContent = '−';
+
+      const input = doc.createElement('input');
+      input.setAttribute('type', 'text');
+      input.setAttribute('inputmode', 'numeric');
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('aria-label', labelText);
+      input.className = 'ptx-policy-count ptx-policy-' + base;
+
+      const up = doc.createElement('button');
+      up.setAttribute('type', 'button');
+      up.className = 'ptx-policy-step ptx-policy-step-up ptx-policy-' + base + '-up';
+      up.setAttribute('aria-label', '增加' + labelText);
+      up.textContent = '+';
+
+      const clamp = (raw) => {
+        const parsed = Math.trunc(Number(raw));
+        return Math.min(max, Math.max(0, Number.isFinite(parsed) ? parsed : 0));
+      };
+      let current = clamp(value);
+      const render = () => {
+        const unlimited = current === 0;
+        input.value = unlimited ? '不限' : String(current);
+        input.classList.toggle('is-unlimited', unlimited);
+        down.disabled = current <= 0;
+        up.disabled = current >= max;
+      };
+      const commit = (raw) => {
+        current = clamp(raw);
+        render();
+      };
+      /* 输入框里可能是「不限」：解析失败按 0，绝不把 NaN 带进保存。 */
+      const read = () => clamp(input.value);
+      const reveal = () => {
+        if (current !== 0) return;
+        input.value = '0';
+        input.classList.remove('is-unlimited');
+      };
+      input.addEventListener('focus', reveal);
+      input.addEventListener('click', reveal);
+      input.addEventListener('blur', () => commit(input.value));
+      down.addEventListener('click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        commit(read() - 1);
+      });
+      up.addEventListener('click', (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        commit(read() + 1);
+      });
+
+      stepper.appendChild(down);
+      stepper.appendChild(input);
+      stepper.appendChild(up);
+      field.appendChild(label);
+      field.appendChild(stepper);
+      render();
+      return { field, read };
+    }
+
+    const limitSec = doc.createElement('div');
+    limitSec.className = 'ptx-policy-sec ptx-policy-sec-limit';
+    const limitHead = doc.createElement('div');
+    limitHead.className = 'ptx-policy-sec-head';
+    const limitTitle = doc.createElement('span');
+    limitTitle.className = 'ptx-policy-sec-title';
+    limitTitle.textContent = '限量';
+    limitHead.appendChild(limitTitle);
+    limitSec.appendChild(limitHead);
+
+    /* 值域：词条每天最多 1000、周报每周最多 100（与服务端一致的量级护栏）。 */
+    const perDayField = countField('词条 / 日', 'perday', policy.perDay, 1000);
+    const perWeekField = countField('周报 / 周', 'perweek', policy.perWeek, 100);
+    limitSec.appendChild(perDayField.field);
+    limitSec.appendChild(perWeekField.field);
+
+    root.appendChild(timeSec);
+    root.appendChild(limitSec);
 
     const errorNode = doc.createElement('div');
     errorNode.className = 'ptx-policy-error';
-    root.appendChild(errorNode);
+    const note = doc.createElement('span');
+    note.className = 'ptx-policy-footnote';
+    note.textContent = '0 = 不限 · 空 = 立即投';
+    const footLeft = doc.createElement('div');
+    footLeft.className = 'ptx-policy-foot-left';
+    footLeft.appendChild(note);
+    footLeft.appendChild(errorNode);
 
     const actions = doc.createElement('div');
     actions.className = 'ptx-policy-actions';
@@ -7338,11 +7531,19 @@ function createTagPolicyMenu(options) {
     saveBtn.textContent = '保存';
     actions.appendChild(cancelBtn);
     actions.appendChild(saveBtn);
-    root.appendChild(actions);
 
+    const foot = doc.createElement('div');
+    foot.className = 'ptx-policy-foot';
+    foot.appendChild(footLeft);
+    foot.appendChild(actions);
+    root.appendChild(foot);
+
+    /* 错误占底部左侧说明的位置：有错误时收起说明，成功后恢复。 */
     const showError = (text) => {
-      errorNode.textContent = text;
-      errorNode.classList.toggle('is-visible', !!text);
+      const message = text == null ? '' : String(text);
+      errorNode.textContent = message;
+      errorNode.classList.toggle('is-visible', !!message);
+      note.classList.toggle('is-hidden', !!message);
     };
 
     let saving = false;
@@ -7359,8 +7560,8 @@ function createTagPolicyMenu(options) {
         source: info.source,
         target: info.target,
         cron: String(cronInput.value == null ? '' : cronInput.value).trim(),
-        perDay: readCount(perDayField.input.value),
-        perWeek: readCount(perWeekField.input.value),
+        perDay: perDayField.read(),
+        perWeek: perWeekField.read(),
       };
       showError('');
       saving = true;

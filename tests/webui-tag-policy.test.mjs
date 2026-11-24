@@ -421,15 +421,34 @@ test('TAG-02: 右键在指针坐标弹菜单，菜单项正确，换标签时菜
   assert.equal(menus[0].style.left, '320px');
   assert.equal(menus[0].style.top, '210px');
 
-  const toggles = menus[0].querySelectorAll('.ptx-policy-toggle').map((node) => node.textContent);
-  assert.deepEqual(toggles, ['投递时间', '限量']);
+  const titles = menus[0].querySelectorAll('.ptx-policy-sec-title').map((node) => node.textContent);
+  assert.deepEqual(titles, ['投递时间', '限量'], '两个区块始终展开，各有一个小标题');
+  assert.equal(menus[0].querySelectorAll('.ptx-policy-toggle').length, 0, '不再有折叠头');
+  assert.equal(menus[0].querySelector('.ptx-policy-eyebrow').textContent, '投递策略', '第一行是弱色小字标签');
   assert.ok(menus[0].querySelector('.ptx-policy-cron'), '投递时间下要有 cron 输入框');
   assert.equal(menus[0].querySelector('.ptx-policy-cron').getAttribute('placeholder'), '0 22 * * *');
-  assert.ok(menus[0].querySelector('.ptx-policy-perday'), '限量下要有词条/日');
-  assert.ok(menus[0].querySelector('.ptx-policy-perweek'), '限量下要有周报/周');
+  assert.equal(menus[0].querySelector('.ptx-policy-clear').textContent, '立即投', '定时区右侧是清空入口');
+  assert.deepEqual(
+    menus[0].querySelectorAll('.ptx-policy-chip').map((node) => node.textContent),
+    ['每天 22:00', '每周一 09:00', '每 6 小时'],
+    '三行说明换成预设 chips',
+  );
+  assert.ok(menus[0].querySelector('.ptx-policy-perday'), '限量下要有词条 / 日');
+  assert.ok(menus[0].querySelector('.ptx-policy-perweek'), '限量下要有周报 / 周');
+  assert.ok(menus[0].querySelector('.ptx-policy-perday-up'), '数字控件有 + 按钮');
+  assert.ok(menus[0].querySelector('.ptx-policy-perday-down'), '数字控件有 − 按钮');
+  assert.match(menus[0].querySelector('.ptx-policy-footnote').textContent, /0 = 不限 · 空 = 立即投/);
   assert.ok(menus[0].querySelector('.ptx-policy-save'));
   assert.ok(menus[0].querySelector('.ptx-policy-cancel'));
   assert.match(menus[0].querySelector('.ptx-policy-who').textContent, /111111 → 甲群/);
+
+  /* 视觉契约：固定 304px、无原生数字 spinner、关键新增元素都有深色变体。 */
+  const styles = client.api.TAG_POLICY_STYLES;
+  assert.match(styles, /width: 304px;/, '菜单宽度固定 304px');
+  assert.match(styles, /\.ptx-policy-count[^{]*\{[^}]*appearance: none/, '数字控件关掉原生 spinner');
+  for (const part of ['ptx-policy-chip', 'ptx-policy-stepper', 'ptx-policy-footnote', 'ptx-policy-clear']) {
+    assert.match(styles, new RegExp(`\\.ptx-policy-menu\\.is-dark \\.${part}`), `${part} 缺深色变体`);
+  }
 
   /* 菜单的两种常规退场：Esc 与点击菜单外。 */
   client.document.body.dispatchEvent(makeEvent('keydown', { key: 'Escape' }));
@@ -502,6 +521,7 @@ test('TAG-04: 服务端 400 的原因显示在菜单里，后缀不变', async (
   const error = menuAfter.querySelector('.ptx-policy-error');
   assert.ok(error.classList.contains('is-visible'));
   assert.match(error.textContent, /cron 非法：字段数必须是 5/);
+  assert.ok(menuAfter.querySelector('.ptx-policy-footnote').classList.contains('is-hidden'), '错误顶替底部说明');
   assert.equal(row.tag.getAttribute('data-ptx-policy'), '0 22 * * *·3/1', '失败不得改写后缀');
   assert.equal(client.calls.writes.length, 1);
 });
@@ -640,7 +660,7 @@ test('TAG-11: `+ N` 折叠标签被识别并绑定，右键列出该行全部目
   assert.ok(picker, '右键折叠标签要弹「选择投递目标」');
   assert.equal(picker.style.left, '512px');
   assert.equal(picker.querySelector('.ptx-policy-who').textContent, '111111');
-  assert.equal(picker.querySelector('.ptx-policy-tip').textContent, '选择目标');
+  assert.equal(picker.querySelector('.ptx-policy-eyebrow').textContent, '选择目标');
 
   await flush();
   const targets = picker.querySelectorAll('.ptx-policy-target').map((node) => node.textContent);
@@ -769,4 +789,99 @@ test('TAG-14: tag 为 null 的保存路径不回写后缀、不抛错，但更�
   /* 再点开同一条策略，回显新值（缓存已更新）。 */
   client.menu.openMenu(null, { source: '111111', target: '乙群', key: '111111\u0000乙群' }, 300, 200);
   assert.equal(client.document.querySelector('.ptx-policy-cron').value, '0 7 * * *');
+});
+
+test('TAG-15: 预设 chip 只把 cron 填进输入框，不发请求', async () => {
+  const client = setup({
+    policies: [{ source: '111111', target: '甲群', cron: '', perDay: 0, perWeek: 0 }],
+  });
+  const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
+  client.menu.attach();
+  await client.menu.refresh();
+
+  row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
+  const menu = client.document.querySelector('.ptx-policy-menu');
+  const cron = menu.querySelector('.ptx-policy-cron');
+  const chips = menu.querySelectorAll('.ptx-policy-chip');
+  assert.equal(chips.length, 3);
+
+  const presets = [
+    ['每天 22:00', '0 22 * * *'],
+    ['每周一 09:00', '0 9 * * 1'],
+    ['每 6 小时', '0 */6 * * *'],
+  ];
+  for (let i = 0; i < presets.length; i += 1) {
+    assert.equal(chips[i].textContent, presets[i][0]);
+    cron.value = '0 1 * * *';
+    chips[i].dispatchEvent(makeEvent('click'));
+    assert.equal(cron.value, presets[i][1], `点「${presets[i][0]}」要填入对应 cron`);
+    assert.equal(chips[i].getAttribute('data-ptx-cron'), presets[i][1]);
+  }
+
+  /* 「立即投」清空 cron，同样不落盘。 */
+  menu.querySelector('.ptx-policy-clear').dispatchEvent(makeEvent('click'));
+  assert.equal(cron.value, '', '立即投 = 清空 cron');
+
+  assert.equal(client.calls.writes.length, 0, '填值 / 清空都不许直接 POST');
+  assert.equal(client.calls.reads, 1, '预设也不触发额外的策略读取');
+  assert.equal(client.document.querySelectorAll('.ptx-policy-menu').length, 1, '填值后菜单仍然开着');
+});
+
+test('TAG-16: 数字控件在 0 与上限处钳制，0 显示「不限」，点开变 0', async () => {
+  const client = setup({});
+  const [row] = buildSubscriptionTable(client.document, [{ source: '111111', target: '甲群' }]);
+  client.menu.attach();
+  await client.menu.refresh();
+
+  row.tag.dispatchEvent(makeEvent('contextmenu', { clientX: 200, clientY: 160 }));
+  const menu = client.document.querySelector('.ptx-policy-menu');
+  const perDay = menu.querySelector('.ptx-policy-perday');
+  const perWeek = menu.querySelector('.ptx-policy-perweek');
+  const dayUp = menu.querySelector('.ptx-policy-perday-up');
+  const dayDown = menu.querySelector('.ptx-policy-perday-down');
+  const weekUp = menu.querySelector('.ptx-policy-perweek-up');
+  const weekDown = menu.querySelector('.ptx-policy-perweek-down');
+
+  assert.equal(perDay.value, '不限', '词条为 0 时显示「不限」');
+  assert.equal(perDay.classList.contains('is-unlimited'), true, '「不限」是弱色态');
+  assert.equal(dayDown.disabled, true, '0 时减号禁用');
+  dayDown.dispatchEvent(makeEvent('click'));
+  assert.equal(perDay.value, '不限', '0 不会再往下减');
+
+  perDay.dispatchEvent(makeEvent('click'));
+  assert.equal(perDay.value, '0', '点进输入框切回可编辑的 0');
+  assert.equal(perDay.classList.contains('is-unlimited'), false);
+
+  dayUp.dispatchEvent(makeEvent('click'));
+  assert.equal(perDay.value, '1', '+ 从 0 加到 1');
+
+  perDay.value = '1000';
+  dayUp.dispatchEvent(makeEvent('click'));
+  assert.equal(perDay.value, '1000', '词条上限 1000');
+  assert.equal(dayUp.disabled, true, '到上限后加号禁用');
+  perDay.value = '5000';
+  perDay.dispatchEvent(makeEvent('click'));
+  dayUp.dispatchEvent(makeEvent('click'));
+  assert.equal(perDay.value, '1000', '手输超限也钳到 1000');
+
+  assert.equal(perWeek.value, '不限', '周报为 0 时也显示「不限」');
+  perWeek.dispatchEvent(makeEvent('focus'));
+  assert.equal(perWeek.value, '0', '聚焦同样切回 0');
+  perWeek.value = '100';
+  weekUp.dispatchEvent(makeEvent('click'));
+  assert.equal(perWeek.value, '100', '周报上限 100');
+  assert.equal(weekUp.disabled, true);
+  weekDown.dispatchEvent(makeEvent('click'));
+  assert.equal(perWeek.value, '99', '− 回落到 99');
+
+  /* 保存读的是控件真值（不是「不限」这段展示文案）。 */
+  menu.querySelector('.ptx-policy-save').dispatchEvent(makeEvent('click'));
+  await flush();
+  assert.deepEqual(client.calls.writes[0], {
+    source: '111111',
+    target: '甲群',
+    cron: '',
+    perDay: 1000,
+    perWeek: 99,
+  });
 });
