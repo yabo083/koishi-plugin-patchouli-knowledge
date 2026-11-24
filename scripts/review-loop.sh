@@ -129,8 +129,15 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   esac
 
   # 触发失败不能当成跑完：水位已推进，退出码却是 0 会让「本轮已发布」看起来像「循环收敛」。
-  if ! gh pr comment "$PR" --body "@codex review" >/dev/null 2>&1; then
-    log "触发下一轮审查失败（gh pr comment 非零退出）：本轮已发布，修好 gh 后重跑"
+  # gh 偶尔瞬时失败（限流 / 网络抖动），重试三次再判死。
+  triggered=0
+  for attempt in 1 2 3; do
+    if gh pr comment "$PR" --body "@codex review" >/dev/null 2>&1; then triggered=1; break; fi
+    log "触发审查失败（第 $attempt 次），10 秒后重试"
+    sleep 10
+  done
+  if [ "$triggered" -ne 1 ]; then
+    log "触发下一轮审查失败（gh pr comment 三次非零退出）：本轮已发布，修好 gh 后重跑"
     exit 6
   fi
   log "已触发下一轮审查"
