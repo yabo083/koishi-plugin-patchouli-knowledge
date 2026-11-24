@@ -77,7 +77,7 @@ export interface TargetPolicy {
 | 周报与 cron | 周报仍由全局 `albumDelivery.cron` 取材，产物进队列按目标 `weeklyCron` 到点发；`fireKey` 保持取材时刻 |
 | 限量口径 | 按**事件 × （来源群 × 目标）**计数：词条 `entryId`、周报 `fireKey`；同一事件投多个目标时每个目标各判一次 |
 | 周期 | 词条按自然日（上海 00:00 切），周报按周一起算的自然周；惰性比较 `periodKey` 清零 |
-| 占额时机 | **到点判定**并占额：cron 把事件推到未来的那一段不占额；重试中的条目不重复判额 |
+| 占额时机 | **到点、渲染前判定**并占额：cron 把事件推到未来的那一段不占额；超额条目直接出队不渲染；重试中的条目不重复判额 |
 | 同目标间隔 | 入队时算进 `dueAt`：同一（来源群 × 目标）相邻两条至少 60–180 秒（1–3 分钟）随机（内部常量） |
 | 窗口 | 已删除。需要「只在某时段投」就写 cron（如 `0 22-23 * * *` 每小时的 0 分投） |
 | AIMD | 不接额度 |
@@ -90,7 +90,8 @@ drain 的单位是**一批**：
 
 ```ts
 const due = queue.takeDue(now, MAX_ITEMS_PER_BATCH, MAX_BYTES_PER_BATCH); // 20 条 / 8 MiB
-const rendered = await renderAll(due);                       // 每条一张图
+const { admitted, overQuota } = queue.filterByQuota(due, now); // 串行链内：判额、占额、超额出队
+const rendered = await renderAll(admitted);                    // 只渲染额度内的条目
 const deliveries = rendered.flatMap((r) => r.targets.map((t) => ({ target: t, ...r.payload })));
 const result = await deliverCardToTargets(ctx, deliveries);   // 一次 broadcast
 // 按 outcomes 逐（产物 × 目标）结算：成功出队，失败留队退避，不整批回滚
@@ -204,6 +205,9 @@ interface QueuedDelivery {
 | `SCHED-16` dispose | 定时器停止、不再发送 |
 | `SCHED-17` 目标失效 | 该目标出队并 warn，同批其他目标照常投 |
 | `SCHED-18` 跨来源独立 | 同一投递群在两个监听群下额度 / 间隔互不影响 |
+| `SCHED-19` 超额不渲染 | `perDay=2`、5 条同时到点：渲染桩只跑 2 次、3 条出队并 warn、`overQuota=3`、`deliver` 只收到 2 条 |
+| `SCHED-20` 重试不重复占额 | 首次投递失败退避，重试仍算同一额度（`attempts > 0` 跳过判额） |
+| `SCHED-21` 并发 drain | 串行链内判额 / 占额只跑一遍，同一额度不会被两轮 drain 各占一次 |
 | `POLICY-CRON-SPLIT-01` 两条 cron 分流 | 同一目标 `entryCron='0 22 * * *'` / `weeklyCron='0 9 * * 1'`：词条 `dueAt` = 当天 22:00，周报 = 下周一 09:00，两批各自到点才发 |
 | `POLICY-CRON-SPLIT-02` 旧数据迁移 | 只有 `cron` 的旧项读成 `entryCron`、`weeklyCron` 为空；新旧同时出现以 `entryCron` 为准 |
 | `POLICY-10..13` | 键形状、归一（含 `cronForKind`）、整表清洗与严格校验、周期键 |

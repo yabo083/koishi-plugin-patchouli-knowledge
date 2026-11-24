@@ -4,7 +4,8 @@
  * 设计要点（`docs/delivery-schedule.md` §3/§4）：
  *   - **排队不丢弃**：策略带 cron 的事件进队列等下一次触发，绝不让「讨论结束的时刻」决定词条可见性；
  *   - **限额按（来源群 × 目标）**：同一事件投三个目标 = 三条独立额度，各自扣一次；
- *   - **批量外发**：一批到期条目渲染后**一次** `broadcast`，按 `outcomes` 逐（产物 × 目标）结算，
+ *   - **先判额再渲染**：到点条目先过额度闸门，超额直接出队告警、不白渲染一张图；
+ *   - **批量外发**：额度内的条目渲染后**一次** `broadcast`，按 `outcomes` 逐（产物 × 目标）结算，
  *     成功出队、失败留队退避、不整批回滚；
  *   - **单定时器**：只有一条 wake 定时器指向队列里最早的 `dueAt`，没有任何轮询。
  *
@@ -161,6 +162,8 @@ export interface DeliveryDrainResult {
   failed: number;
   /** 本轮出队放弃的条数（渲染失败到上限 / 目标失效）。 */
   dropped: number;
+  /** 本轮因额度用尽而未渲染、直接出队的条数（事件已入库，只是没出卡）。 */
+  overQuota: number;
   /** 没有到期项 / 已在 drain / 已销毁。 */
   skipped: boolean;
 }
@@ -171,6 +174,11 @@ export interface DeliveryGateSnapshot {
   counters: DeliveryStateDoc['counters'];
   nextWakeAt: number | undefined;
   disposed: boolean;
+  /**
+   * 某（来源群 × 目标）当期已出卡数：读内存里的计数缓存，不额外读盘。
+   * 面板 / 日志用它回答「今天这个相册还剩几张」。
+   */
+  quotaUsed(kind: DeliveryKind, source: string, targetKey: string, at?: number): number;
 }
 
 interface QuotaStatus {
@@ -321,8 +329,11 @@ export class DeliveryGate {
    * 投递一批到期条目。
    *
    * 取到期项（`dueAt <= at`，≤20 条 / ≤8 MiB）→ 按（来源群 × 目标）判 `perDay` / `perWeek`
-   * 额度（用尽即出队告警，不再排队）→ 渲染（同一事件多目标只渲一次）→ **一次** 批量外发 →
+   * 额度（用尽即出队告警，**不再渲染**）→ 渲染（同一事件多目标只渲一次）→ **一次** 批量外发 →
    * 按 `outcomes` 逐条结算（成功出队、失败留队退避、目标失效出队）→ 落盘 → 重排 wake。
+   *
+   * 判额 / 占额与出队都在串行链内完成：并发 drain 看到的永远是同一条队列与同一份计数，
+   * 不会把同一条额度占两次。
    */
   async drain(at = this.clock()): Promise<DeliveryDrainResult> {
     const idle: DeliveryDrainResult = {
@@ -331,6 +342,7 @@ export class DeliveryGate {
       delivered: 0,
       failed: 0,
       dropped: 0,
+      overQuota: 0,
       skipped: true,
     };
     if (this.disposed || this.draining) return idle;
@@ -340,14 +352,15 @@ export class DeliveryGate {
       // 额度在到点这一刻判定，所以策略缓存必须先刷新：面板刚存的 cron / 额度本轮就生效。
       const taken = await this.enqueue(async () => {
         await this.refreshPolicies();
-        return this.takeDue(at);
+        const due = this.takeDue(at);
+        return this.filterByQuota(due, at);
       });
-      if (taken.due.length === 0) {
-        if (taken.dropped === 0) return idle;
+      if (taken.admitted.length === 0) {
+        if (taken.overQuota === 0) return idle;
         await this.persist();
-        return { ...idle, dropped: taken.dropped, skipped: false };
+        return { ...idle, overQuota: taken.overQuota, skipped: false };
       }
-      const batch = taken.due;
+      const batch = taken.admitted;
       const rendered = await this.renderBatch(batch);
       const prepared = rendered.ready;
       let outcomes: readonly DeliveryOutcomeLike[] = [];
@@ -376,10 +389,9 @@ export class DeliveryGate {
         }
       }
       const settled = await this.enqueue(() => this.settle(at, prepared, outcomes, rendered.failures));
-      settled.dropped += taken.dropped;
       // 落盘在串行链外：一次慢盘写不该挡住新的 `offer`（队列已经定序，写谁都是全量快照）。
       await this.persist();
-      return settled;
+      return { ...settled, overQuota: taken.overQuota };
     } finally {
       this.draining = false;
       this.arm();
@@ -420,6 +432,7 @@ export class DeliveryGate {
       ),
       nextWakeAt: this.nextWakeAt(),
       disposed: this.disposed,
+      quotaUsed: (kind, source, targetKey, at = this.clock()) => this.quotaUsed(kind, source, targetKey, at),
     };
   }
 
@@ -507,6 +520,12 @@ export class DeliveryGate {
     this.state.counters[counterKey(kind, key)] = { periodKey: quota.periodKey, used: quota.used + 1 };
   }
 
+  /** 当期已出卡数（只读缓存；`limit <= 0` 的无限量目标按 0 算，与计数口径一致）。 */
+  private quotaUsed(kind: DeliveryKind, source: string, targetKey: string, at: number): number {
+    const key = this.policyKeyOf(source, targetKey);
+    return this.quotaStatus(kind, key, at, this.policiesCache[key] ?? DEFAULT_POLICY).used;
+  }
+
   /**
    * 该条目的到期时刻（epoch ms）。
    *
@@ -574,43 +593,63 @@ export class DeliveryGate {
    * ---------------------------------------------------------------- */
 
   /**
-   * 取到期待发的一批，顺带判定额度。
+   * 取到期待发的一批（≤20 条 / ≤8 MiB），并标记在途。
    *
-   * 额度（`perDay` / `perWeek`）按（来源群 × 目标）在**到点这一刻**判定：用尽的条目直接
-   * 出队告警——它已经等过一次触发，没有理由再占着队列等下一个周期。重试中的条目
-   * （`attempts > 0`）不再判额：它是已经承诺过的投递，重复判定会让一次失败把额度吃掉两次。
+   * 这里只决定「谁到点了」，不判额度：额度是独立的一步，见 `filterByQuota`。
    */
-  private takeDue(at: number): { due: QueuedDelivery[]; dropped: number } {
+  private takeDue(at: number): QueuedDelivery[] {
     const due: QueuedDelivery[] = [];
-    const overQuota = new Set<number>();
     let bytes = 0;
     for (const item of this.state.queue) {
       if (due.length >= MAX_BATCH_ITEMS) break;
       if (this.inflight.has(item.seq) || item.dueAt > at) continue;
       const size = this.payloads.get(item.seq)?.length ?? ESTIMATED_ITEM_BYTES;
       if (due.length > 0 && bytes + size > MAX_BATCH_BYTES) break;
-      if (item.attempts === 0) {
-        const key = this.policyKeyOf(item.source, item.targetKey);
-        const quota = this.quotaStatus(item.kind, key, at, this.policiesCache[key] ?? DEFAULT_POLICY);
-        if (!quota.allowed) {
-          overQuota.add(item.seq);
-          this.deps.logger?.warn(
-            `[Patchouli] ${labelOf(item.kind)}《${item.eventKey}》未投递：目标 ${item.targetKey}` +
-              `（来源群 ${item.source}）${quota.periodKey} 额度已用尽（${quota.used}/${quota.limit}）`,
-          );
-          continue;
-        }
-        this.recordQuota(item.kind, key, quota);
-      }
       bytes += size;
       due.push(item);
     }
-    if (overQuota.size > 0) {
-      this.state.queue = this.state.queue.filter((item) => !overQuota.has(item.seq));
-      for (const seq of overQuota) this.releasePayload(seq);
-    }
     for (const item of due) this.inflight.add(item.seq);
-    return { due, dropped: overQuota.size };
+    return due;
+  }
+
+  /**
+   * 渲染前的额度闸门：读额度 → 判定 → 占额 → 超额出队。
+   *
+   * 必须在串行链内调用（`drain` 已如此），否则并发 drain 会读到同一份 `used` 各占一次。
+   * 超额条目**不渲染**：词条已经入库，缺的只是这张卡，丢掉比空转一次渲染更划算。
+   * 重试中的条目（`attempts > 0`）跳过判额：首次到点时已经占过额，重试不能再扣一次。
+   */
+  private filterByQuota(
+    batch: readonly QueuedDelivery[],
+    at: number,
+  ): { admitted: QueuedDelivery[]; overQuota: number } {
+    const admitted: QueuedDelivery[] = [];
+    const rejected = new Set<number>();
+    for (const item of batch) {
+      if (item.attempts > 0) {
+        admitted.push(item);
+        continue;
+      }
+      const key = this.policyKeyOf(item.source, item.targetKey);
+      const quota = this.quotaStatus(item.kind, key, at, this.policiesCache[key] ?? DEFAULT_POLICY);
+      if (!quota.allowed) {
+        rejected.add(item.seq);
+        this.deps.logger?.warn(
+          `今日卡片配额已满，词条已入库未出卡：${item.kind} ${item.targetKey} ${item.eventKey}`,
+        );
+        continue;
+      }
+      this.recordQuota(item.kind, key, quota);
+      admitted.push(item);
+    }
+    if (rejected.size > 0) {
+      this.state.queue = this.state.queue.filter((item) => !rejected.has(item.seq));
+      for (const seq of rejected) {
+        this.releasePayload(seq);
+        this.inflight.delete(seq);
+      }
+    }
+    return { admitted, overQuota: rejected.size };
   }
 
   /** 逐条取产物：同事件多目标只渲一次；渲染失败只记该条，不连坐同批。 */
@@ -673,6 +712,7 @@ export class DeliveryGate {
       delivered: 0,
       failed: 0,
       dropped: 0,
+      overQuota: 0,
       skipped: false,
     };
     const drop = (item: QueuedDelivery, reason: string): void => {

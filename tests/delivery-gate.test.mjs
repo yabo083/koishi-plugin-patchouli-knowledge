@@ -1,5 +1,5 @@
 /**
- * 定时投递闸门（`docs/delivery-schedule.md` §8，SCHED-01..18）。
+ * 定时投递闸门（`docs/delivery-schedule.md` §8，SCHED-01..21）。
  *
  * 时钟与定时器都是注入的：断言落在「取出哪几条 / 什么时候唤醒 / 一次广播发几条」，
  * 不依赖真实 `setTimeout`，也不依赖宿主时区（时间戳一律用 `+08:00` 明确写出）。
@@ -272,8 +272,8 @@ test('SCHED-05: 额度到点判定——同目标第二条超额丢弃，别的�
 
     const spaced = await harness.gate.drain(at + 60_000);
     assert.equal(spaced.delivered, 1, 'B 的第二条照常投');
-    assert.equal(spaced.dropped, 1, 'A 当天只允许 1 条');
-    assert.ok(harness.logger.warnings.some((line) => line.includes(ALBUM_A) && line.includes('额度已用尽')));
+    assert.equal(spaced.overQuota, 1, 'A 当天只允许 1 条');
+    assert.ok(harness.logger.warnings.some((line) => line.includes('今日卡片配额已满') && line.includes(ALBUM_A)));
     assert.equal(harness.gate.snapshot().queue.length, 0);
   } finally {
     await harness.disposeDir();
@@ -307,8 +307,8 @@ test('SCHED-06: 每目标每日限量——第 3 条到点丢弃并告警', asyn
 
     const third = await harness.gate.drain(at + 120_000);
     assert.equal(third.delivered, 0);
-    assert.equal(third.dropped, 1, '第 3 条超额丢弃');
-    assert.ok(harness.logger.warnings.some((line) => line.includes('2/2')));
+    assert.equal(third.overQuota, 1, '第 3 条超额丢弃');
+    assert.ok(harness.logger.warnings.some((line) => line.includes('今日卡片配额已满') && line.includes('entry-3')));
     assert.equal(harness.gate.snapshot().queue.length, 0, '被丢弃的事件不占队列');
   } finally {
     await harness.disposeDir();
@@ -367,7 +367,7 @@ test('SCHED-08: 周期滚动——跨自然日 / 自然周惰性清零', async (
     assert.equal((await harness.gate.drain(week1)).delivered, 1);
     assert.equal((await offerEntry('entry-2', ALBUM_A)).accepted, 1, '额度不挡入队');
     const sameDay = await harness.gate.drain(sh('2026-11-24T23:30:00'));
-    assert.equal(sameDay.dropped, 1, '同一天的第二条到点即超额');
+    assert.equal(sameDay.overQuota, 1, '同一天的第二条到点即超额');
 
     // 次日：词条清零（自然日），周报仍属同一自然周。
     harness.advance(sh('2026-11-25T10:00:00'));
@@ -378,7 +378,7 @@ test('SCHED-08: 周期滚动——跨自然日 / 自然周惰性清零', async (
     assert.equal((await harness.gate.drain(sh('2026-11-25T10:00:00'))).delivered, 1);
     assert.equal((await offerWeekly('fire-2', ALBUM_B)).accepted, 1);
     const sameWeek = await harness.gate.drain(sh('2026-11-25T11:00:00'));
-    assert.equal(sameWeek.dropped, 1, '同一自然周的周报额度已用尽');
+    assert.equal(sameWeek.overQuota, 1, '同一自然周的周报额度已用尽');
 
     // 下一自然周（12-01 周二）：周报额度清零。
     harness.advance(sh('2026-12-01T10:00:00'));
@@ -674,9 +674,134 @@ test('SCHED-18: 同一个投递群在不同监听群下策略互相独立', asyn
 
     await offerFrom('200', 'entry-a2');
     const second = await harness.gate.drain(at + 5000);
-    assert.equal(second.dropped, 1, '来源群 200 当天已用尽 1 条');
+    assert.equal(second.overQuota, 1, '来源群 200 当天已用尽 1 条');
     assert.equal(harness.gate.snapshot().queue.length, 0, '来源群 300 不受牵连');
-    assert.ok(harness.logger.warnings.some((line) => line.includes('来源群 200')));
+    assert.ok(harness.logger.warnings.some((line) => line.includes('今日卡片配额已满') && line.includes(ALBUM_A)));
+  } finally {
+    await harness.disposeDir();
+  }
+});
+
+test('SCHED-19: 额度用尽不再渲染——perDay=2、5 条到点只渲 2 条，3 条出队告警', async () => {
+  const harness = await makeHarness({
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 2, perWeek: 0 } },
+    random: () => 0,
+  });
+  try {
+    const at = harness.now();
+    for (const eventKey of ['entry-1', 'entry-2', 'entry-3', 'entry-4', 'entry-5']) {
+      // 不带产物入队：必须经过 render 才能验证「超额条目不渲染」。
+      const offer = await harness.gate.offer({
+        kind: 'entry',
+        source: '100000001',
+        eventKey,
+        targets: [albumPlan(ALBUM_A)],
+      });
+      assert.equal(offer.accepted, 1);
+    }
+
+    const result = await harness.gate.drain(at + 5 * 60_000);
+
+    assert.equal(result.overQuota, 3, '3 条超额直接出队');
+    assert.equal(result.deliveries, 2, '只有额度内的两条进入投递');
+    assert.equal(result.delivered, 2);
+    assert.equal(result.dropped, 0, '超额不算渲染失败 / 目标失效');
+    assert.deepEqual(harness.renderCalls, ['entry-1', 'entry-2'], '渲染桩只被调用 2 次');
+    assert.equal(harness.calls.length, 1, '一批只有一次 broadcast');
+    assert.equal(harness.calls[0].length, 2, 'deliver 只收到 2 条');
+    assert.equal(harness.gate.snapshot().queue.length, 0, '超额条目不回流到下一轮');
+
+    const overQuotaWarnings = harness.logger.warnings.filter((line) => line.includes('今日卡片配额已满'));
+    assert.equal(overQuotaWarnings.length, 3, '每条超额各一条 warn');
+    for (const eventKey of ['entry-3', 'entry-4', 'entry-5']) {
+      assert.ok(
+        overQuotaWarnings.some((line) => line.includes(eventKey) && line.includes(ALBUM_A)),
+        `${eventKey} 的 warn 必须带目标与事件键`,
+      );
+    }
+    assert.equal(
+      harness.gate.snapshot().quotaUsed('entry', '100000001', ALBUM_A, at + 5 * 60_000),
+      2,
+      'snapshot 暴露当期已出卡数',
+    );
+  } finally {
+    await harness.disposeDir();
+  }
+});
+
+test('SCHED-20: 重试条目不重复占额——首次失败退避后重试不再判额', async () => {
+  const harness = await makeHarness({
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 1, perWeek: 0 } },
+    broadcast: (deliveries, round) =>
+      round === 1
+        ? {
+            ok: false,
+            delivered: 0,
+            total: 1,
+            outcomes: [{ ok: false, attempts: 1, error: { code: 'RATE_LIMITED', message: '平台限流' } }],
+          }
+        : { ok: true, delivered: deliveries.length, total: deliveries.length, outcomes: okOutcomes(deliveries) },
+  });
+  try {
+    const at = harness.now();
+    await harness.gate.offer({
+      kind: 'entry',
+      source: '100000001',
+      eventKey: 'entry-1',
+      targets: [albumPlan(ALBUM_A)],
+    });
+
+    const first = await harness.gate.drain(at);
+    assert.equal(first.delivered, 0);
+    assert.equal(first.failed, 1);
+    assert.equal(first.overQuota, 0);
+    const queued = harness.gate.snapshot().queue;
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].attempts, 1);
+
+    const retried = await harness.gate.drain(queued[0].dueAt);
+    assert.equal(retried.delivered, 1);
+    assert.equal(retried.overQuota, 0, '重试条目跳过额度判定');
+
+    const snapshot = harness.gate.snapshot();
+    assert.equal(snapshot.queue.length, 0);
+    assert.equal(snapshot.quotaUsed('entry', '100000001', ALBUM_A, at), 1, '只占一次额');
+    assert.equal(snapshot.counters[`entry\u0000${albumPolicyKey(ALBUM_A)}`].used, 1);
+    assert.equal(harness.calls.length, 2, '首次失败 + 一次重试');
+  } finally {
+    await harness.disposeDir();
+  }
+});
+
+test('SCHED-21: 并发 drain 不重复占额——额度判定在串行链内只跑一遍', async () => {
+  const harness = await makeHarness({
+    policies: { [albumPolicyKey(ALBUM_A)]: { entryCron: '', weeklyCron: '', perDay: 2, perWeek: 0 } },
+    random: () => 0,
+  });
+  try {
+    const at = harness.now();
+    for (const eventKey of ['entry-1', 'entry-2', 'entry-3']) {
+      await harness.gate.offer({
+        kind: 'entry',
+        source: '100000001',
+        eventKey,
+        targets: [albumPlan(ALBUM_A)],
+      });
+    }
+
+    const dueAt = at + 3 * 60_000;
+    const [a, b] = await Promise.all([harness.gate.drain(dueAt), harness.gate.drain(dueAt)]);
+    const ran = [a, b].filter((result) => !result.skipped);
+    assert.equal(ran.length, 1, '并发 drain 只有一轮真正执行，另一轮空转');
+    assert.equal(ran[0].delivered, 2);
+    assert.equal(ran[0].overQuota, 1);
+    assert.equal(harness.calls.length, 1, '两条额度只对应一次批量外发');
+    assert.equal(
+      harness.gate.snapshot().quotaUsed('entry', '100000001', ALBUM_A, dueAt),
+      2,
+      '额度只被占两次（不是四次）',
+    );
+    assert.equal(harness.gate.snapshot().queue.length, 0);
   } finally {
     await harness.disposeDir();
   }
@@ -782,7 +907,7 @@ test('DELIVERY-GATE-CHAT: @chat 目标的策略键带来源群，投递到记录
     assert.deepEqual(harness.calls[0][0].target, { kind: 'channel', channelId: 'onebot:100000001' });
 
     const late = await harness.gate.drain(at + 180_000);
-    assert.equal(late.dropped, 1, '同一来源群的 @chat 额度共享');
+    assert.equal(late.overQuota, 1, '同一来源群的 @chat 额度共享');
   } finally {
     await harness.disposeDir();
   }
