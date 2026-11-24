@@ -6697,6 +6697,9 @@ function createTagPolicyMenu(options) {
   const isOwnPage = typeof opts.isOwnPage === 'function' ? opts.isOwnPage : () => true;
   const readPolicies = typeof opts.read === 'function' ? opts.read : null;
   const writePolicy = typeof opts.write === 'function' ? opts.write : null;
+  /* 右键标签即「用户要在这个页面配置」——与点胶囊认领同义，不能因为宿主用随机实例 id
+     渲染插件页就把右键吞掉（默认菜单已被 preventDefault，不认领就等于什么都不发生）。 */
+  const claimPage = typeof opts.claim === 'function' ? opts.claim : null;
   const scanDelay = typeof opts.scanDelay === 'number' ? opts.scanDelay : 60;
 
   const cache = new Map();
@@ -6754,8 +6757,12 @@ function createTagPolicyMenu(options) {
       if (!fresh) return;
       if (event && typeof event.preventDefault === 'function') event.preventDefault();
       if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
-      /* 别的插件页不接管右键（也不发任何请求）。 */
-      if (!isOwnPage()) return;
+      /* 别的插件页不接管右键（也不发任何请求）；但本插件页在宿主随机实例 id 下
+         尚未被认领时，右键就是认领凭据——先认领再照常弹菜单。 */
+      if (!isOwnPage()) {
+        if (claimPage) claimPage();
+        if (!isOwnPage()) return;
+      }
       openMenu(tag, fresh, Number(event && event.clientX) || 0, Number(event && event.clientY) || 0);
     };
     tag.addEventListener('contextmenu', handler);
@@ -7787,6 +7794,7 @@ export default function applyPatchouliWikiReader(ctx) {
     window,
     MutationObserver: typeof MutationObserver === 'function' ? MutationObserver : null,
     isOwnPage: () => state.own === true,
+    claim: () => syncAuthGate(true),
     read: () => requestJson(`${API_BASE}/api/policies`),
     write: (payload) => writeJson(`${API_BASE}/api/policies`, 'POST', payload),
   });
