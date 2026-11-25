@@ -3932,7 +3932,7 @@ function renderSettings() {
       renderSection('图片脱敏',
         `<div class="ptx-settings-row">` +
           `<span class="ptx-settings-label">图片匿名化<em>开启后词条图片里的昵称一律替换为假名；关闭则按群聊原文昵称出图。切换即生效，作用于下一次出图。</em></span>` +
-          `<button class="ptx-switch${cardMask ? ' is-on' : ''}" data-act="toggle-card-mask" role="switch" aria-checked="${cardMask ? 'true' : 'false'}" aria-label="图片匿名化"></button>` +
+          `<button class="ptx-switch${cardMask ? ' is-on' : ''}" data-action="toggle-card-mask" role="switch" aria-checked="${cardMask ? 'true' : 'false'}" aria-label="图片匿名化"></button>` +
         `</div>`) +
       renderSection('索引视图',
         `<div class="ptx-settings-row">` +
