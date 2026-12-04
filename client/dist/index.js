@@ -9449,29 +9449,6 @@ function loadSubscriptionsRoleRuntime() {
  * role 只写 `meta`，不影响反序列化：宿主根本不提供 schema 扩展时，这张表退回宿主的
  * 数组卡片编辑器（能用，只是不好用），插件配置照常保存。
  */
-/* 冷加载竞态的兜底：只在页面确实退回 `subscriptions[n]` 的数组卡片时重载一次。
-   sessionStorage 标记防止循环；表单尚未挂载时多等几轮，避免慢机器上错过。 */
-function recoverSubscriptionsRoleMount() {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  let storage = null;
-  try { storage = window.sessionStorage; } catch { storage = null; }
-  const check = () => {
-    /* 表格已经正常：把重载标记清掉，下一次服务端重启后仍能自愈。 */
-    if (document.querySelector('.ptx-subrole')) {
-      try { storage && storage.removeItem('ptx-role-reloaded'); } catch { /* 隐私模式 */ }
-      return;
-    }
-    const text = (document.body && document.body.innerText) || '';
-    if (!/subscriptions\[\d+\]/.test(text)) return;
-    if (!storage || storage.getItem('ptx-role-reloaded') === '1') return;
-    try { storage.setItem('ptx-role-reloaded', '1'); } catch { return; }
-    window.location.reload();
-  };
-  for (const delay of [1200, 3000, 6000]) {
-    if (typeof window.setTimeout === 'function') window.setTimeout(check, delay);
-  }
-}
-
 function installSubscriptionsRole(ctx) {
   if (!ctx) return null;
   if (typeof ctx.schema !== 'function') {
@@ -9502,6 +9479,29 @@ function installSubscriptionsRole(ctx) {
       return null;
     });
 }
+/* 冷加载竞态的兜底：只在页面确实退回 `subscriptions[n]` 的数组卡片时重载一次。
+   sessionStorage 标记防止循环；表单尚未挂载时多等几轮，避免慢机器上错过。 */
+function recoverSubscriptionsRoleMount() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  let storage = null;
+  try { storage = window.sessionStorage; } catch { storage = null; }
+  const check = () => {
+    /* 表格已经正常：把重载标记清掉，下一次服务端重启后仍能自愈。 */
+    if (document.querySelector('.ptx-subrole')) {
+      try { storage && storage.removeItem('ptx-role-reloaded'); } catch { /* 隐私模式 */ }
+      return;
+    }
+    const text = (document.body && document.body.innerText) || '';
+    if (!/subscriptions\[\d+\]/.test(text)) return;
+    if (!storage || storage.getItem('ptx-role-reloaded') === '1') return;
+    try { storage.setItem('ptx-role-reloaded', '1'); } catch { return; }
+    window.location.reload();
+  };
+  for (const delay of [1200, 3000, 6000]) {
+    if (typeof window.setTimeout === 'function') window.setTimeout(check, delay);
+  }
+}
+
 // END SUBSCRIPTIONS ROLE
 
 /* ------------------------------------------------------------------ *
