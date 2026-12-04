@@ -498,12 +498,15 @@ if (!filename2.startsWith(this.root) && !filename2.includes('node_modules')) ret
   只 warn 并退回数组卡片；
   不使用 `window.open` 与 iframe，静置 5 秒自动收回为右下角胶囊徽章（可拖动，位置仅当前会话保留）。
 
+**订阅表 role 与冷加载竞态**：`plugin-console` 的 `k-form` 在 `setup()` 时把扩展表拷贝成局部 `Set`（`__SCHEMASTERY_EXTENSIONS__`），`k-schema` 用一份缓存的计算属性在其中挑组件——注册晚于表单挂载时，这张表会永久退回内置数组卡片，直到页面重载。客户端入口是异步加载的，服务端重启后热换入口时必然踩到。`recoverSubscriptionsRoleMount()` 在注册完成后分三轮（1.2s / 3s / 6s）检查：页面上出现 `subscriptions[n]` 且没有 `.ptx-subrole` 就重载一次（`sessionStorage` 标记防循环；表格正常时清掉标记，下一次重启仍能自愈）。
+
 ---
 
 ## 6. 变更记录
 
 | 日期 | 变更 |
 | :--- | :--- |
+| 2026-12-04 | **订阅表 role 冷加载自愈**：`k-form` 的扩展表快照是 `setup()` 时 `new Set([...])` 的拷贝，入口注册晚于表单挂载就永久退回数组卡片（服务端重启热换入口时必现）。`recoverSubscriptionsRoleMount()` 在注册后 1.2s / 3s / 6s 检查 `subscriptions[n]` 且无 `.ptx-subrole` → 重载一次；`sessionStorage` 防循环、表格正常时清标记。`UI-WIRE-04c` 覆盖。 |
 | 2026-12-04 | **图片匿名化改为「按群单开关」**：`CardSettings` 收敛为 `{ maskByGroup }`（旧 `maskNames` 字段读时丢弃），未配置的群**默认匿名**；新增 `resolveCardMaskNames()` / `normalizeMaskByGroup()` / `DEFAULT_MASK_NAMES` 与 `PatchouliKnowledgeSystem.maskNamesFor(channelId)`。面板不再有独立分群容器：唯一开关跟随顶部群聊切换器——具体群只写自己的覆盖（开启 = 删键，关闭 = `false`），「全部」对 `groups` 全量开/关。四处出图点（管理面 `/api/card/:id`、词条 sink、闸门重渲、周报逐条视图）全部按**词条来源群**判定；`GET /api/card/settings` 回 `{ settings, groups }`，`POST.maskByGroup` 整表替换、空对象清空。`CARD-SETTINGS-03` / `API-CARD-05` / `UI-WIRE-04b` 覆盖。 |
 | 2026-11-25 | **订阅表改由自定义 role 组件接管（`ptx-subscriptions`）**：①服务端 `subscriptions` 由 `.role('table')` 改为 `.role('ptx-subscriptions')`（role 只写 `meta`，不影响反序列化，界面缺席时宿主退回数组卡片）；②`client/dist/index.js` 新增 `BEGIN/END SUBSCRIPTIONS ROLE` 段：`installSubscriptionsRole()` 在 boot 里用 `ctx.schema({ type:'array', role:'ptx-subscriptions', component })` 注册（`ctx.schema` 还没混入时 `ctx.inject(['$setting'])` 等它上线），组件用 `h()` 画与表格同一套列（监听群 / 投递群 / 词条 / 周报 / 操作），任何编辑都 `emit('update:modelValue', 新数组)`（绝不就地改行对象），`row.targets` 与历史 `row.target` 都读、写回只写 `targets`；③投递群是 chip 列表，右侧显示策略摘要（`22:00·周一 09:00·3/1`），点 chip 在**本行下方**内联展开面板（日词条 / 周主题投递时间 + 预设 + 立即投 + 限量），进入组件 `GET /api/policies` 一次、保存只 `POST` 改动字段并用回执里的 `policies` 替换本地列表（失败保留草稿并显示 body.error），禁用态零 emit 零请求；④「添加目标」在有候选时是下拉（候选从序列化 schema 的 `targets.inner.list` 读，手填候选外的值会让整份配置过校验失败）；⑤旧的标签右键菜单保留但默认关闭（`window.__ptxTagMenuInjection === true` 显式打开，避免两套 UI 抢同一批节点）。测试 `SUBROLE-01`~`SUBROLE-05`（`tests/webui-subscriptions-role.test.mjs`） |
 | 2026-11-25 | **词条 sink 预筛不再把「满额但有下一班」的目标丢掉**（Codex PR #8 P2）：`DeliveryGate` 新增 `wouldDeferPastPeriod(kind, source, targetKey, at?)`——与 `planDueAt` 共用同一段 cron 计算（抽成 `cronDueAt`），返回候选 `dueAt` 的 `periodKeyFor` 是否已翻到下一个周期；`setEntryCardSink` 的渲染前预筛改为「`allows()` 通过 **或** `wouldDeferPastPeriod()` 为真」才保留，只有「本周期内就到期且已满额」的目标才丢弃并 warn——此前某个目标的 `entryCron` 把下一次到点排到明天时，今日满额会让它被剔除，全部目标都被剔除时词条直接丢弃。测试 `SCHED-24` / `SCHED-25` / `ENTRY-QUOTA-02` |

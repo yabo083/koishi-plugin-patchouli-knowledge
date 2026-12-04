@@ -130,6 +130,9 @@ function loadClient() {
   };
   const windowStub = {
     localStorage: storage,
+    sessionStorage: createLocalStorage(),
+    location: { reload: () => { windowStub.__reloads = (windowStub.__reloads || 0) + 1; } },
+    setTimeout: (fn) => { fn(); return 0; },
     matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
     addEventListener: noop,
     removeEventListener: noop,
@@ -146,8 +149,8 @@ let __renderStageImpl = function () {};
 renderStage = function () { __renderStageCalls += 1; __renderStageImpl(); };
 return {
   state, decorateSettings, handleAction, isDragGuardTarget,
-  saveRuntimeField, toggleCardMask, savePrompt, saveTopicPrompt, refreshAll,
-  loadSettings,
+  saveRuntimeField, toggleCardMask, recoverSubscriptionsRoleMount, savePrompt, saveTopicPrompt, refreshAll,
+  loadSettings, window: window, document,
   setViewport(el) { viewportEl = el; },
   setToast(el) { toastEl = el; },
   renderStageCalls() { return __renderStageCalls; },
@@ -386,6 +389,20 @@ test('UI-WIRE-04b: 匿名化开关跟随群聊切换——具体群只写自己�
   await api.toggleCardMask(bulk);
   assert.deepEqual(sent, { settings: { maskByGroup: {} } }, '全部开启 = 清空全部覆盖');
   assert.equal(bulk.classList.contains('is-on'), true);
+});
+
+test('UI-WIRE-04c: 订阅表退回数组卡片时重载一次，且同一标签页不循环', () => {
+  const api = loadClient();
+  api.document.body = { innerText: '监听群\nsubscriptions[0].source\n投递群（可多个）' };
+  api.recoverSubscriptionsRoleMount();
+  assert.equal(api.window.__reloads, 1, '检测到 subscriptions[n] 且没有自定义表时必须重载');
+  api.recoverSubscriptionsRoleMount();
+  assert.equal(api.window.__reloads, 1, 'sessionStorage 标记防止反复重载');
+
+  const clean = loadClient();
+  clean.document.body = { innerText: '设置页正文，没有订阅表' };
+  clean.recoverSubscriptionsRoleMount();
+  assert.equal(clean.window.__reloads || 0, 0, '页面上没有订阅表时不得重载');
 });
 
 test('UI-WIRE-05: 保存一套提示词不覆盖另一套编辑区里的草稿', async () => {
