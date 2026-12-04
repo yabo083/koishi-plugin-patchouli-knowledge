@@ -1273,7 +1273,7 @@ export function registerWebUi(
   });
 
   router.post(`${cleanBase}/api/card/settings`, async (kCtx: KoishiKoaContext) => {
-    const body = kCtx.request.body as { settings?: unknown; maskNames?: unknown } | undefined;
+    const body = kCtx.request.body as { settings?: unknown } | undefined;
     const patch = body && typeof body === 'object' && 'settings' in body ? body.settings : body;
     if (typeof patch !== 'object' || patch === null) {
       kCtx.status = 400;

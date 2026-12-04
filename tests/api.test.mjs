@@ -230,7 +230,7 @@ async function createPromptHost() {
   const dispatcherConfig = { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' };
   const { router, routes } = createRouterDouble();
   const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
-  const cardSettings = { maskNames: true, maskByGroup: {} };
+  const cardSettings = { maskByGroup: {} };
   // 提示词的运行时覆盖：真实系统挂在 `ModelDispatcher` 上，这里用同形状替身，
   // 让「保存 → 读取」走与生产一致的路径（不再依赖写入宿主 config）。
   const dispatcher = {
@@ -261,12 +261,11 @@ async function createPromptHost() {
       Object.assign(topics, normalized);
       return { ...topics };
     },
-    getCardSettings: () => ({ ...cardSettings, maskByGroup: { ...cardSettings.maskByGroup } }),
+    getCardSettings: () => ({ maskByGroup: { ...cardSettings.maskByGroup } }),
     updateCardSettings: async (patch) => {
       const normalized = normalizeCardSettingsPatch(patch);
-      if (normalized.maskNames !== undefined) cardSettings.maskNames = normalized.maskNames;
       if (normalized.maskByGroup !== undefined) cardSettings.maskByGroup = normalized.maskByGroup;
-      return { ...cardSettings, maskByGroup: { ...cardSettings.maskByGroup } };
+      return { maskByGroup: { ...cardSettings.maskByGroup } };
     },
   };
   registerWebUi({ router }, system, '/patchouli');
@@ -443,7 +442,7 @@ test('API-TOPIC-01: 主题校准参数读写、夹紧与只读状态', async () 
   await fs.rm(PROMPT_WIKI_DIR, { recursive: true, force: true });
 });
 
-test('API-CARD-01: 图片匿名化开关读写——默认开启、可关闭、未知字段丢弃', async () => {
+test('API-CARD-01: 图片匿名化按群读写——未配置默认匿名、可单独关闭、脏值丢弃', async () => {
   const { routes, system } = await createPromptHost();
   const getHandler = routes.get('GET /patchouli/api/card/settings');
   const postHandler = routes.get('POST /patchouli/api/card/settings');
@@ -452,36 +451,35 @@ test('API-CARD-01: 图片匿名化开关读写——默认开启、可关闭、�
   const initial = promptCtx();
   await getHandler(initial);
   assert.equal(initial.body.ok, true);
-  assert.equal(initial.body.settings.maskNames, true, '默认必须脱敏');
+  assert.deepEqual(initial.body.settings, { maskByGroup: {} }, '缺省没有任何覆盖 = 所有群默认匿名');
+  assert.equal('maskNames' in initial.body.settings, false, '旧的全局开关已退役');
 
-  const off = promptCtx({ settings: { maskNames: false } });
+  const off = promptCtx({ settings: { maskByGroup: { '100000001': false } } });
   await postHandler(off);
   assert.equal(off.body.ok, true);
-  assert.equal(off.body.settings.maskNames, false);
-  assert.equal(system.getCardSettings().maskNames, false, '必须写入实时配置（下次出图即生效）');
+  assert.deepEqual(off.body.settings.maskByGroup, { '100000001': false });
+  assert.equal(system.getCardSettings().maskByGroup['100000001'], false, '必须写入实时配置（下次出图即生效）');
 
-  const junk = promptCtx({ settings: { maskNames: false, apiKey: 'leak' } });
+  const junk = promptCtx({ settings: { maskByGroup: { 'onebot:100000002': true, bad: 1 }, apiKey: 'leak' } });
   await postHandler(junk);
   assert.equal('apiKey' in junk.body.settings, false, '未知字段不得进入设置');
-  assert.equal(junk.body.settings.maskNames, false);
-
-  const grouped = promptCtx({ settings: { maskByGroup: { '100000001': false, 'onebot:100000002': true, bad: 1 } } });
-  await postHandler(grouped);
-  assert.equal(grouped.body.ok, true);
   assert.deepEqual(
-    grouped.body.settings.maskByGroup,
-    { '100000001': false, '100000002': true },
-    '分群覆盖必须归一化后落盘（剥平台前缀、丢脏值）',
+    junk.body.settings.maskByGroup,
+    { '100000002': true },
+    '分群覆盖必须归一化后整表落盘（剥平台前缀、丢脏值、未提交的键不保留）',
   );
-  assert.equal(grouped.body.settings.maskNames, false, '只提交 maskByGroup 不得改动全局默认');
 
-  const scalar = promptCtx({ settings: { maskNames: true } });
-  await postHandler(scalar);
+  const legacy = promptCtx({ settings: { maskNames: false } });
+  await postHandler(legacy);
   assert.deepEqual(
-    scalar.body.settings.maskByGroup,
-    { '100000001': false, '100000002': true },
-    '只提交 maskNames 不得清掉分群覆盖',
+    legacy.body.settings.maskByGroup,
+    { '100000002': true },
+    '已退役的 maskNames 不得清掉分群覆盖',
   );
+
+  const cleared = promptCtx({ settings: { maskByGroup: {} } });
+  await postHandler(cleared);
+  assert.deepEqual(cleared.body.settings.maskByGroup, {}, '空对象 = 清空全部覆盖（回到默认匿名）');
 
   const bad = promptCtx({ settings: 'nope' });
   await postHandler(bad);

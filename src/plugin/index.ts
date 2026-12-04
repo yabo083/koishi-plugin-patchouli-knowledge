@@ -85,7 +85,6 @@ import {
   type SettingsValue,
 } from './settings-store';
 import {
-  CARD_SETTINGS_DEFAULT,
   normalizeCardSettingsPatch,
   readCardSettings,
   resolveCardMaskNames,
@@ -1241,7 +1240,7 @@ export class PatchouliKnowledgeSystem {
    */
   private entryCardSink?: (entryId: string, channelId: string) => Promise<void>;
   /** 出图选项（面板可调，落盘在 `.patchouli/card-settings.json`）。 */
-  private cardSettings: CardSettings = { ...CARD_SETTINGS_DEFAULT };
+  private cardSettings: CardSettings = { maskByGroup: {} };
   /** 本地 System-1 裁判客户端（构造零 I/O；`judge.enabled` 关闭时所有调用点直接短路）。 */
   public readonly judgeClient: JudgeClient;
   /** 平息结算前的门控（§7.3）：低密度直接舍弃，裁判不可用时 fail-open。 */
@@ -2018,7 +2017,7 @@ export class PatchouliKnowledgeSystem {
 
   /** 当前出图选项（只读副本，分群覆盖也是副本）。 */
   public getCardSettings(): CardSettings {
-    return { maskNames: this.cardSettings.maskNames, maskByGroup: { ...this.cardSettings.maskByGroup } };
+    return { maskByGroup: { ...this.cardSettings.maskByGroup } };
   }
 
   /** 该群源出图是否匿名：显式覆盖优先，否则跟随全局默认。 */

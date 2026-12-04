@@ -146,7 +146,7 @@ let __renderStageImpl = function () {};
 renderStage = function () { __renderStageCalls += 1; __renderStageImpl(); };
 return {
   state, decorateSettings, handleAction, isDragGuardTarget,
-  saveRuntimeField, toggleCardMask, setGroupCardMask, savePrompt, saveTopicPrompt, refreshAll,
+  saveRuntimeField, toggleCardMask, savePrompt, saveTopicPrompt, refreshAll,
   loadSettings,
   setViewport(el) { viewportEl = el; },
   setToast(el) { toastEl = el; },
@@ -328,13 +328,15 @@ test('UI-WIRE-04: 运行时开关在途时 disabled，连点只发一次请求',
 
   // 图片匿名化开关走同一套在途去重
   api.setToast(api.createElement('div'));
-  api.state.cardSettings.settings = { maskNames: true };
+  api.state.cardSettings.settings = { maskByGroup: {} };
+  api.state.channel = 'all';
+  api.state.cardSettings.groups = [{ id: '100000001', name: '测试群' }];
   let maskSent = 0;
   let releaseMask = null;
   api.setFetch(() => {
     maskSent += 1;
     return new Promise((resolve) => {
-      releaseMask = () => resolve(okJson({ ok: true, settings: { maskNames: false } }));
+      releaseMask = () => resolve(okJson({ ok: true, settings: { maskByGroup: { '100000001': false } } }));
     });
   });
   const maskButton = api.createElement('button', { class: 'ptx-switch is-on' });
@@ -349,33 +351,41 @@ test('UI-WIRE-04: 运行时开关在途时 disabled，连点只发一次请求',
   assert.equal(maskButton.getAttribute('aria-checked'), 'false');
 });
 
-test('UI-WIRE-04b: 分群匿名化三态保存整表覆盖（跟随默认 = 删除该键）', async () => {
+test('UI-WIRE-04b: 匿名化开关跟随群聊切换——具体群只写自己的覆盖，「全部」写全量', async () => {
   const api = loadClient();
   api.state.own = true;
   api.state.stage = 'settings';
   api.setToast(api.createElement('div'));
-  api.state.cardSettings.settings = { maskNames: true, maskByGroup: { '100000001': false } };
+  api.state.cardSettings.settings = { maskByGroup: { '100000002': false } };
+  api.state.cardSettings.groups = [
+    { id: '100000001', name: '甲群' },
+    { id: '100000002', name: '乙群' },
+  ];
 
   let sent = null;
   api.setFetch((url, init) => {
     sent = JSON.parse(String(init && init.body));
-    return Promise.resolve(okJson({ ok: true, settings: { maskNames: true, maskByGroup: sent.settings.maskByGroup } }));
+    return Promise.resolve(okJson({ ok: true, settings: { maskByGroup: sent.settings.maskByGroup } }));
   });
 
-  const select = api.createElement('select');
-  select.setAttribute('data-group', '100000002');
-  select.value = 'plain';
-  await api.setGroupCardMask(select);
-  assert.deepEqual(
-    sent,
-    { settings: { maskByGroup: { '100000001': false, '100000002': false } } },
-    '写入覆盖时必须带上已有键（整表替换语义）',
-  );
+  /* 选中甲群（默认匿名）：关闭 → 写入自己的 false，别的群不动 */
+  api.state.channel = '100000001';
+  const button = api.createElement('button', { class: 'ptx-switch is-on' });
+  await api.toggleCardMask(button);
+  assert.deepEqual(sent, { settings: { maskByGroup: { '100000002': false, '100000001': false } } });
+  assert.equal(button.classList.contains('is-on'), false);
 
-  select.value = 'inherit';
-  await api.setGroupCardMask(select);
-  assert.deepEqual(sent, { settings: { maskByGroup: { '100000001': false } } }, '跟随默认必须删掉该群的键');
-  assert.equal(select.disabled, false, '回执后控件恢复');
+  /* 再开 → 删除自己的键，回到默认匿名 */
+  await api.toggleCardMask(button);
+  assert.deepEqual(sent, { settings: { maskByGroup: { '100000002': false } } });
+  assert.equal(button.classList.contains('is-on'), true);
+
+  /* 「全部」：已有群被关过一个 → 显示关；开启则清掉所有 false */
+  api.state.channel = 'all';
+  const bulk = api.createElement('button', { class: 'ptx-switch' });
+  await api.toggleCardMask(bulk);
+  assert.deepEqual(sent, { settings: { maskByGroup: {} } }, '全部开启 = 清空全部覆盖');
+  assert.equal(bulk.classList.contains('is-on'), true);
 });
 
 test('UI-WIRE-05: 保存一套提示词不覆盖另一套编辑区里的草稿', async () => {
@@ -451,7 +461,7 @@ test('UI-WIRE-06: 任一路刷新失败时绝不提示「已刷新」', async ()
     '/api/latest': okJson([]),
     '/api/status': okJson({ phase: 'IDLE' }),
     '/api/settings': okJson({ sections: {}, meta: [] }),
-    '/api/card/settings': okJson({ settings: { maskNames: true } }),
+    '/api/card/settings': okJson({ settings: { maskByGroup: {} }, groups: [] }),
     '/api/prompt': okJson({ customPrompt: '', defaultPrompt: '默认', isCustom: false, topicDefaultPrompt: '默认主题' }),
   };
   api.setFetch((url) => {

@@ -77,7 +77,7 @@ function buildHarness({ puppeteer, cardMaxHeight = 6000, maskNames = true } = {}
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
     dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
     // 出图选项：默认匿名化开启（与生产一致）；分群覆盖由 maskNamesFor 裁决
-    getCardSettings: () => ({ maskNames, maskByGroup: {} }),
+    getCardSettings: () => ({ maskByGroup: {} }),
     maskNamesFor: () => maskNames,
     // 面板设置：长图上限与生产同源（`query.cardMaxHeight`）
     settings: (section) => (section === 'query' ? { cardMaxHeight } : {}),
