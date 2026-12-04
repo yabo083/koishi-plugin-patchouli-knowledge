@@ -17,7 +17,7 @@ import { TOPIC_SETTING_LIMITS } from '../plugin/topic-settings';
 import { SETTINGS_META, SettingsConflictError, patchTargetPolicy, readTargetPolicies } from '../plugin/settings-store';
 import { ALBUM_TARGET_PATTERN, CHAT_TARGET, bareChannelId, isTargetGroupHeader } from '../plugin/subscriptions';
 import { MAX_PERIOD_QUOTA, isPolicyKey, policyKey, splitPolicyKey } from '../plugin/policy-resolve';
-import { albumTargetValues, albumValue, loadAlbumCatalog, type AlbumCandidate } from '../plugin/albums';
+import { albumTargetValues, albumValue, loadAlbumCatalog, readAlbumCache, type AlbumCandidate } from '../plugin/albums';
 import {
   DEFAULT_TUNING_PARAMETERS,
   HIGH_QUALITY_THRESHOLD,
@@ -984,6 +984,37 @@ function resolvePolicyTarget(system: PatchouliKnowledgeSystem, source: string, t
   return typeof bound === 'string' && ALBUM_TARGET_PATTERN.test(bound) ? bound : undefined;
 }
 
+/**
+ * 「图片匿名化」分群设置的候选群：订阅表来源群 ∪ 配置白名单 ∪ 已保存的覆盖键。
+ *
+ * 群名取相册缓存（探测相册时顺带带回），拿不到名字就只显示群号；
+ * 已保存但已不在订阅表里的覆盖键也列出来，面板才有地方把旧覆盖改回「跟随默认」。
+ */
+async function cardMaskGroupCatalog(
+  system: PatchouliKnowledgeSystem,
+): Promise<Array<{ id: string; name: string }>> {
+  const ids = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value !== 'string') return;
+    const bare = bareChannelId(value);
+    if (!/^\d{3,20}$/u.test(bare)) return;
+    ids.add(bare);
+  };
+  const table = typeof system.subscriptionTable === 'function' ? system.subscriptionTable() : undefined;
+  if (table !== undefined) for (const row of table.rows) add(row.source);
+  if (Array.isArray(system.config.channels)) for (const id of system.config.channels) add(id);
+  for (const id of Object.keys(system.getCardSettings().maskByGroup)) add(id);
+
+  const names = new Map<string, string>();
+  if (typeof system.wikiDir === 'string' && system.wikiDir.trim() !== '') {
+    for (const album of await readAlbumCache(system.wikiDir)) {
+      if (album.groupId === '' || album.groupName === '' || names.has(album.groupId)) continue;
+      names.set(album.groupId, album.groupName);
+    }
+  }
+  return [...ids].sort().map((id) => ({ id, name: names.get(id) ?? '' }));
+}
+
 export function registerWebUi(
   ctx: Context,
   system: PatchouliKnowledgeSystem,
@@ -1231,10 +1262,14 @@ export function registerWebUi(
     }
   });
 
-  // 2g. API: 出图选项（面板「图片匿名化」开关；默认开启，关闭后按原昵称出图）
-  router.get(`${cleanBase}/api/card/settings`, (kCtx: KoishiKoaContext) => {
+  // 2g. API: 出图选项（面板「图片匿名化」开关 + 分群覆盖；默认开启，关闭后按原昵称出图）
+  router.get(`${cleanBase}/api/card/settings`, async (kCtx: KoishiKoaContext) => {
     kCtx.type = 'application/json';
-    kCtx.body = { ok: true, settings: system.getCardSettings() };
+    kCtx.body = {
+      ok: true,
+      settings: system.getCardSettings(),
+      groups: await cardMaskGroupCatalog(system),
+    };
   });
 
   router.post(`${cleanBase}/api/card/settings`, async (kCtx: KoishiKoaContext) => {
@@ -1515,7 +1550,7 @@ export function registerWebUi(
     }
     // 与管理面 / 群内投递共用一条出图管线（脱敏 + 素材池 + 序号 + 高度上限）。
     const rendered = await renderEntryCard(ctx, system, id, {
-      maskNames: system.getCardSettings().maskNames,
+      maskNames: system.maskNamesFor(record.channelId),
       maxHeight: system.settings('query').cardMaxHeight,
     });
     if (rendered.kind === 'no-puppeteer') {

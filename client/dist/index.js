@@ -3123,8 +3123,8 @@ const state = {
   /* 运行时设置（触发算法 / 主题校准 / 素材池与长图 / 本地裁判）：
      服务端真值 + meta 字段表，进入设置页时拉取；sections 保存合并后的段值 */
   runtimeSettings: { sections: null, meta: [], error: '', loading: false, seq: {}, draftMode: '' },
-  /* 出图选项（服务端持久化）：maskNames=false 时按原昵称出图。 */
-  cardSettings: { settings: { maskNames: true }, error: '' },
+  /* 出图选项（服务端持久化）：maskNames=false 时按原昵称出图；maskByGroup 按群覆盖。 */
+  cardSettings: { settings: { maskNames: true, maskByGroup: {} }, groups: [], error: '' },
 };
 
 let rootEl = null;
@@ -3868,12 +3868,50 @@ function saveRuntimeField(node) {
 function loadCardSettings() {
   return requestJson(`${API_BASE}/api/card/settings`)
     .then((data) => {
-      if (data && typeof data === 'object' && data.settings) state.cardSettings.settings = data.settings;
+      if (data && typeof data === 'object' && data.settings) {
+        state.cardSettings.settings = data.settings;
+        if (!state.cardSettings.settings.maskByGroup || typeof state.cardSettings.settings.maskByGroup !== 'object') {
+          state.cardSettings.settings.maskByGroup = {};
+        }
+      }
+      state.cardSettings.groups = data && Array.isArray(data.groups) ? data.groups : [];
       state.cardSettings.error = '';
       if (state.stage === 'settings') renderStage();
     }, (err) => {
       state.cardSettings.error = err && err.message ? err.message : '未知错误';
       if (state.stage === 'settings') renderStage();
+    });
+}
+
+/* 分群匿名化：`跟随默认` 删除覆盖键，其余写入显式布尔。
+   服务端 `maskByGroup` 是整表替换（键归一化后落盘），因此这里每次提交完整映射。 */
+function setGroupCardMask(node) {
+  const groupId = node && node.getAttribute ? String(node.getAttribute('data-group') || '') : '';
+  if (!groupId) return Promise.resolve();
+  const map = Object.assign({}, state.cardSettings.settings.maskByGroup || {});
+  const value = String(node.value == null ? '' : node.value);
+  if (value === 'mask') map[groupId] = true;
+  else if (value === 'plain') map[groupId] = false;
+  else delete map[groupId];
+  setControlBusy(node, true);
+  return writeJson(`${API_BASE}/api/card/settings`, 'POST', { settings: { maskByGroup: map } })
+    .then((data) => {
+      if (data && data.settings) {
+        state.cardSettings.settings = data.settings;
+        if (!state.cardSettings.settings.maskByGroup || typeof state.cardSettings.settings.maskByGroup !== 'object') {
+          state.cardSettings.settings.maskByGroup = {};
+        }
+      }
+      const label = value === 'mask' ? '匿名' : value === 'plain' ? '实名' : '跟随默认';
+      toast(`群 ${groupId} 图片匿名化：${label}`);
+    }, (err) => {
+      toast(`群 ${groupId} 设置失败：${err && err.message ? err.message : '未知错误'}`);
+      /* 回滚：按服务端真值重建这一组选项（请求失败时 state 仍是旧值） */
+      if (state.stage === 'settings') renderStage();
+    })
+    .then((result) => {
+      setControlBusy(node, false);
+      return result;
     });
 }
 
@@ -3992,6 +4030,32 @@ function resetPrompt() {
  * （触发算法 / 主题校准 / 素材池与长图 / 本地裁判）存服务端 .patchouli/settings.json，
  * 逐字段保存并即时热生效，不重启服务。数据刷新只有底栏核心按钮一个入口。
  * 设置整块替换视窗内容，底栏轮播与状态轮询照常运行，绝不影响轮播节奏。 */
+/* 分群匿名化：每个监听群一行三态选择（跟随默认 / 匿名 / 实名）。
+   群清单与群名来自 `/api/card/settings` 的 `groups`；没有监听群时整块不出。 */
+function renderCardMaskGroups() {
+  const groups = Array.isArray(state.cardSettings.groups) ? state.cardSettings.groups : [];
+  if (!groups.length) return '';
+  const map = state.cardSettings.settings.maskByGroup || {};
+  const rows = groups.map((group) => {
+    const id = group && group.id ? String(group.id) : '';
+    if (!id) return '';
+    const name = group && group.name ? String(group.name).trim() : '';
+    const label = name ? name + '（' + id + '）' : '群 ' + id;
+    const hasOverride = Object.prototype.hasOwnProperty.call(map, id);
+    const value = hasOverride ? (map[id] === true ? 'mask' : map[id] === false ? 'plain' : 'inherit') : 'inherit';
+    const option = (val, text) => `<option value="${val}"${value === val ? ' selected' : ''}>${text}</option>`;
+    return `<label class="ptx-settings-row">` +
+      `<span class="ptx-settings-label">${escapeHtml(label)}</span>` +
+      `<select class="ptx-input ptx-settings-select" data-role="card-mask-group"` +
+        ` data-group="${escapeHtml(id)}" aria-label="${escapeHtml(label)} 图片匿名化">` +
+        option('inherit', '跟随默认') + option('mask', '匿名') + option('plain', '实名') +
+      `</select></label>`;
+  }).join('');
+  return `<div class="ptx-settings-row">` +
+      `<span class="ptx-settings-label">按群设置<em>每个群可单独覆盖上面的默认值；「跟随默认」等于不覆盖。</em></span>` +
+    `</div>` + rows;
+}
+
 function renderSettings() {
   const settings = state.settings;
   const cardMask = state.cardSettings.settings.maskNames !== false;
@@ -4005,9 +4069,10 @@ function renderSettings() {
         `</div>`) +
       renderSection('图片脱敏',
         `<div class="ptx-settings-row">` +
-          `<span class="ptx-settings-label">图片匿名化<em>开启后词条图片里的昵称一律替换为假名；关闭则按群聊原文昵称出图。切换即生效，作用于下一次出图。</em></span>` +
+          `<span class="ptx-settings-label">图片匿名化<em>未单独设置的群按此执行：开启后词条图片里的昵称一律替换为假名；关闭则按群聊原文昵称出图。切换即生效，作用于下一次出图。</em></span>` +
           `<button class="ptx-switch${cardMask ? ' is-on' : ''}" data-action="toggle-card-mask" role="switch" aria-checked="${cardMask ? 'true' : 'false'}" aria-label="图片匿名化"></button>` +
-        `</div>`) +
+        `</div>` +
+        renderCardMaskGroups()) +
       renderSection('索引视图',
         `<div class="ptx-settings-row">` +
           `<span class="ptx-settings-label">默认展示模式<em>词条索引列表的默认展示方式，与索引标题行右侧的切换胶囊双向同步。</em></span>` +
@@ -6560,6 +6625,10 @@ function bindActions() {
   rootEl.addEventListener('change', (event) => {
     const node = event.target;
     if (!node || typeof node.getAttribute !== 'function') return;
+    if (node.getAttribute('data-role') === 'card-mask-group') {
+      setGroupCardMask(node).then(() => resetIdleTimer());
+      return;
+    }
     if (node.getAttribute('data-cfg-key')) {
       if (node.getAttribute('data-cfg-section') === 'trigger' && node.getAttribute('data-cfg-key') === 'triggerMode') {
         /* 判据模式决定可见字段：先按本地选择即时重排 trigger 组（不重新 GET），保存回执到达后再落定 */

@@ -59,7 +59,7 @@ function createFakePage(htmls, shots = []) {
   };
 }
 
-function buildHarness({ puppeteer, cardMaxHeight = 6000 } = {}) {
+function buildHarness({ puppeteer, cardMaxHeight = 6000, maskNames = true } = {}) {
   const routes = new Map();
   const middlewares = [];
   const router = {
@@ -76,8 +76,9 @@ function buildHarness({ puppeteer, cardMaxHeight = 6000 } = {}) {
     wikiEngine: { readEntry: async (id) => (id === ENTRY.id ? '# 标题\n\n正文' : undefined) },
     detector: { getStatus: () => ({}), getOptions: () => ({}) },
     dispatcher: { route: 'chatluna', model: '', hasExplicitModel: false, chatUrl: '', probe: async () => ({}) },
-    // 出图选项：默认匿名化开启（与生产一致）
-    getCardSettings: () => ({ maskNames: true }),
+    // 出图选项：默认匿名化开启（与生产一致）；分群覆盖由 maskNamesFor 裁决
+    getCardSettings: () => ({ maskNames, maskByGroup: {} }),
+    maskNamesFor: () => maskNames,
     // 面板设置：长图上限与生产同源（`query.cardMaxHeight`）
     settings: (section) => (section === 'query' ? { cardMaxHeight } : {}),
   };
@@ -153,4 +154,17 @@ test('API-CARD-04: query.cardMaxHeight 钳制超长词条图高度', async () =>
   assert.equal(shots[0].fullPage, undefined, '超限时不得整页截图');
   assert.equal(shots[0].clip?.height, 1200, '截图高度必须被 query.cardMaxHeight 钳制');
   assert.equal(shots[0].clip?.width, 720, '宽度不受高度上限影响');
+});
+
+test('API-CARD-05: 分群关闭匿名化时按原昵称出图', async () => {
+  const htmls = [];
+  const shots = [];
+  const page = createFakePage(htmls, shots);
+  const { handler } = buildHarness({ puppeteer: { page: async () => page }, maskNames: false });
+
+  const kCtx = koaContext({ id: ENTRY.id });
+  await handler('GET /patchouli/api/card/:id')(kCtx);
+
+  assert.equal(kCtx.status, 200);
+  assert.ok(htmls[0].includes('张三'), '关闭匿名化后必须保留真实昵称');
 });

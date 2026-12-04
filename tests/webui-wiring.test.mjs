@@ -146,7 +146,7 @@ let __renderStageImpl = function () {};
 renderStage = function () { __renderStageCalls += 1; __renderStageImpl(); };
 return {
   state, decorateSettings, handleAction, isDragGuardTarget,
-  saveRuntimeField, toggleCardMask, savePrompt, saveTopicPrompt, refreshAll,
+  saveRuntimeField, toggleCardMask, setGroupCardMask, savePrompt, saveTopicPrompt, refreshAll,
   loadSettings,
   setViewport(el) { viewportEl = el; },
   setToast(el) { toastEl = el; },
@@ -347,6 +347,35 @@ test('UI-WIRE-04: 运行时开关在途时 disabled，连点只发一次请求',
   await Promise.all([maskFirst, maskSecond]);
   assert.equal(maskButton.disabled, false, '回执后恢复');
   assert.equal(maskButton.getAttribute('aria-checked'), 'false');
+});
+
+test('UI-WIRE-04b: 分群匿名化三态保存整表覆盖（跟随默认 = 删除该键）', async () => {
+  const api = loadClient();
+  api.state.own = true;
+  api.state.stage = 'settings';
+  api.setToast(api.createElement('div'));
+  api.state.cardSettings.settings = { maskNames: true, maskByGroup: { '100000001': false } };
+
+  let sent = null;
+  api.setFetch((url, init) => {
+    sent = JSON.parse(String(init && init.body));
+    return Promise.resolve(okJson({ ok: true, settings: { maskNames: true, maskByGroup: sent.settings.maskByGroup } }));
+  });
+
+  const select = api.createElement('select');
+  select.setAttribute('data-group', '100000002');
+  select.value = 'plain';
+  await api.setGroupCardMask(select);
+  assert.deepEqual(
+    sent,
+    { settings: { maskByGroup: { '100000001': false, '100000002': false } } },
+    '写入覆盖时必须带上已有键（整表替换语义）',
+  );
+
+  select.value = 'inherit';
+  await api.setGroupCardMask(select);
+  assert.deepEqual(sent, { settings: { maskByGroup: { '100000001': false } } }, '跟随默认必须删掉该群的键');
+  assert.equal(select.disabled, false, '回执后控件恢复');
 });
 
 test('UI-WIRE-05: 保存一套提示词不覆盖另一套编辑区里的草稿', async () => {

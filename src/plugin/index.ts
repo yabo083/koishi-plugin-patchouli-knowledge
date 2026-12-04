@@ -88,6 +88,7 @@ import {
   CARD_SETTINGS_DEFAULT,
   normalizeCardSettingsPatch,
   readCardSettings,
+  resolveCardMaskNames,
   writeCardSettings,
   type CardSettings,
 } from './card-settings';
@@ -2015,9 +2016,14 @@ export class PatchouliKnowledgeSystem {
     return removed;
   }
 
-  /** 当前出图选项（只读副本）。 */
+  /** 当前出图选项（只读副本，分群覆盖也是副本）。 */
   public getCardSettings(): CardSettings {
-    return { ...this.cardSettings };
+    return { maskNames: this.cardSettings.maskNames, maskByGroup: { ...this.cardSettings.maskByGroup } };
+  }
+
+  /** 该群源出图是否匿名：显式覆盖优先，否则跟随全局默认。 */
+  public maskNamesFor(channelId: string): boolean {
+    return resolveCardMaskNames(this.cardSettings, channelId);
   }
 
   /** 更新并持久化出图选项；未知字段丢弃，落盘成功后才算生效。 */
@@ -2872,7 +2878,7 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
       // 进程重启后队列里只剩规格没有产物：词条按 id 重渲，周报产物随进程丢失（见 delivery-gate 注释）。
       if (item.kind !== 'entry') return undefined;
       const rendered = await renderEntryCard(ctx, system, item.eventKey, {
-        maskNames: system.getCardSettings().maskNames,
+        maskNames: system.maskNamesFor(item.source),
         maxHeight: system.settings('query').cardMaxHeight,
       });
       return rendered.kind === 'image' ? rendered.image : undefined;
@@ -2929,7 +2935,7 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
       return;
     }
     const rendered = await renderEntryCard(ctx, system, entryId, {
-      maskNames: system.getCardSettings().maskNames,
+      maskNames: system.maskNamesFor(sourceChannelId),
       maxHeight: system.settings('query').cardMaxHeight,
     });
     if (rendered.kind !== 'image') {
@@ -3142,7 +3148,9 @@ export function apply(ctx: Context, rawConfig: PluginOptions): void {
       recentEntries: (channelId, limit) => system.localStore.getRecentEntries(channelId, limit),
       buildView: async (record) => {
         // 周报图外发前同样要过脱敏：标题 / 摘要可能裸写群友昵称。
+        // 匿名化按**词条自己的来源群**判定：一张周报汇总多个群时，逐条视图各按各的群设置。
         const view = toPublicView(record, await system.wikiEngine.readEntry(record.id));
+        if (!system.maskNamesFor(record.channelId)) return view;
         const extraNames = [
           ...record.participants,
           ...collectSessionNames(await system.wikiEngine.readSessionDump(record.id)),

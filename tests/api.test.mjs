@@ -230,7 +230,7 @@ async function createPromptHost() {
   const dispatcherConfig = { provider: 'standalone', apiKey: 'sk-test', model: 'gpt-4o-mini' };
   const { router, routes } = createRouterDouble();
   const topics = { enabled: true, hour: 4, minute: 0, lookbackDays: 30, mergeThreshold: 0.5, minEntries: 1 };
-  const cardSettings = { maskNames: true };
+  const cardSettings = { maskNames: true, maskByGroup: {} };
   // 提示词的运行时覆盖：真实系统挂在 `ModelDispatcher` 上，这里用同形状替身，
   // 让「保存 → 读取」走与生产一致的路径（不再依赖写入宿主 config）。
   const dispatcher = {
@@ -261,10 +261,12 @@ async function createPromptHost() {
       Object.assign(topics, normalized);
       return { ...topics };
     },
-    getCardSettings: () => ({ ...cardSettings }),
+    getCardSettings: () => ({ ...cardSettings, maskByGroup: { ...cardSettings.maskByGroup } }),
     updateCardSettings: async (patch) => {
-      Object.assign(cardSettings, normalizeCardSettingsPatch(patch));
-      return { ...cardSettings };
+      const normalized = normalizeCardSettingsPatch(patch);
+      if (normalized.maskNames !== undefined) cardSettings.maskNames = normalized.maskNames;
+      if (normalized.maskByGroup !== undefined) cardSettings.maskByGroup = normalized.maskByGroup;
+      return { ...cardSettings, maskByGroup: { ...cardSettings.maskByGroup } };
     },
   };
   registerWebUi({ router }, system, '/patchouli');
@@ -462,6 +464,24 @@ test('API-CARD-01: 图片匿名化开关读写——默认开启、可关闭、�
   await postHandler(junk);
   assert.equal('apiKey' in junk.body.settings, false, '未知字段不得进入设置');
   assert.equal(junk.body.settings.maskNames, false);
+
+  const grouped = promptCtx({ settings: { maskByGroup: { '100000001': false, 'onebot:100000002': true, bad: 1 } } });
+  await postHandler(grouped);
+  assert.equal(grouped.body.ok, true);
+  assert.deepEqual(
+    grouped.body.settings.maskByGroup,
+    { '100000001': false, '100000002': true },
+    '分群覆盖必须归一化后落盘（剥平台前缀、丢脏值）',
+  );
+  assert.equal(grouped.body.settings.maskNames, false, '只提交 maskByGroup 不得改动全局默认');
+
+  const scalar = promptCtx({ settings: { maskNames: true } });
+  await postHandler(scalar);
+  assert.deepEqual(
+    scalar.body.settings.maskByGroup,
+    { '100000001': false, '100000002': true },
+    '只提交 maskNames 不得清掉分群覆盖',
+  );
 
   const bad = promptCtx({ settings: 'nope' });
   await postHandler(bad);
