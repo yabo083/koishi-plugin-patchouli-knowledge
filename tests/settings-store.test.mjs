@@ -811,6 +811,32 @@ test('SETTINGS-STORE-12: 绑定迁移只做一次——删光绑定后重启也�
   }
 });
 
+test('SETTINGS-STORE-19: 迁移之后再写绑定表（启动期补绑）——无变化不落盘，新名字照常写入', async () => {
+  const wikiDir = await makeWiki();
+  try {
+    assert.deepEqual(await writeTargetBindings(wikiDir, { 知识库: '100/A1' }), { 知识库: '100/A1' });
+    const first = await readFile(settingsPath(wikiDir), 'utf8');
+
+    // 每次重载都会调用：表没变化 → 原样返回、不重写文件。
+    assert.deepEqual(await writeTargetBindings(wikiDir, { 知识库: '100/A1' }), { 知识库: '100/A1' });
+    assert.equal(await readFile(settingsPath(wikiDir), 'utf8'), first, '无变化不得重写文件');
+
+    // Console 里新加的目标名补绑：整表写入，迁移标记保持。
+    assert.deepEqual(await writeTargetBindings(wikiDir, { 知识库: '100/A1', 新相册: '200/B9' }), {
+      知识库: '100/A1',
+      新相册: '200/B9',
+    });
+    assert.deepEqual(await readTargetBindings(wikiDir), { 知识库: '100/A1', 新相册: '200/B9' });
+    assert.equal(JSON.parse(await readFile(settingsPath(wikiDir), 'utf8')).bindingMigration, 1);
+
+    // 有标记 + 空表 = 用户把绑定删光了：补绑不得把同名相册猜回来（破坏性用例见 -12 ③）。
+    await writeSubscriptionOverride(wikiDir, [], {});
+    assert.deepEqual(await writeTargetBindings(wikiDir, { 知识库: '200/B9' }), {});
+  } finally {
+    await cleanup(wikiDir);
+  }
+});
+
 test('SETTINGS-STORE-13: 读不懂的 settings.json 拒绝写入（文件原样），ENOENT 正常新建', async () => {
   const wikiDir = await makeWiki();
   const file = settingsPath(wikiDir);

@@ -703,6 +703,29 @@ test('BIND-01: 同群同名相册交换探测顺序——已保存目标的最�
   }
 });
 
+test('BIND-04: 启动期补绑（keepMissingBindings）保留没探到的相册，新名字照常解析', () => {
+  const fresh = { groupId: '200', groupName: '阅览室', albumId: 'b', albumName: '新相册' };
+  const rows = [{ source: '100', targets: ['Notes', '新相册'], entry: true, weekly: false }];
+
+  // 保存期口径（缺省）：相册没探到 = 已删除 → 掉绑 + unresolved（用户显式保存，宁可停投）。
+  assert.deepEqual(resolveTargetBindings(rows, [fresh], { Notes: '100/a' }), {
+    bindings: { 新相册: '200/b' },
+    unresolved: ['Notes'],
+  });
+
+  // 启动期口径：读的是探测缓存，缺项不等于相册已删除 → 绑定原样保留，只补新名字。
+  assert.deepEqual(
+    resolveTargetBindings(rows, [fresh], { Notes: '100/a' }, [], { keepMissingBindings: true }),
+    { bindings: { Notes: '100/a', 新相册: '200/b' }, unresolved: [] },
+  );
+
+  // 缓存为空（探测抖动 / 机器人掉线）：已有绑定保留，新名字解析不了只报 unresolved、不写盘。
+  assert.deepEqual(
+    resolveTargetBindings(rows, [], { Notes: '100/a' }, [], { keepMissingBindings: true }),
+    { bindings: { Notes: '100/a' }, unresolved: ['新相册'] },
+  );
+});
+
 test('BIND-02: 唯一名消失 + 新群同名相册出现——停投并 warn，绝不改投', () => {
   const gone = { groupId: '100000001', groupName: '图书室', albumId: 'ALBUM01', albumName: '词条' };
   const newcomer = { groupId: '100000002', groupName: '阅览室', albumId: 'ALBUM09', albumName: '词条' };

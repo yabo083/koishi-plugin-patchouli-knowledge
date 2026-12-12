@@ -8,6 +8,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,9 +16,12 @@ import path from 'node:path';
 import {
   Config,
   PatchouliKnowledgeSystem,
+  installStartupTargets,
   readTargetPolicies,
   registerWebUi,
+  resetStartupTargetCache,
   settingsPath,
+  writeAlbumCache,
   writeTargetBindings,
 } from '../lib/index.js';
 
@@ -262,5 +266,81 @@ test('POLICY-API-01: GET 拆键 / POST 逐项 upsert / 缺省删项 / 400 不改
   } finally {
     system.dispose();
     await rm(wikiDir, { recursive: true, force: true });
+  }
+});
+
+test('POLICY-API-02: Console 里新加的投递群（只改 koishi.yml）重载即补绑——不再是「未绑定到相册」', async () => {
+  /* 线上事故形态：相册刚建好、在 Console 的下拉里选中并保存（写回 koishi.yml），
+     打开投递策略面板保存却 400「目标 未绑定到相册」。根因是绑定表只在
+     `POST /api/subscriptions` 与首轮迁移写，Console 那条路径没人写——新名字永远未绑定。
+     这里跑完整链路：缓存里有相册 → Config 行里有名字 → 启动补绑 → 策略能存。 */
+  const dir = mkdtempSync(path.join(tmpdir(), 'patchouli-policies-bind-'));
+  const wikiDir = path.join(dir, 'data', 'llmwiki');
+  const knownName = '知识库';
+  const newName = '砰砰直跳的arsi话题收藏';
+  const knownAlbum = { groupId: '836510950', groupName: '群聊', albumId: 'V64SZsOd0s6X0214H0oE25VxIS24P2iy', albumName: knownName };
+  const newAlbum = { groupId: '966138163', groupName: '艾欧尔的主题未定群', albumId: 'V61jnKuC3TkgpL2Sx4Lr49A5dT1WoAhO', albumName: newName };
+  try {
+    mkdirSync(wikiDir, { recursive: true });
+    // 实例目录：Console 保存后的订阅表（含刚选中的新相册名）。
+    writeFileSync(
+      path.join(dir, 'koishi.yml'),
+      [
+        'plugins:',
+        '  patchouli-knowledge:',
+        '    storage:',
+        '      wikiDir: data/llmwiki',
+        '    subscriptions:',
+        "      - source: '966138163'",
+        `        targets: ['${knownName}', '${newName}']`,
+      ].join('\n'),
+      'utf8',
+    );
+    // 静态 const union 的兜底入口（严格校验：实例里的名字必须先进候选）。
+    installStartupTargets({ baseDir: dir });
+    // 上一次探测写下的相册缓存（面板下拉就是从这份缓存来的）。
+    await writeAlbumCache(wikiDir, [knownAlbum, newAlbum]);
+    // 绑定表停在「上一次迁移」：只有当时那一项。
+    await writeTargetBindings(wikiDir, { [knownName]: '836510950/V64SZsOd0s6X0214H0oE25VxIS24P2iy' });
+
+    const system = new PatchouliKnowledgeSystem(
+      Config({
+        storage: { wikiDir },
+        security: { apiToken: API_TOKEN },
+        subscriptions: [{ source: '966138163', targets: [knownName, newName], entry: true, weekly: true }],
+      }),
+      quiet,
+    );
+    try {
+      await system.ready;
+      assert.deepEqual(
+        system.targetBindingsSnapshot(),
+        {
+          [knownName]: '836510950/V64SZsOd0s6X0214H0oE25VxIS24P2iy',
+          [newName]: '966138163/V61jnKuC3TkgpL2Sx4Lr49A5dT1WoAhO',
+        },
+        '重载时把 yml 里新加的可读名补绑成稳定地址，已有绑定原样保留',
+      );
+
+      const { router, request } = createRouterDouble();
+      registerWebUi({ router }, system, '/patchouli');
+      const created = koaCtx({ source: '966138163', target: newName, entryCron: '0 22 * * *', perDay: 3 });
+      await request('POST /patchouli/api/policies', created);
+      assert.equal(created.status, 200, created.body?.error);
+      assert.equal(created.body.ok, true);
+      assert.deepEqual(await readTargetPolicies(wikiDir), {
+        '966138163\u0000966138163/V61jnKuC3TkgpL2Sx4Lr49A5dT1WoAhO': {
+          entryCron: '0 22 * * *',
+          weeklyCron: '',
+          perDay: 3,
+          perWeek: 0,
+        },
+      });
+    } finally {
+      system.dispose();
+    }
+  } finally {
+    resetStartupTargetCache();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

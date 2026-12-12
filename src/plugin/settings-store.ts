@@ -907,14 +907,20 @@ export async function writeSubscriptionOverride(
 }
 
 /**
- * 只写绑定表（首轮迁移用），返回落盘后的值。
+ * 整表写绑定表（首轮迁移 + 每次重载的补绑），返回落盘后的值。
  *
- * 与订阅表共用一个文件 / 一条串行链，因此迁移与并发的面板保存不会互相抹掉：
- * 迁移只替换 `bindings` 键，`subscriptions` 与 `sections` 原样保留。
+ * 与订阅表共用一个文件 / 一条串行链，因此补绑与并发的面板保存不会互相抹掉：
+ * 它只替换 `bindings` 键，`subscriptions` 与 `sections` 原样保留。表没变化时不落盘
+ * （启动期每次重载都会调一次）。
  *
- * **只做一次**：文件里已有迁移完成标记（首次迁移写过，或面板保存过、含用户把绑定删空）
- * 时原样返回、不落盘、不解析——迁移绝不能把用户删掉的绑定重新「猜」回来。标记与绑定表
- * 同一次原子写，因此「迁移过」与「绑定表内容」永远一致。
+ * 两条硬规则：
+ * - **已有同名绑定值一律原样保留**（`current.bindings` 优先）：迁移 / 补绑只补名字，
+ *   绝不改写收件人——同名相册换主、相册改名都不该换掉已绑定的地址；
+ * - 行里删掉的名字随整表清掉（孤儿绑定），给的是「当前订阅行」的完整解析结果。
+ *
+ * 唯一的拒绝条件：**已有迁移标记 + 空表 = 用户把绑定删光了** —— 补绑 / 迁移绝不能把
+ * 用户删掉的绑定重新「猜」回来。标记与绑定表同一次原子写，因此「迁移过」与
+ * 「绑定表内容」永远一致。
  */
 export async function writeTargetBindings(
   wikiDir: string,
@@ -923,16 +929,27 @@ export async function writeTargetBindings(
   const target = settingsPath(wikiDir);
   const next = await enqueueWrite(target, async () => {
     const current = await readWritableDocument(target);
-    if (current.bindingMigration) return current;
-    const migrated: StoredDocument = {
-      ...current,
-      bindings: sanitizeTargetBindings(bindings),
-      bindingMigration: true,
-    };
-    await writeDocument(target, migrated);
-    return migrated;
+    if (current.bindingMigration && Object.keys(current.bindings).length === 0) return current;
+    const nextBindings: Record<string, string> = {};
+    for (const [name, address] of Object.entries(sanitizeTargetBindings(bindings))) {
+      nextBindings[name] = Object.hasOwn(current.bindings, name) ? current.bindings[name] : address;
+    }
+    if (sameBindings(current.bindings, nextBindings)) return current;
+    const written: StoredDocument = { ...current, bindings: nextBindings, bindingMigration: true };
+    await writeDocument(target, written);
+    return written;
   });
   return next.bindings;
+}
+
+/** 两份绑定表逐项相等（键序无关）。 */
+function sameBindings(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => right[key] === left[key]);
 }
 
 /**

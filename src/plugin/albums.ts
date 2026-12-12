@@ -690,12 +690,26 @@ export interface TargetBindingResult {
  * 同一次原子落盘、同一个真源，不可能与行分叉（见 `writeSubscriptionOverride`）。
  *
  * 绑定只从当前行重建：删掉的目标不会留下孤儿绑定（上限 = 行数 × 单行目标数）。
+ *
+ * 规则 2 在 `keepMissingBindings` 下改为「原样保留」（见 `TargetBindingOptions`）：
+ * 启动期补绑读的是磁盘上的探测缓存，缺项不等于相册已删除。
  */
+export interface TargetBindingOptions {
+  /**
+   * 相册本轮没探到、但绑定表里还有这个名字时，保留绑定而不是掉绑。
+   *
+   * 启动期补绑（每次重载）用 `true`：缓存缺项 / 机器人掉线都只是「没有证据」，
+   * 掉绑只发生在面板保存（`POST /api/subscriptions`）这条用户显式路径上。
+   */
+  readonly keepMissingBindings?: boolean;
+}
+
 export function resolveTargetBindings(
   rows: readonly SubscriptionRow[],
   albums: readonly AlbumCandidate[],
   previous: Readonly<Record<string, string>> = {},
   previousRows: readonly SubscriptionRow[] = [],
+  options: TargetBindingOptions = {},
 ): TargetBindingResult {
   const index = buildTargetNameIndex(albums);
   // 探测为空时「相册还在不在」无从判断：已有绑定一律原样保留，免得一次掉线清空投递。
@@ -727,8 +741,11 @@ export function resolveTargetBindings(
       // 只认自有键：`constructor` / `toString` 这类原型属性不得被当成绑定。
       const existing = Object.hasOwn(previous, name) ? previous[name] : undefined;
       if (existing !== undefined) {
-        if (live === undefined || live.has(existing)) bindings[name] = existing;
-        else report(name);
+        if (live === undefined || live.has(existing) || options.keepMissingBindings === true) {
+          bindings[name] = existing;
+        } else {
+          report(name);
+        }
         continue;
       }
       if (dropped.has(rowKey(row.source.trim(), name))) {

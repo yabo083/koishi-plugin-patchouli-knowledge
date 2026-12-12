@@ -1451,7 +1451,7 @@ export class PatchouliKnowledgeSystem {
     const hydrated = await this.wikiEngine.hydrateKnownTitles();
     if (hydrated > 0) this.logger?.info(`[Patchouli] 已从现有词条重建标题索引：${hydrated} 条`);
     await this.restoreSettings();
-    await this.migrateTargetBindings();
+    await this.reconcileTargetBindings();
     await this.restoreCardSettings();
     await this.restoreCustomPrompt();
     // 判据台账的保留期清扫：失败只告警，绝不阻塞启动。
@@ -1525,20 +1525,30 @@ export class PatchouliKnowledgeSystem {
   }
 
   /**
-   * 首轮绑定迁移：绑定表为空、但订阅表里还有可读名时，用**当前候选**一次性填充并落盘。
+   * 订阅目标 → 相册的绑定同步（**每次重载都跑**，不再只是首轮迁移一次）。
    *
-   * 之后不再自动改写：相册改名 / 别的群出现同名相册都不会动已保存的绑定
-   * （那正是「悄悄换主」的来源）。解析不到的名字不绑定、只 warn——用户在面板重选。
+   * 为什么必须每次都跑：Console 里的订阅表写回宿主 `koishi.yml`（ADR-022 只约束插件自己
+   * 的写入口），编辑这条路径不经过 `updateSubscriptions`，因此没有任何地方写绑定表。
+   * 只在「绑定表为空」时迁移一次的话，**之后新增的目标名永远绑不上**：投递期停投并 warn，
+   * 投递策略（`POST /api/policies`）还会 400「未绑定到相册」——刚建好的相册被判成不存在。
    *
-   * 幂等：绑定表非空直接返回；一个名字都解析不到时也不写空表（下次启动还能再试）。
+   * 解析规则与保存期同一条链（`resolveTargetBindings`），只是更保守（`keepMissingBindings`）：
+   *
+   * 1. **已有绑定**一律原样保留，相册本轮没探到也不掉绑——启动期读的是探测缓存，
+   *    缺项不等于相册已删除；掉绑只发生在面板保存这条用户显式路径上。
+   * 2. 名字在上一次**落盘的行**里却没绑定 = 上次就掉绑了，不拿当前候选重解析
+   *    （否则一次相册消失就会改投同名相册）。
+   * 3. 其余新名字：候选里能唯一解析就补绑；解析不到只 warn，**不写盘**——
+   *    下次重载还会再试，不把「探测还没到位」记成掉绑。
+   *
+   * 没有探测证据（缓存为空）时什么都不做：宁可这次不绑，也不按名字猜收件人。
    */
-  private async migrateTargetBindings(): Promise<void> {
+  private async reconcileTargetBindings(): Promise<void> {
     try {
       this.targetBindings = await readTargetBindings(this.wikiDir);
       // 「建立过」判据来自落盘标记（与绑定表同一次原子写）：非空表本身也算建立过。
       this.bindingTableEstablished =
         Object.keys(this.targetBindings).length > 0 || (await readTargetBindingMigration(this.wikiDir));
-      if (Object.keys(this.targetBindings).length > 0) return;
       const rows = resolveRows(this.config, this.subscriptionOverride ?? undefined);
       const hasNames = rows.some((row) =>
         row.targets.some((target) => {
@@ -1550,29 +1560,38 @@ export class PatchouliKnowledgeSystem {
       );
       if (!hasNames) return;
       const albums = await readAlbumCache(this.wikiDir);
+      if (albums.length === 0) return;
       // 掉绑标记只来自「上一次落盘的行」，且只在绑定表**建立过**时才算数：
       // 升级前只有 yml、还没建立绑定时名字本来就还没解析过，必须照常解析。
       const previousRows: readonly SubscriptionRow[] = this.bindingTableEstablished
         ? this.subscriptionOverride ?? []
         : [];
-      const { bindings, unresolved } = resolveTargetBindings(rows, albums, {}, previousRows);
-      if (Object.keys(bindings).length === 0) {
-        this.logger?.warn(
-          `[Patchouli] 订阅目标尚未建立绑定（投递期会停投）：${unresolved.join('、')} —— 请重新选择相册`,
-        );
-        return;
-      }
+      const { bindings, unresolved } = resolveTargetBindings(rows, albums, this.targetBindings, previousRows, {
+        keepMissingBindings: true,
+      });
+      const previousBindings = this.targetBindings;
+      // 表没变化时 writer 原样返回、不落盘（每次重载都会走到这里）。
       this.targetBindings = await writeTargetBindings(this.wikiDir, bindings);
-      // 迁移写成（或本来就有标记）= 绑定表已建立：之后的掉绑不再被自动重解析。
+      // 写成了（或本来就有标记）= 绑定表已建立：之后的掉绑不再被自动重解析。
       this.bindingTableEstablished = true;
       const bound = Object.keys(this.targetBindings).length;
-      this.logger?.info(
-        `[Patchouli] 已为 ${bound} 个订阅目标建立相册绑定（写入 .patchouli/settings.json）` +
-          (unresolved.length > 0 ? `；未绑定：${unresolved.join('、')}` : ''),
-      );
-      this.onSubscriptionsChanged?.();
+      // 计数相同也可能是换了收件人（同一次重载里一加一减），所以逐项比。
+      const changed =
+        bound !== Object.keys(previousBindings).length ||
+        Object.keys(this.targetBindings).some((name) => previousBindings[name] !== this.targetBindings[name]);
+      if (changed) {
+        this.logger?.info(
+          `[Patchouli] 已为 ${bound} 个订阅目标写入相册绑定（.patchouli/settings.json）` +
+            (unresolved.length > 0 ? `；未绑定：${unresolved.join('、')}` : ''),
+        );
+        this.onSubscriptionsChanged?.();
+      } else if (unresolved.length > 0) {
+        this.logger?.warn(
+          `[Patchouli] 订阅目标尚未绑定（投递期会停投）：${unresolved.join('、')} —— 请检查相册是否已创建、或在面板重新选择`,
+        );
+      }
     } catch (error: unknown) {
-      this.logger?.warn(`[Patchouli] 订阅目标绑定迁移失败，沿用现有绑定: ${String(error)}`);
+      this.logger?.warn(`[Patchouli] 订阅目标绑定同步失败，沿用现有绑定: ${String(error)}`);
     }
   }
 
